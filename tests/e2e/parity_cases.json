@@ -1,0 +1,1391 @@
+{
+  "version": 1,
+  "defaults": {
+    "seed": 120265299357559,
+    "seed_hex": "0x6D6172726F77",
+    "width": 1280,
+    "height": 720,
+    "guiScale": 2,
+    "logical_width": 640,
+    "logical_height": 360,
+    "time": 6000,
+    "time_locked": true,
+    "weather": "clear",
+    "fov": 70,
+    "camera_y_space": "player_feet",
+    "eye_height": 1.62,
+    "env": {
+      "ALSOFT_DRIVERS": "null"
+    },
+    "options": {
+      "tutorialStep": "none",
+      "narrator": 0,
+      "soundCategory_master": 0,
+      "guiScale": 2,
+      "overrideWidth": 1280,
+      "overrideHeight": 720,
+      "renderClouds": "false",
+      "graphicsMode": 1,
+      "bobView": false,
+      "fov": 70,
+      "gamma": 0.5,
+      "pauseOnLostFocus": false
+    },
+    "max_mae_full": 0.002,
+    "max_mae_crop": 0.001,
+    "max_changed_pixel_pct": 0.5
+  },
+  "preamble": [
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule sendCommandFeedback false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule commandBlockOutput false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule announceAdvancements false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule doDaylightCycle false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule doWeatherCycle false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule doMobSpawning false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule doInsomnia false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule doTraderSpawning false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule doPatrolSpawning false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule doImmediateRespawn true"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/time set 6000"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/weather clear 1000000"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/difficulty peaceful"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/kill @e[type=!minecraft:player]"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/fill -16 63 -16 16 63 16 minecraft:grass_block replace"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/fill -8 64 -8 8 72 8 minecraft:air replace"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamemode creative @p"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/clear @p"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "select_hotbar",
+        "slot": 0
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "frames": 20
+      }
+    }
+  ],
+  "cases": [
+    {
+      "id": "alloy_smelter_3d",
+      "mod": "enderio",
+      "kind": "block_3d",
+      "title": "Ender IO Alloy Smelter 3D",
+      "description": "Front 3/4 close-up of idle Alloy Smelter block model and front texture.",
+      "reference_mode": "upstream_neoforge",
+      "ref_status": "jar_present",
+      "mc_version": "1.21.1",
+      "mc_versions": [
+        "1.21.1"
+      ],
+      "seed": "0x6D6172726F77",
+      "viewport": [
+        1280,
+        720
+      ],
+      "gui_scale": 2,
+      "camera": {
+        "x": 2.1,
+        "y": 64,
+        "z": 0.9,
+        "yaw": 45,
+        "pitch": 26.33
+      },
+      "crop": [
+        400,
+        140,
+        480,
+        440
+      ],
+      "max_mae_full": 0.002,
+      "max_mae_crop": 0.001,
+      "max_changed_pixel_pct": 0.5,
+      "steps": [
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/fill -6 64 -4 6 68 8 minecraft:air replace"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/clear @p"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/attribute @p minecraft:generic.gravity base set 0.08"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/time set 6000"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/setblock 0 64 2 enderio:alloy_smelter[facing=north,powered=false] replace"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "teleport",
+            "pos": [
+              2.1,
+              64,
+              0.9
+            ],
+            "yaw": 45,
+            "pitch": 26.33,
+            "dim": 0
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "look",
+            "yaw": 45,
+            "pitch": 26.33
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "select_hotbar",
+            "slot": 0
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/wait",
+          "body": {
+            "frames": 12
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/screenshot?stage=final",
+          "save": "alloy_smelter_3d.png"
+        }
+      ],
+      "assertions": [
+        {
+          "type": "state_eq",
+          "field": "trap_count",
+          "value": 0
+        },
+        {
+          "type": "state_eq",
+          "field": "quarantined_count",
+          "value": 0
+        },
+        {
+          "type": "state_eq",
+          "field": "splash_done",
+          "value": true
+        },
+        {
+          "type": "state_eq",
+          "field": "dim",
+          "value": 0
+        },
+        {
+          "type": "pixel_bounds_nonzero",
+          "region": "crop"
+        }
+      ]
+    },
+    {
+      "id": "alloy_smelter_gui",
+      "mod": "enderio",
+      "kind": "gui",
+      "title": "Ender IO Alloy Smelter GUI",
+      "description": "Centered Alloy Smelter screen with energy bar, capacitor slot, 3 input slots, burn flames, and output slot.",
+      "reference_mode": "upstream_neoforge",
+      "ref_status": "jar_present",
+      "mc_version": "1.21.1",
+      "mc_versions": [
+        "1.21.1"
+      ],
+      "seed": "0x6D6172726F77",
+      "viewport": [
+        1280,
+        720
+      ],
+      "gui_scale": 2,
+      "camera": {
+        "x": 0.5,
+        "y": 64,
+        "z": 0.3,
+        "yaw": 0,
+        "pitch": 26.98
+      },
+      "crop": [
+        400,
+        150,
+        480,
+        420
+      ],
+      "max_mae_full": 0.002,
+      "max_mae_crop": 0.001,
+      "max_changed_pixel_pct": 0.5,
+      "steps": [
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/fill -6 64 -4 6 68 8 minecraft:air replace"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/clear @p"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/attribute @p minecraft:generic.gravity base set 0.08"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/time set 6000"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/setblock 0 64 2 enderio:alloy_smelter[facing=north,powered=false] replace"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "select_hotbar",
+            "slot": 0
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "teleport",
+            "pos": [
+              0.5,
+              64,
+              0.3
+            ],
+            "yaw": 0,
+            "pitch": 26.98,
+            "dim": 0
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/wait",
+          "body": {
+            "frames": 6
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "interact",
+            "pos": [
+              0,
+              64,
+              2
+            ],
+            "face": "north",
+            "hit_uv": [
+              0.5,
+              0.5
+            ],
+            "sneak": false
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/wait",
+          "body": {
+            "tree_has": "mod:enderio/eio.alloy.panel",
+            "timeout_ms": 5000
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "look",
+            "yaw": 0,
+            "pitch": 26.98
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/wait",
+          "body": {
+            "frames": 8
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/screenshot?stage=final",
+          "save": "alloy_smelter_gui.png"
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "key",
+            "key": "Escape"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/wait",
+          "body": {
+            "frames": 6
+          }
+        }
+      ],
+      "assertions": [
+        {
+          "type": "state_eq",
+          "field": "trap_count",
+          "value": 0
+        },
+        {
+          "type": "state_eq",
+          "field": "quarantined_count",
+          "value": 0
+        },
+        {
+          "type": "state_eq",
+          "field": "splash_done",
+          "value": true
+        },
+        {
+          "type": "state_eq",
+          "field": "dim",
+          "value": 0
+        },
+        {
+          "type": "tree_node",
+          "id": "mod:enderio/eio.alloy.panel",
+          "role": "Panel",
+          "nonzero_bounds": true
+        },
+        {
+          "type": "tree_node",
+          "id": "mod:enderio/eio.alloy.fe",
+          "role": "Plot",
+          "nonzero_bounds": true
+        },
+        {
+          "type": "pixel_bounds_nonzero",
+          "region": "crop"
+        }
+      ]
+    },
+    {
+      "id": "sag_mill_gui",
+      "mod": "enderio",
+      "kind": "gui",
+      "title": "Ender IO SAG Mill GUI",
+      "description": "Centered SAG Mill screen with energy bar, grinding ball slot, input slot, and 4 output slots.",
+      "reference_mode": "upstream_neoforge",
+      "ref_status": "jar_present",
+      "mc_version": "1.21.1",
+      "mc_versions": [
+        "1.21.1"
+      ],
+      "seed": "0x6D6172726F77",
+      "viewport": [
+        1280,
+        720
+      ],
+      "gui_scale": 2,
+      "camera": {
+        "x": 0.5,
+        "y": 64,
+        "z": 0.3,
+        "yaw": 0,
+        "pitch": 26.98
+      },
+      "crop": [
+        464,
+        162,
+        352,
+        396
+      ],
+      "max_mae_full": 0.002,
+      "max_mae_crop": 0.001,
+      "max_changed_pixel_pct": 0.5,
+      "steps": [
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/fill -6 64 -4 6 68 8 minecraft:air replace"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/clear @p"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/attribute @p minecraft:generic.gravity base set 0.08"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/time set 6000"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/setblock 0 64 2 enderio:sag_mill[facing=north,powered=false] replace"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "select_hotbar",
+            "slot": 0
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "teleport",
+            "pos": [
+              0.5,
+              64,
+              0.3
+            ],
+            "yaw": 0,
+            "pitch": 26.98,
+            "dim": 0
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/wait",
+          "body": {
+            "frames": 6
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "interact",
+            "pos": [
+              0,
+              64,
+              2
+            ],
+            "face": "north",
+            "hit_uv": [
+              0.5,
+              0.5
+            ],
+            "sneak": false
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/wait",
+          "body": {
+            "tree_has": "mod:enderio/eio.sag.panel",
+            "timeout_ms": 5000
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "look",
+            "yaw": 0,
+            "pitch": 26.98
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/wait",
+          "body": {
+            "frames": 8
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/screenshot?stage=final",
+          "save": "sag_mill_gui.png"
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "key",
+            "key": "Escape"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/wait",
+          "body": {
+            "frames": 6
+          }
+        }
+      ],
+      "assertions": [
+        {
+          "type": "state_eq",
+          "field": "trap_count",
+          "value": 0
+        },
+        {
+          "type": "state_eq",
+          "field": "quarantined_count",
+          "value": 0
+        },
+        {
+          "type": "state_eq",
+          "field": "splash_done",
+          "value": true
+        },
+        {
+          "type": "state_eq",
+          "field": "dim",
+          "value": 0
+        },
+        {
+          "type": "tree_node",
+          "id": "mod:enderio/eio.sag.panel",
+          "role": "Panel",
+          "nonzero_bounds": true
+        },
+        {
+          "type": "tree_node",
+          "id": "mod:enderio/eio.sag.fe",
+          "role": "Plot",
+          "nonzero_bounds": true
+        },
+        {
+          "type": "pixel_bounds_nonzero",
+          "region": "crop"
+        }
+      ]
+    },
+    {
+      "id": "conduit_bundle_3d",
+      "mod": "enderio",
+      "kind": "block_3d",
+      "title": "Ender IO Conduit Bundle 3D",
+      "description": "Front 3/4 close-up of a multi-conduit bundle containing item, energy, fluid, and redstone conduits.",
+      "reference_mode": "upstream_neoforge",
+      "ref_status": "jar_present",
+      "mc_version": "1.21.1",
+      "mc_versions": [
+        "1.21.1"
+      ],
+      "seed": "0x6D6172726F77",
+      "viewport": [
+        1280,
+        720
+      ],
+      "gui_scale": 2,
+      "camera": {
+        "x": 2.1,
+        "y": 64,
+        "z": 0.9,
+        "yaw": 45,
+        "pitch": 26.33
+      },
+      "crop": [
+        400,
+        140,
+        480,
+        440
+      ],
+      "max_mae_full": 0.002,
+      "max_mae_crop": 0.001,
+      "max_changed_pixel_pct": 0.5,
+      "steps": [
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/fill -6 64 -4 6 68 8 minecraft:air replace"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/clear @p"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/attribute @p minecraft:generic.gravity base set 0.08"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/time set 6000"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/setblock 1 64 2 minecraft:chest[facing=north] replace"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/item replace entity @p hotbar.1 with enderio:item_conduit 1"
+          },
+          "requires": "Marrow conduit item IDs (upstream Ender IO 8.2.12 uses enderio:conduit with enderio:conduit data component)"
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/item replace entity @p hotbar.2 with enderio:energy_conduit 1"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/item replace entity @p hotbar.3 with enderio:fluid_conduit 1"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/item replace entity @p hotbar.4 with enderio:redstone_conduit 1"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "teleport",
+            "pos": [
+              0.5,
+              64,
+              0.3
+            ],
+            "yaw": 0,
+            "pitch": 26.98,
+            "dim": 0
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/wait",
+          "body": {
+            "frames": 4
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "place",
+            "pos": [
+              0,
+              63,
+              2
+            ],
+            "face": "up",
+            "hit_uv": [
+              0.5,
+              0.5
+            ],
+            "sneak": false,
+            "hotbar_slot": 1
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/wait",
+          "body": {
+            "frames": 4
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "select_hotbar",
+            "slot": 2
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "interact",
+            "pos": [
+              0,
+              64,
+              2
+            ],
+            "face": "north",
+            "hit_uv": [
+              0.5,
+              0.5
+            ],
+            "sneak": false
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/wait",
+          "body": {
+            "frames": 4
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "select_hotbar",
+            "slot": 3
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "interact",
+            "pos": [
+              0,
+              64,
+              2
+            ],
+            "face": "north",
+            "hit_uv": [
+              0.5,
+              0.5
+            ],
+            "sneak": false
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/wait",
+          "body": {
+            "frames": 4
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "select_hotbar",
+            "slot": 4
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "interact",
+            "pos": [
+              0,
+              64,
+              2
+            ],
+            "face": "north",
+            "hit_uv": [
+              0.5,
+              0.5
+            ],
+            "sneak": false
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/wait",
+          "body": {
+            "frames": 4
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/clear @p"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "select_hotbar",
+            "slot": 0
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "teleport",
+            "pos": [
+              2.1,
+              64,
+              0.9
+            ],
+            "yaw": 45,
+            "pitch": 26.33,
+            "dim": 0
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "look",
+            "yaw": 45,
+            "pitch": 26.33
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/wait",
+          "body": {
+            "frames": 12
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/screenshot?stage=final",
+          "save": "conduit_bundle_3d.png"
+        }
+      ],
+      "assertions": [
+        {
+          "type": "state_eq",
+          "field": "trap_count",
+          "value": 0
+        },
+        {
+          "type": "state_eq",
+          "field": "quarantined_count",
+          "value": 0
+        },
+        {
+          "type": "state_eq",
+          "field": "splash_done",
+          "value": true
+        },
+        {
+          "type": "state_eq",
+          "field": "dim",
+          "value": 0
+        },
+        {
+          "type": "pixel_bounds_nonzero",
+          "region": "crop"
+        }
+      ]
+    },
+    {
+      "id": "xp_obelisk_3d",
+      "mod": "enderio",
+      "kind": "block_3d",
+      "title": "Ender IO XP Obelisk 3D",
+      "description": "Front 3/4 close-up of the Experience Obelisk pedestal, glass enclosure, and floating XP rod.",
+      "reference_mode": "upstream_neoforge",
+      "ref_status": "jar_present",
+      "mc_version": "1.21.1",
+      "mc_versions": [
+        "1.21.1"
+      ],
+      "seed": "0x6D6172726F77",
+      "viewport": [
+        1280,
+        720
+      ],
+      "gui_scale": 2,
+      "camera": {
+        "x": 2.1,
+        "y": 64,
+        "z": 0.9,
+        "yaw": 45,
+        "pitch": 26.33
+      },
+      "crop": [
+        400,
+        140,
+        480,
+        440
+      ],
+      "max_mae_full": 0.002,
+      "max_mae_crop": 0.001,
+      "max_changed_pixel_pct": 0.5,
+      "steps": [
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/fill -6 64 -4 6 68 8 minecraft:air replace"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/clear @p"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/attribute @p minecraft:generic.gravity base set 0.08"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/time set 6000"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/setblock 0 64 2 enderio:xp_obelisk replace"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "teleport",
+            "pos": [
+              2.1,
+              64,
+              0.9
+            ],
+            "yaw": 45,
+            "pitch": 26.33,
+            "dim": 0
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "look",
+            "yaw": 45,
+            "pitch": 26.33
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "select_hotbar",
+            "slot": 0
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/wait",
+          "body": {
+            "frames": 12
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/screenshot?stage=final",
+          "save": "xp_obelisk_3d.png"
+        }
+      ],
+      "assertions": [
+        {
+          "type": "state_eq",
+          "field": "trap_count",
+          "value": 0
+        },
+        {
+          "type": "state_eq",
+          "field": "quarantined_count",
+          "value": 0
+        },
+        {
+          "type": "state_eq",
+          "field": "splash_done",
+          "value": true
+        },
+        {
+          "type": "state_eq",
+          "field": "dim",
+          "value": 0
+        },
+        {
+          "type": "pixel_bounds_nonzero",
+          "region": "crop"
+        }
+      ]
+    },
+    {
+      "id": "travel_anchor_3d",
+      "mod": "enderio",
+      "kind": "block_3d",
+      "title": "Ender IO Travel Anchor 3D",
+      "description": "Front 3/4 close-up of the Travel Anchor block model and texture.",
+      "reference_mode": "upstream_neoforge",
+      "ref_status": "jar_present",
+      "mc_version": "1.21.1",
+      "mc_versions": [
+        "1.21.1"
+      ],
+      "seed": "0x6D6172726F77",
+      "viewport": [
+        1280,
+        720
+      ],
+      "gui_scale": 2,
+      "camera": {
+        "x": 2.1,
+        "y": 64,
+        "z": 0.9,
+        "yaw": 45,
+        "pitch": 26.33
+      },
+      "crop": [
+        400,
+        140,
+        480,
+        440
+      ],
+      "max_mae_full": 0.002,
+      "max_mae_crop": 0.001,
+      "max_changed_pixel_pct": 0.5,
+      "steps": [
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/fill -6 64 -4 6 68 8 minecraft:air replace"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/clear @p"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/attribute @p minecraft:generic.gravity base set 0.08"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/time set 6000"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "cmd",
+            "text": "/setblock 0 64 2 enderio:travel_anchor replace"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "teleport",
+            "pos": [
+              2.1,
+              64,
+              0.9
+            ],
+            "yaw": 45,
+            "pitch": 26.33,
+            "dim": 0
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "look",
+            "yaw": 45,
+            "pitch": 26.33
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/act",
+          "body": {
+            "type": "select_hotbar",
+            "slot": 0
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/wait",
+          "body": {
+            "frames": 12
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/screenshot?stage=final",
+          "save": "travel_anchor_3d.png"
+        }
+      ],
+      "assertions": [
+        {
+          "type": "state_eq",
+          "field": "trap_count",
+          "value": 0
+        },
+        {
+          "type": "state_eq",
+          "field": "quarantined_count",
+          "value": 0
+        },
+        {
+          "type": "state_eq",
+          "field": "splash_done",
+          "value": true
+        },
+        {
+          "type": "state_eq",
+          "field": "dim",
+          "value": 0
+        },
+        {
+          "type": "pixel_bounds_nonzero",
+          "region": "crop"
+        }
+      ]
+    }
+  ]
+}

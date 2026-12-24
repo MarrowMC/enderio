@@ -26,6 +26,7 @@ pub const EIO_BMOD_HOOKS_MASK: u64 = wire.HOOK_INIT
     | wire.HOOK_CLIENT_TICK
     | wire.HOOK_SERVER_TICK
     | wire.HOOK_HUD_2D
+    | wire.HOOK_INPUT
     | wire.HOOK_PLAYER_LEAVE
     | wire.HOOK_NET_C2S
     | wire.HOOK_NET_S2C
@@ -199,6 +200,7 @@ priv const EHK_KEY_BIT_TRAVEL: u8 = 1u8 << 4u8
 priv const EHK_KEY_NON_LMB_MASK: u8 = EHK_KEY_BIT_ESC | EHK_KEY_BIT_YETA | EHK_KEY_BIT_MAGNET | EHK_KEY_BIT_TRAVEL
 priv const EHK_LIVE_HANDLE_CFG_KEY: str = "enderio.__live_state_handle"
 priv const EHK_CFG_CONDUIT_DEF_ID: str = "enderio.__conduit_block_def_id"
+priv const EHK_CFG_COLD_FIRE_DEF_ID: str = "enderio.__cold_fire_block_def_id"
 priv const EHK_LIVE_BOX_TAG: u64 = 0x4549_4F4C_4956_3031u64
 priv const EHK_EV_FLAG_SNEAK: u32 = 1u32 << 0u32
 priv const EHK_EV_FLAG_FALL_DAMAGE: u32 = 1u32 << 1u32
@@ -250,7 +252,7 @@ pub fn eio_s2c_channel_hash() -> u64 {
     marrow.channel_hash(EIO_CHANNEL_S2C)
 }
 
-/// Returns the 18 canonical zero-argument hook function names in ascending `wire.HOOK_*`
+/// Returns the 19 canonical zero-argument hook function names in ascending `wire.HOOK_*`
 /// bit order matching `EIO_BMOD_HOOKS_MASK` and `mods/enderio/marrow.blood`, ready to pass
 /// to `manifest.emit_bmod_entry_shim`.
 pub fn eio_bmod_hook_fns() -> Vec<str> {
@@ -260,6 +262,7 @@ pub fn eio_bmod_hook_fns() -> Vec<str> {
         "on_client_tick",
         "on_server_tick",
         "on_hud_2d",
+        "on_input",
         "on_player_leave",
         "on_net_c2s",
         "on_net_s2c",
@@ -1507,8 +1510,10 @@ priv struct EhkLiveBox {
     pub vac_world: ai.EntityWorld
     /// `true` once compiled `MRC2` recipes have been hydrated via `marrow.Data.read_clot_section`.
     pub clot_recipes_loaded: bool
-    /// Cached merged `MCNT` `TBL_BLOCK` definition index for `enderio:conduit` (`0` when unset).
+    /// Cached `marrow.mod_block_state` wire ID for `enderio:conduit` (`0` when unset).
     pub conduit_block_def_id: u32
+    /// Cached `marrow.mod_block_state` wire ID for `enderio:cold_fire` (`0` when unset).
+    pub cold_fire_block_def_id: u32
     /// `true` once `creative_power` and `stoneworks` `PortBus` endpoints have been registered.
     pub extras_ports_ready: bool
     /// Per-player `Electromagnet` active toggle `(player_id, enabled)`.
@@ -1591,6 +1596,7 @@ priv fn ehk_fresh_box(gen: u64) -> EhkLiveBox {
         vac_world: ai.EntityWorld.new(0u64)
         clot_recipes_loaded: false
         conduit_block_def_id: 0u32
+        cold_fire_block_def_id: 0u32
         extras_ports_ready: true
         electromagnet_on: Vec.new<(u32, bool)>()
         probe_clip: Vec.new<(u32, FaceConduitEndpoint)>()
@@ -2117,7 +2123,12 @@ priv fn ehk_ensure_input_loaded(mut box_val: EhkLiveBox) needs { marrow.Save } {
     box_val.key_travel_staff = ehk_read_key_cfg(EIO_CFG_KEY_TRAVEL_STAFF, EIO_KEY_TRAVEL_STAFF)
     if box_val.conduit_block_def_id == 0u32 {
         if ehk_parse_u32_dec(marrow.Save.cfg_get(EHK_CFG_CONDUIT_DEF_ID, "")) is .Some(cid) && cid > 0u32 {
-            box_val.conduit_block_def_id = cid
+            box_val.conduit_block_def_id = marrow.mod_block_state(cid)
+        }
+    }
+    if box_val.cold_fire_block_def_id == 0u32 {
+        if ehk_parse_u32_dec(marrow.Save.cfg_get(EHK_CFG_COLD_FIRE_DEF_ID, "")) is .Some(fid) && fid > 0u32 {
+            box_val.cold_fire_block_def_id = marrow.mod_block_state(fid)
         }
     }
     box_val.input_loaded = true
@@ -8360,21 +8371,29 @@ priv fn ehk_stoneworks_stage_all(mut box_val: EhkLiveBox) needs { marrow.WorldRe
     }
 }
 
-priv fn ehk_cache_conduit_block_def_id() -> u32 needs { marrow.Data, marrow.Save } {
-    if marrow.Data.find_def_id(content.TBL_BLOCK.to_u8(), content.id_hash_full("enderio:conduit")) is .Some(def_id) {
-        if def_id > 0u32 {
-            marrow.Save.cfg_set(EHK_CFG_CONDUIT_DEF_ID, "${def_id}")
-            return def_id
-        }
+priv fn ehk_cache_mod_block_state(id: str, cfg_key: str) -> u32 needs { marrow.Data, marrow.Save } {
+    if marrow.Data.find_def_id(content.TBL_BLOCK.to_u8(), content.id_hash_full(id)) is .Some(def_id) {
+        let state_id: u32 = marrow.mod_block_state(def_id)
+        marrow.Save.cfg_set(cfg_key, "${state_id}")
+        return state_id
     }
     0u32
 }
 
+priv fn ehk_cache_conduit_block_def_id() -> u32 needs { marrow.Data, marrow.Save } {
+    let _: u32 = ehk_cache_mod_block_state("enderio:cold_fire", EHK_CFG_COLD_FIRE_DEF_ID)
+    ehk_cache_mod_block_state("enderio:conduit", EHK_CFG_CONDUIT_DEF_ID)
+}
+
 priv fn ehk_hydrate_clot_content(mut box_val: EhkLiveBox) needs { marrow.Data, marrow.Save } {
     eio_seed_known_item_hashes(mut box_val.live.state.raw_item_hashes)
-    let cdef: u32 = ehk_cache_conduit_block_def_id()
+    let cdef: u32 = ehk_cache_mod_block_state("enderio:conduit", EHK_CFG_CONDUIT_DEF_ID)
     if cdef > 0u32 {
         box_val.conduit_block_def_id = cdef
+    }
+    let fdef: u32 = ehk_cache_mod_block_state("enderio:cold_fire", EHK_CFG_COLD_FIRE_DEF_ID)
+    if fdef > 0u32 {
+        box_val.cold_fire_block_def_id = fdef
     }
     let empty: [u8; 0] = []
     let s10_len: i64 = marrow.Data.read_clot_section(pack.SECT_CONTENT_DEFS.to_u8(), mut empty)
@@ -8960,6 +8979,57 @@ pub fn on_shutdown() needs { marrow.Core, marrow.Gpu, marrow.WorldRead, marrow.W
     }
 }
 
+priv fn ehk_dismiss_open_screen(mut box_val: EhkLiveBox, sess_opt: Option<EioActiveSessionRecord>) needs { marrow.Ui, marrow.Save } {
+    let refund_pid: u32 = match sess_opt {
+        .Some(s) => if s.player_id != 0u64 { s.player_id.to_u32() } else { 1u32 },
+        .None => {
+            let ep: u32 = box_val.live.host.base.player_id.to_u32()
+            if ep != 0u32 { ep } else { 1u32 }
+        },
+    }
+    box_val.pending_srv_refund = .Some((refund_pid, sess_opt))
+    ehk_clear_active_session()
+    box_val.sess_synced = false
+    eio_live_close_screen(mut box_val.live.host, mut box_val.live.state, false)
+    EioGuiSdkState.reset_for_screen(mut box_val.gui_sdk)
+    let _: bool = marrow.Ui.close_local_screen()
+}
+
+/// Canonical 0-argument entrypoint for `HOOK_INPUT`.
+/// Closes an open Ender IO screen on `KEY_ESCAPE` and calls `marrow.Core.cancel_event()`
+/// before the runtime's fallback Escape handler clears the key state or opens the pause menu.
+pub fn on_input() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Save } {
+    let _tick: u64 = marrow.Core.tick()
+    match ehk_acquire_live_box() {
+        .Busy => {},
+        .Missing => {},
+        .Ready { handle, persisted, slot } => {
+            let box_val: EhkLiveBox = move slot
+            defer ehk_release_live_box(handle, persisted, move box_val)
+            ehk_ensure_input_loaded(mut box_val)
+            let esc_down: bool = marrow.Input.key_down(marrow.KEY_ESCAPE)
+            let was_esc: bool = (box_val.prev_keys & EHK_KEY_BIT_ESC) != 0u8
+            let esc_rose: bool = !was_esc && (esc_down || marrow.Input.key_just_pressed(marrow.KEY_ESCAPE))
+            if esc_down {
+                box_val.prev_keys = box_val.prev_keys | EHK_KEY_BIT_ESC
+            } else {
+                box_val.prev_keys = box_val.prev_keys & (0xFFu8 ^ EHK_KEY_BIT_ESC)
+            }
+            if !esc_rose {
+                return
+            }
+            let active_cfg: str = marrow.Save.cfg_get(EIO_CFG_ACTIVE_SCREEN, "0")
+            let sess_opt: Option<EioActiveSessionRecord> = ehk_read_active_session()
+            let screen_open: bool = sess_opt.is_some()
+                || (active_cfg != "0" && active_cfg.len() > 0u64)
+            if screen_open {
+                ehk_dismiss_open_screen(mut box_val, sess_opt)
+                marrow.Core.cancel_event()
+            }
+        },
+    }
+}
+
 /// Canonical 0-argument entrypoint for `HOOK_CLIENT_TICK`.
 /// Detects `KEY_ESCAPE` rising edge or single-tick tap (closing any open screen and calling `marrow.WorldWrite.close_screen`),
 /// `YETA_TOGGLE_KEY` (cycling the Yeta Wrench display mask via `eio_step_yeta_mask`, reversed by
@@ -9001,19 +9071,7 @@ pub fn on_client_tick() -> bool needs { marrow.Core, marrow.Input, marrow.Ui, ma
                 let screen_open: bool = sess_opt.is_some()
                     || (active_cfg != "0" && active_cfg.len() > 0u64)
                 if screen_open && esc_rose {
-                    let refund_pid: u32 = match sess_opt {
-                        .Some(s) => if s.player_id != 0u64 { s.player_id.to_u32() } else { 1u32 },
-                        .None => {
-                            let ep: u32 = box_val.live.host.base.player_id.to_u32()
-                            if ep != 0u32 { ep } else { 1u32 }
-                        },
-                    }
-                    box_val.pending_srv_refund = .Some((refund_pid, sess_opt))
-                    ehk_clear_active_session()
-                    box_val.sess_synced = false
-                    eio_live_close_screen(mut box_val.live.host, mut box_val.live.state, false)
-                    EioGuiSdkState.reset_for_screen(mut box_val.gui_sdk)
-                    let _: bool = marrow.Ui.close_local_screen()
+                    ehk_dismiss_open_screen(mut box_val, sess_opt)
                     changed = true
                 } else if !screen_open {
                     if yeta_rose {
@@ -9462,7 +9520,9 @@ pub fn on_hud_2d() -> (f32, f32) needs { marrow.Core, marrow.Ui, marrow.Input, m
             }
             box_val.prev_keys = next_keys
 
-            let _: u32 = eio_pull_player_inv(sync_pid, mut box_val.live.host.base.container)
+            if box_val.pending_srv_inv_write_pid == 0u32 {
+                let _: u32 = eio_pull_player_inv(sync_pid, mut box_val.live.host.base.container)
+            }
             let (rendered, action): (bool, EioGuiSdkAction) = eio_gui_sdk_render_live(
                 mut box_val.live.host,
                 mut box_val.live.state,
@@ -10964,12 +11024,12 @@ priv fn ehk_handle_live_item_action(ev: marrow.EventContext) -> u16 needs { marr
                             mut box_val, np.dim, np.x, np.y, np.z, ih, ct, tier, face ^ 1u8,
                         )
                         if changed {
-                            let def_id: u32 = if box_val.conduit_block_def_id != 0u32 {
-                                box_val.conduit_block_def_id
+                            let state_id: u32 = if box_val.conduit_block_def_id != 0u32 {
+                                marrow.mod_block_state(box_val.conduit_block_def_id)
                             } else {
-                                ID_BLOCK_CONDUIT
+                                marrow.mod_block_state(ID_BLOCK_CONDUIT)
                             }
-                            marrow.WorldWrite.set_block(np.dim, np.x, np.y, np.z, def_id)
+                            marrow.WorldWrite.set_block(np.dim, np.x, np.y, np.z, state_id)
                             ehk_commit_placed_block(mut box_val, np.dim, np.x, np.y, np.z)
                             if consume_n > 0i32 {
                                 ehk_consume_hand_item(pid, hand, ih, creative)
@@ -11122,7 +11182,12 @@ priv fn ehk_handle_live_item_action(ev: marrow.EventContext) -> u16 needs { marr
                 let origin: world_pool.DimPos = world_pool.DimPos.new(ev.dim, ev.x, ev.y, ev.z)
                 if world_pool.DimPos.offset(origin, face) is .Some(np) {
                     if marrow.WorldRead.get_block(np.dim, np.x, np.y, np.z) == 0u32 {
-                        marrow.WorldWrite.set_block(np.dim, np.x, np.y, np.z, ID_BLOCK_COLD_FIRE)
+                        let cf_state: u32 = if box_val.cold_fire_block_def_id != 0u32 {
+                            marrow.mod_block_state(box_val.cold_fire_block_def_id)
+                        } else {
+                            marrow.mod_block_state(ID_BLOCK_COLD_FIRE)
+                        }
+                        marrow.WorldWrite.set_block(np.dim, np.x, np.y, np.z, cf_state)
                         if world_pool.WorldPool.get_at(box_val.simple_blocks, np) is .None {
                             if world_pool.WorldPool.insert(mut box_val.simple_blocks, np, EHK_SPATIAL_KIND_SIMPLE, 0u16) is .Some(_) {
                                 box_val.simple_block_hashes.push(content.id_hash_full("enderio:cold_fire"))

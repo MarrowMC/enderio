@@ -24,6 +24,7 @@ Mod {
         .CombatDamage,
         .ItemAction,
         .Hud2d,
+        .Input,
         .NetC2s,
         .NetS2c,
     ]

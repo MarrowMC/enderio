@@ -2036,7 +2036,7 @@ test "eiat_live_factory_p0_key_bridge_cap_clamp_conduit_place_and_carried_refund
     provide { marrow.SimHost(sim) } {
         // WorldWrite.set_block wrote a non-air block id (resolved def_id or ID_BLOCK_CONDUIT).
         let placed_id: u32 = marrow.WorldRead.get_block(0i32, 1i32, 64i32, 0i32)
-        assert placed_id == 777u32 || placed_id == ID_BLOCK_CONDUIT
+        assert placed_id == marrow.mod_block_state(777u32) || placed_id == marrow.mod_block_state(ID_BLOCK_CONDUIT)
         // Survival consumed 1 of 4 conduits.
         assert marrow.WorldRead.player_slot_get(HV2_PID, 0u16).amount == 3i64
     }

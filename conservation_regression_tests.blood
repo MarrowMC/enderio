@@ -18,7 +18,9 @@ priv struct EcrFaultCfg {
     pub deny_drops: bool
     pub deny_intern: bool
     pub slot_writes: u32
+    pub carried_calls: u32
     pub close_calls: u32
+    pub last_close_pid: u32
     pub events: Vec<u64>
 }
 
@@ -29,7 +31,9 @@ priv fn ecr_fault_new() -> EcrFaultCfg {
         deny_drops: false,
         deny_intern: false,
         slot_writes: 0u32,
+        carried_calls: 0u32,
         close_calls: 0u32,
+        last_close_pid: 0xFFFF_FFFFu32,
         events: Vec.new<u64>(),
     }
 }
@@ -52,7 +56,9 @@ priv fn ecr_set_faults(
 priv fn ecr_reset_counters(cfg: std.sync.Shared<std.sync.Mutex<EcrFaultCfg>>) {
     std.sync.Shared.with_mutex<EcrFaultCfg, ()>(cfg, |mut c: EcrFaultCfg| {
         c.slot_writes = 0u32
+        c.carried_calls = 0u32
         c.close_calls = 0u32
+        c.last_close_pid = 0xFFFF_FFFFu32
         c.events.clear()
     })
 }
@@ -103,6 +109,7 @@ priv layer EcrFaultWorldWrite(
     }
     fn set_carried(player_id: u32, stack: marrow.StackHandle) -> bool {
         let deny: bool = std.sync.Shared.with_mutex<EcrFaultCfg, bool>(cfg, |mut c: EcrFaultCfg| -> bool {
+            c.carried_calls += 1u32
             c.events.push(ECR_EV_CARRIED | (stack.aux_val & 0xFFFF_FFFFu64))
             c.deny_carried
         })
@@ -221,6 +228,7 @@ priv layer EcrFaultWorldWrite(
     fn close_screen(player_id: u32) -> bool {
         std.sync.Shared.with_mutex<EcrFaultCfg, ()>(cfg, |mut c: EcrFaultCfg| {
             c.close_calls += 1u32
+            c.last_close_pid = player_id
         })
         provide { marrow.SimHost(s) } { marrow.WorldWrite.close_screen(player_id) }
     }
@@ -622,7 +630,7 @@ test "ecr_04_retry_queues_no_dupe_no_void_and_drop_at_pid" {
     match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
-            bv.pending_srv_refunds.push((HV2_PID, storage.SlotStack.new(h_iron, 16i32, 64i32, 0u32), .None))
+            bv.pending_srv_refunds.push(EhkPendingRefund { pid: HV2_PID, stack: storage.SlotStack.new(h_iron, 16i32, 64i32, 0u32), sess_opt: .None, needs_cursor_clear: true })
             let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
@@ -657,7 +665,7 @@ test "ecr_04_retry_queues_no_dupe_no_void_and_drop_at_pid" {
     match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
-            bv.pending_srv_refunds.push((HV2_PID, storage.SlotStack.new(h_gold, 8i32, 64i32, 0u32), .None))
+            bv.pending_srv_refunds.push(EhkPendingRefund { pid: HV2_PID, stack: storage.SlotStack.new(h_gold, 8i32, 64i32, 0u32), sess_opt: .None, needs_cursor_clear: true })
             let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
@@ -698,7 +706,7 @@ test "ecr_04_retry_queues_no_dupe_no_void_and_drop_at_pid" {
     match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
-            bv.pending_srv_refunds.push((pid2, storage.SlotStack.new(h_gold, 5i32, 64i32, 0u32), .None))
+            bv.pending_srv_refunds.push(EhkPendingRefund { pid: pid2, stack: storage.SlotStack.new(h_gold, 5i32, 64i32, 0u32), sess_opt: .None, needs_cursor_clear: true })
             let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
@@ -1238,6 +1246,615 @@ test "ecr_08_player_item_details_max_stack_and_screens_ext_pickup_all_matching" 
     cs.carried = storage.SlotStack.new(h_iron, 2i32, 64i32, 0u32)
     assert ext_resolve_sdk_slot_action(cs, id1.to_u64(), .PickupAllMatching) == .Some((.PickupLeft, 0i32))
     assert ext_resolve_sdk_slot_action(cs, id0.to_u64(), .PickupAllMatching) == .Some((.PickupAll, 0i32))
+
+    provide { marrow.SimHost(sim) } { on_shutdown() }
+}
+
+test "ecr_09_open_with_pending_writes_uses_effective_inv_not_empty_or_stale" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = ecr_new_sim()
+    defer marrow.sim_close(move sim)
+    let cfg: std.sync.Shared<std.sync.Mutex<EcrFaultCfg>> = std.sync.Shared.new_mutex<EcrFaultCfg>(ecr_fault_new())
+    defer std.sync.Shared.release_mutex(move cfg)
+    let h_box: u64 = hv2_read_box_handle(sim)
+    let h_iron: u64 = content.id_hash_full("minecraft:iron_ingot")
+    let h_gold: u64 = content.id_hash_full("minecraft:gold_ingot")
+    let h_econd: u64 = content.id_hash_full("enderio:energy_conduit")
+    let h_alloy: u64 = content.id_hash_full("enderio:alloy_smelter")
+    let h_sag: u64 = content.id_hash_full("enderio:sag_mill")
+
+    assert hv2_place(sim, 0i32, 64i32, 2i32, "enderio:alloy_smelter")
+    assert hv2_place(sim, 1i32, 64i32, 2i32, "enderio:sag_mill")
+    assert hv2_place(sim, 2i32, 64i32, 2i32, "enderio:vat")
+
+    // 1. Fresh host (no prior player-slot defs): opening with a pending slot-2 write must keep
+    //    host slot 0 (16 iron) and overlay pending slot 2 (1 conduit), never 36 empty slots.
+    provide { marrow.SimHost(sim) } {
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 0u16, ecr_sh(h_iron, 16i64, 0u32))
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 2u16, ecr_sh(h_econd, 3i64, 0u32))
+    }
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.live.host.base.container.defs.len() == 0u64
+            ehk_upsert_pending_slot_write(mut bv.pending_srv_slot_writes, HV2_PID, 2u16, ecr_sh(h_econd, 1i64, 0u32))
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    ecr_set_faults(cfg, true, false, false, false)
+    marrow.sim_set_event_context(sim, hv2_ev(HV2_HOOK_INTERACT, 0i32, 0i32, 64i32, 2i32, FACE_UP, HV2_PID, h_alloy, 0u64, 0u32, 0u32))
+    let ok1: bool = provide { marrow.SimHost(sim) } {
+        provide { EcrFaultWorldWrite(sim, cfg) } { on_block_interact() }
+    }
+    marrow.sim_set_event_context(sim, marrow.event_context_empty())
+    assert ok1
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let snap: [storage.SlotStack; 36] = ehk_snapshot_container_player_slots(bv.live.host.base.container)
+            assert snap[0u64].item_hash == h_iron && snap[0u64].count == 16i32
+            assert snap[2u64].item_hash == h_econd && snap[2u64].count == 1i32
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    // 2. Flush, cache 10 gold in screen A, close A, remove 10 gold from host, then open B with
+    //    a pending write on slot 2: B must NOT resurrect A's stale 10 gold.
+    ecr_set_faults(cfg, false, false, false, false)
+    provide { marrow.SimHost(sim) } {
+        let _: u64 = on_server_tick()
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 1u16, ecr_sh(h_gold, 10i64, 0u32))
+        let _: (f32, f32) = on_hud_2d()
+    }
+    marrow.sim_advance_frame(sim)
+    marrow.sim_tap_key(sim, marrow.KEY_ESCAPE)
+    provide { marrow.SimHost(sim) } {
+        on_input()
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 1u16, marrow.stack_handle_empty())
+    }
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            ehk_upsert_pending_slot_write(mut bv.pending_srv_slot_writes, HV2_PID, 2u16, marrow.stack_handle_empty())
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    ecr_set_faults(cfg, true, false, false, false)
+    marrow.sim_set_event_context(sim, hv2_ev(HV2_HOOK_INTERACT, 0i32, 1i32, 64i32, 2i32, FACE_UP, HV2_PID, h_sag, 0u64, 0u32, 0u32))
+    let ok2: bool = provide { marrow.SimHost(sim) } {
+        provide { EcrFaultWorldWrite(sim, cfg) } { on_block_interact() }
+    }
+    marrow.sim_set_event_context(sim, marrow.event_context_empty())
+    assert ok2
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let snap: [storage.SlotStack; 36] = ehk_snapshot_container_player_slots(bv.live.host.base.container)
+            assert snap[0u64].count == 16i32
+            assert storage.SlotStack.is_empty(snap[1u64])
+            assert storage.SlotStack.is_empty(snap[2u64])
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    // 3. Switching core -> extended Vat closes the live core screen so it cannot act as an active hint,
+    //    and ehk_has_pending_player_inv_for is scoped strictly per player ID.
+    let pid2: u32 = 77u32
+    let _: ai.EntityId = marrow.sim_add_player(sim, pid2, 0i32, marrow.Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 })
+    ecr_set_faults(cfg, false, false, false, false)
+    assert eiat_interact_block(sim, 2i32, 64i32, 2i32, "enderio:vat", "", 0u32)
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert eio_live_active_screen_id(bv.live.host).is_none()
+            ehk_upsert_pending_slot_write(mut bv.pending_srv_slot_writes, pid2, 0u16, ecr_sh(h_gold, 3i64, 0u32))
+            assert ehk_has_pending_player_inv_for(bv, pid2)
+            assert !ehk_has_pending_player_inv_for(bv, HV2_PID)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    // 4. on_net_c2s reopening with a pending write on HV2_PID also uses effective inventory.
+    provide { marrow.SimHost(sim) } {
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 3u16, ecr_sh(h_gold, 9i64, 0u32))
+        ehk_write_active_session(EioActiveSessionRecord {
+            player_id: HV2_PID.to_u64(),
+            dim: 0i32, x: 0i32, y: 64i32, z: 2i32,
+            screen_rev: 9u32, screen_id: EIO_SCREEN_ALLOY_SMELTER, active: true,
+        })
+    }
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            bv.sess_synced = false
+            ehk_upsert_pending_slot_write(mut bv.pending_srv_slot_writes, HV2_PID, 3u16, ecr_sh(h_gold, 4i64, 0u32))
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    ecr_set_faults(cfg, true, false, false, false)
+    provide { marrow.SimHost(sim) } {
+        provide { EcrFaultWorldWrite(sim, cfg) } { let _: u32 = on_net_c2s() }
+    }
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let snap: [storage.SlotStack; 36] = ehk_snapshot_container_player_slots(bv.live.host.base.container)
+            assert snap[0u64].count == 16i32
+            assert snap[3u64].count == 4i32
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    provide { marrow.SimHost(sim) } { on_shutdown() }
+}
+
+test "ecr_10_deferred_refund_preserves_newer_cursor_and_refreshes_on_partial_retry" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = ecr_new_sim()
+    defer marrow.sim_close(move sim)
+    let cfg: std.sync.Shared<std.sync.Mutex<EcrFaultCfg>> = std.sync.Shared.new_mutex<EcrFaultCfg>(ecr_fault_new())
+    defer std.sync.Shared.release_mutex(move cfg)
+    let h_box: u64 = hv2_read_box_handle(sim)
+    let h_iron: u64 = content.id_hash_full("minecraft:iron_ingot")
+    let h_gold: u64 = content.id_hash_full("minecraft:gold_ingot")
+    let h_cobble: u64 = content.id_hash_full("minecraft:cobblestone")
+    let h_staff: u64 = content.id_hash_full("enderio:staff_of_travelling")
+    let h_sag: u64 = content.id_hash_full("enderio:sag_mill")
+
+    assert hv2_place(sim, 0i32, 64i32, 2i32, "enderio:alloy_smelter")
+    assert hv2_place(sim, 1i32, 64i32, 2i32, "enderio:sag_mill")
+    provide { marrow.SimHost(sim) } {
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 0u16, ecr_sh(h_iron, 6i64, 0u32))
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 1u16, ecr_sh(h_gold, 4i64, 0u32))
+    }
+    assert eiat_interact_block(sim, 0i32, 64i32, 2i32, "enderio:alloy_smelter", "", 0u32)
+    // Pick up X = 6 iron in A and sync to host cursor.
+    eiat_hud_slot_click(sim, "eio.alloy.slot_32", marrow.SlotAction.PickupAll)
+    provide { marrow.SimHost(sim) } { let _: u64 = on_server_tick() }
+    assert ecr_cursor_of(sim, HV2_PID).key.bits == h_iron && ecr_cursor_of(sim, HV2_PID).amount == 6i64
+
+    // Switch A -> B while set_carried is denied: X stays queued with needs_cursor_clear = true.
+    ecr_set_faults(cfg, false, true, false, false)
+    marrow.sim_set_event_context(sim, hv2_ev(HV2_HOOK_INTERACT, 0i32, 1i32, 64i32, 2i32, FACE_UP, HV2_PID, h_sag, 0u64, 0u32, 0u32))
+    let sw_ok: bool = provide { marrow.SimHost(sim) } {
+        provide { EcrFaultWorldWrite(sim, cfg) } { on_block_interact() }
+    }
+    marrow.sim_set_event_context(sim, marrow.event_context_empty())
+    assert sw_ok
+
+    // In B, pick up Y = 4 gold from slot 1.
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.pending_srv_refunds.len() == 1u64
+            assert bv.pending_srv_refunds[0u64].needs_cursor_clear
+            let snap: [storage.SlotStack; 36] = ehk_snapshot_container_player_slots(bv.live.host.base.container)
+            assert snap[1u64].count == 4i32
+            snap[1u64] = storage.SlotStack.empty()
+            ehk_restore_container_player_slots(mut bv.live.host.base.container, snap)
+            bv.live.host.base.container.carried = storage.SlotStack.new(h_gold, 4i32, 64i32, 0u32)
+            bv.pending_srv_inv_write_pid = HV2_PID
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    // Tick 1 (set_carried still denied): Y stays queued in pending_srv_carried_writes, X stays deferred (no dupe).
+    provide { marrow.SimHost(sim) } {
+        provide { EcrFaultWorldWrite(sim, cfg) } { let _: u64 = on_server_tick() }
+    }
+    assert eiat_count_player_item(sim, HV2_PID, h_iron) == 0i64
+    assert ecr_cursor_of(sim, HV2_PID).key.bits == h_iron && ecr_cursor_of(sim, HV2_PID).amount == 6i64
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.pending_srv_carried_writes.len() == 1u64
+            assert bv.pending_srv_carried_writes[0u64].1.key.bits == h_gold
+            assert bv.pending_srv_refunds.len() == 1u64
+            assert bv.pending_srv_refunds[0u64].needs_cursor_clear
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    // Tick 2 (set_carried allowed): Y overwrites host cursor, X refunds to inventory WITHOUT wiping Y!
+    ecr_set_faults(cfg, false, false, false, false)
+    provide { marrow.SimHost(sim) } {
+        provide { EcrFaultWorldWrite(sim, cfg) } { let _: u64 = on_server_tick() }
+    }
+    assert eiat_count_player_item(sim, HV2_PID, h_iron) == 6i64
+    assert ecr_cursor_of(sim, HV2_PID).key.bits == h_gold && ecr_cursor_of(sim, HV2_PID).amount == 4i64
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.pending_srv_refunds.len() == 0u64
+            assert bv.pending_srv_carried_writes.len() == 0u64
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    // Partial-retry refresh: switch back to A (refunding Y), clear slot 0, put 3 cobble in slot 2,
+    // queue refund 1 (5 iron) + refund 2 (charged staff needing component_intern).
+    assert eiat_interact_block(sim, 0i32, 64i32, 2i32, "enderio:alloy_smelter", "", 0u32)
+    provide { marrow.SimHost(sim) } {
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 0u16, marrow.stack_handle_empty())
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 1u16, marrow.stack_handle_empty())
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 2u16, ecr_sh(h_cobble, 3i64, 0u32))
+        let _: (f32, f32) = on_hud_2d()
+    }
+    let smid: u32 = 0u32
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let .Some(m) = eio_intern_energy_meta(mut bv.live.host.components, 5_000i64) else { assert false; return }
+            smid = m
+            bv.pending_srv_refunds.push(EhkPendingRefund { pid: HV2_PID, stack: storage.SlotStack.new(h_iron, 5i32, 64i32, 0u32), sess_opt: .None, needs_cursor_clear: false })
+            bv.pending_srv_refunds.push(EhkPendingRefund { pid: HV2_PID, stack: storage.SlotStack.new(h_staff, 1i32, 1i32, m), sess_opt: .None, needs_cursor_clear: false })
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    ecr_set_faults(cfg, false, false, false, true)
+    provide { marrow.SimHost(sim) } {
+        provide { EcrFaultWorldWrite(sim, cfg) } { let _: u64 = on_server_tick() }
+    }
+    assert eiat_count_player_item(sim, HV2_PID, h_iron) == 5i64
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.pending_srv_refunds.len() == 1u64
+            let snap: [storage.SlotStack; 36] = ehk_snapshot_container_player_slots(bv.live.host.base.container)
+            assert snap[0u64].item_hash == h_iron && snap[0u64].count == 5i32
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    // Clicking slot 2 (hotbar 2 = slot_34) while refund 2 is still pending must NOT wipe slot 0!
+    eiat_hud_slot_click(sim, "eio.alloy.slot_34", marrow.SlotAction.PickupAll)
+    ecr_set_faults(cfg, false, false, false, false)
+    provide { marrow.SimHost(sim) } {
+        provide { EcrFaultWorldWrite(sim, cfg) } { let _: u64 = on_server_tick() }
+    }
+    assert eiat_count_player_item(sim, HV2_PID, h_iron) == 5i64
+    assert eiat_count_player_item(sim, HV2_PID, h_staff) == 1i64
+    assert ecr_cursor_of(sim, HV2_PID).key.bits == h_cobble && ecr_cursor_of(sim, HV2_PID).amount == 3i64
+    assert marrow.sim_has_interned_component(sim, smid)
+
+    provide { marrow.SimHost(sim) } { on_shutdown() }
+}
+
+test "ecr_11_mirror_three_state_and_raw_hash_meta_not_misread" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = ecr_new_sim()
+    defer marrow.sim_close(move sim)
+    let cfg: std.sync.Shared<std.sync.Mutex<EcrFaultCfg>> = std.sync.Shared.new_mutex<EcrFaultCfg>(ecr_fault_new())
+    defer std.sync.Shared.release_mutex(move cfg)
+    let h_box: u64 = hv2_read_box_handle(sim)
+    let h_iron: u64 = content.id_hash_full("minecraft:iron_ingot")
+    let h_staff: u64 = content.id_hash_full("enderio:staff_of_travelling")
+    let missing_mid: u32 = 0x9000_BEEFu32
+    // Raw 64-bit XXH64-shaped hash with top nibble 0 and low 32 bits inside EIO's Blood meta range.
+    let raw_eio_low: u64 = 0x0123_4567_9000_BEEFu64
+    let raw_ffff_low: u64 = 0x0123_4567_FFFF_FFFFu64
+
+    assert ehk_stack_handle_meta_id(ecr_sh(raw_eio_low, 1i64, 0u32)) == 0u32
+    assert !ehk_stack_handle_has_invalid_meta(ecr_sh(raw_ffff_low, 1i64, 0u32))
+    assert ehk_stack_handle_has_invalid_meta(ecr_sh(h_iron, 1i64, EHK_META_ID_INVALID))
+
+    // 1. PermanentReject slot write is evicted and does NOT deadlock a valid pending refund.
+    let valid_mid: u32 = 0u32
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            provide { marrow.SimHost(sim) } {
+                assert ehk_mirror_component_to_host(bv.live.host.components, missing_mid) == .PermanentReject
+                assert ehk_mirror_component_to_host(bv.live.host.components, EHK_META_ID_INVALID) == .PermanentReject
+            }
+            let .Some(vm) = eio_intern_energy_meta(mut bv.live.host.components, 1_234i64) else { assert false; return }
+            valid_mid = vm
+            ehk_upsert_pending_slot_write(mut bv.pending_srv_slot_writes, HV2_PID, 0u16, ecr_sh(h_staff, 1i64, missing_mid))
+            ehk_upsert_pending_carried_write(mut bv.pending_srv_carried_writes, HV2_PID, ecr_sh(h_staff, 1i64, missing_mid))
+            bv.pending_srv_refunds.push(EhkPendingRefund { pid: HV2_PID, stack: storage.SlotStack.new(h_iron, 5i32, 64i32, 0u32), sess_opt: .None, needs_cursor_clear: true })
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    provide { marrow.SimHost(sim) } { let _: u64 = on_server_tick() }
+    assert eiat_count_player_item(sim, HV2_PID, h_iron) == 5i64
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.pending_srv_slot_writes.len() == 0u64
+            assert bv.pending_srv_carried_writes.len() == 0u64
+            assert bv.pending_srv_refunds.len() == 0u64
+            // 2. Transient component_intern == false returns .Retry and is retained until recovery.
+            ehk_upsert_pending_slot_write(mut bv.pending_srv_slot_writes, HV2_PID, 1u16, ecr_sh(h_staff, 1i64, valid_mid))
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    ecr_set_faults(cfg, false, false, false, true)
+    provide { marrow.SimHost(sim) } {
+        provide { EcrFaultWorldWrite(sim, cfg) } { let _: u64 = on_server_tick() }
+    }
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.pending_srv_slot_writes.len() == 1u64
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    ecr_set_faults(cfg, false, false, false, false)
+    provide { marrow.SimHost(sim) } {
+        provide { EcrFaultWorldWrite(sim, cfg) } { let _: u64 = on_server_tick() }
+    }
+    assert provide { marrow.SimHost(sim) } { marrow.WorldRead.player_slot_get(HV2_PID, 1u16).aux_val == valid_mid.to_u64() }
+
+    // 3. Plain raw hash with top nibble 0 and low 32 bits in 0x9000_0000..=0x90FF_FFFF writes and drops cleanly,
+    //    while a real folded Ender IO key with a missing Blood-range meta_id is permanently rejected.
+    ecr_reset_counters(cfg)
+    hv2_clear_drops(sim)
+    let folded_missing: u64 = resource.key_with_meta(eio_item_key(ID_CAPBANK_BASIC), missing_mid).bits
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            ehk_upsert_pending_slot_write(mut bv.pending_srv_slot_writes, HV2_PID, 2u16, ecr_sh(raw_eio_low, 3i64, 0u32))
+            provide { marrow.SimHost(sim) } {
+                provide { EcrFaultWorldWrite(sim, cfg) } {
+                    assert ehk_drop_stack_queued(mut bv, 0i32, 0i32, 64i32, 0i32, raw_eio_low, 2i64)
+                    assert ehk_drop_stack_queued_pre_mirror(mut bv, component.META_ID_EMPTY, 0i32, 0i32, 64i32, 0i32, folded_missing, 1i64) == .Rejected
+                }
+            }
+            assert bv.pending_world_drops.len() == 0u64
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    provide { marrow.SimHost(sim) } {
+        provide { EcrFaultWorldWrite(sim, cfg) } { let _: u64 = on_server_tick() }
+    }
+    assert provide { marrow.SimHost(sim) } { marrow.WorldRead.player_slot_get(HV2_PID, 2u16).key.bits == raw_eio_low }
+    assert ecr_find_drop_amount(sim, raw_eio_low) == 2i64
+    assert ecr_find_event_tag(cfg, ECR_EV_INTERN).is_none()
+
+    provide { marrow.SimHost(sim) } { on_shutdown() }
+}
+
+test "ecr_12_disconnected_and_absent_players_evicted_no_cursor_dupe" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = ecr_new_sim()
+    defer marrow.sim_close(move sim)
+    let cfg: std.sync.Shared<std.sync.Mutex<EcrFaultCfg>> = std.sync.Shared.new_mutex<EcrFaultCfg>(ecr_fault_new())
+    defer std.sync.Shared.release_mutex(move cfg)
+    let h_box: u64 = hv2_read_box_handle(sim)
+    let h_iron: u64 = content.id_hash_full("minecraft:iron_ingot")
+    let h_gold: u64 = content.id_hash_full("minecraft:gold_ingot")
+    let h_cobble: u64 = content.id_hash_full("minecraft:cobblestone")
+
+    let sess_rec: EioActiveSessionRecord = EioActiveSessionRecord {
+        player_id: 82u64, dim: -1i32, x: 50i32, y: 70i32, z: -20i32,
+        screen_rev: 1u32, screen_id: EIO_SCREEN_ALLOY_SMELTER, active: true,
+    }
+
+    // 1. Absent players and out-of-range slots (>= 41) are evicted cleanly; absent-player refunds
+    //    drop at sess_opt ONLY when pid was NOT in host_carried_pids.
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            ehk_upsert_pending_slot_write(mut bv.pending_srv_slot_writes, 999u32, 0u16, ecr_sh(h_iron, 1i64, 0u32))
+            ehk_upsert_pending_slot_write(mut bv.pending_srv_slot_writes, HV2_PID, 41u16, ecr_sh(h_iron, 1i64, 0u32))
+            ehk_upsert_pending_slot_write(mut bv.pending_srv_slot_writes, HV2_PID, 99u16, ecr_sh(h_iron, 1i64, 0u32))
+            ehk_upsert_pending_carried_write(mut bv.pending_srv_carried_writes, 999u32, ecr_sh(h_iron, 1i64, 0u32))
+            bv.pending_srv_clear_carried_pid = 999u32
+            ehk_sorted_insert_u32(mut bv.host_carried_pids, 999u32)
+            ehk_sorted_insert_u32(mut bv.host_carried_pids, 998u32)
+            bv.pending_srv_refunds.push(EhkPendingRefund { pid: 998u32, stack: storage.SlotStack.new(h_iron, 9i32, 64i32, 0u32), sess_opt: .Some(sess_rec), needs_cursor_clear: true })
+            bv.pending_srv_refunds.push(EhkPendingRefund { pid: 997u32, stack: storage.SlotStack.new(h_cobble, 4i32, 64i32, 0u32), sess_opt: .Some(sess_rec), needs_cursor_clear: true })
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    hv2_clear_drops(sim)
+    provide { marrow.SimHost(sim) } { let _: u64 = on_server_tick() }
+    assert ecr_find_drop_amount(sim, h_iron) == 0i64
+    assert ecr_find_drop_amount(sim, h_cobble) == 4i64
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert !ehk_has_pending_player_inv(bv)
+            assert bv.host_carried_pids.len() == 0u64
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    // 2. on_player_leave under denied set_carried: pid 81 (in host_carried_pids) is NOT dropped
+    //    (JVM owns disconnect cursor drop); pid 82 (NOT in host_carried_pids) drops at sess_opt.
+    let _: ai.EntityId = marrow.sim_add_player(sim, 81u32, 0i32, marrow.Vec3d { x: 1.5f64, y: 64.0f64, z: 1.5f64 })
+    let _: ai.EntityId = marrow.sim_add_player(sim, 82u32, 0i32, marrow.Vec3d { x: 2.5f64, y: 64.0f64, z: 2.5f64 })
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            ehk_sorted_insert_u32(mut bv.host_carried_pids, 81u32)
+            bv.pending_srv_refunds.push(EhkPendingRefund { pid: 81u32, stack: storage.SlotStack.new(h_iron, 10i32, 64i32, 0u32), sess_opt: .Some(sess_rec), needs_cursor_clear: true })
+            bv.pending_srv_refunds.push(EhkPendingRefund { pid: 82u32, stack: storage.SlotStack.new(h_gold, 7i32, 64i32, 0u32), sess_opt: .Some(sess_rec), needs_cursor_clear: true })
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    hv2_clear_drops(sim)
+    ecr_set_faults(cfg, false, true, false, false)
+    marrow.sim_set_event_context(sim, hv2_ev(12u16, 0i32, 0i32, 0i32, 0i32, 0u8, 81u32, 0u64, 0u64, 0u32, 0u32))
+    provide { marrow.SimHost(sim) } {
+        provide { EcrFaultWorldWrite(sim, cfg) } { let _: bool = on_player_leave() }
+    }
+    marrow.sim_set_event_context(sim, hv2_ev(12u16, 0i32, 0i32, 0i32, 0i32, 0u8, 82u32, 0u64, 0u64, 0u32, 0u32))
+    provide { marrow.SimHost(sim) } {
+        provide { EcrFaultWorldWrite(sim, cfg) } { let _: bool = on_player_leave() }
+    }
+    marrow.sim_set_event_context(sim, marrow.event_context_empty())
+    assert ecr_find_drop_amount(sim, h_iron) == 0i64
+    assert ecr_find_drop_amount(sim, h_gold) == 7i64
+    let (ok_pos, dd, dx, dy, dz): (bool, i32, f64, f64, f64) = std.sync.Shared.with_mutex<marrow.SimState, (bool, i32, f64, f64, f64)>(
+        sim,
+        |mut st: marrow.SimState| -> (bool, i32, f64, f64, f64) {
+            if st.dropped_items.len() == 1u64 {
+                let d = st.dropped_items[0u64]
+                (true, d.dim, d.pos.x, d.pos.y, d.pos.z)
+            } else {
+                (false, 0i32, 0.0f64, 0.0f64, 0.0f64)
+            }
+        },
+    )
+    assert ok_pos && dd == -1i32 && dx == 50.5f64 && dy == 70.5f64 && dz == -19.5f64
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.pending_srv_refunds.len() == 0u64
+            assert !ehk_sorted_contains_u32(bv.host_carried_pids.view_of(), 81u32)
+            assert !ehk_sorted_contains_u32(bv.host_carried_pids.view_of(), 82u32)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    provide { marrow.SimHost(sim) } { on_shutdown() }
+}
+
+test "ecr_13_world_drops_coalesce_bound_and_reject_permanent_failures" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = ecr_new_sim()
+    defer marrow.sim_close(move sim)
+    let cfg: std.sync.Shared<std.sync.Mutex<EcrFaultCfg>> = std.sync.Shared.new_mutex<EcrFaultCfg>(ecr_fault_new())
+    defer std.sync.Shared.release_mutex(move cfg)
+    let h_box: u64 = hv2_read_box_handle(sim)
+    let h_iron: u64 = content.id_hash_full("minecraft:iron_ingot")
+    let h_cobble: u64 = content.id_hash_full("minecraft:cobblestone")
+    let k_iron: u64 = ehk_drop_hash(h_iron)
+
+    ecr_set_faults(cfg, false, false, true, false)
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            provide { marrow.SimHost(sim) } {
+                provide { EcrFaultWorldWrite(sim, cfg) } {
+                    // 1. Coalesce 100 + 100 + 100 into [256, 44].
+                    assert ehk_drop_stack_queued_pre_mirror(mut bv, 0u32, 0i32, 1i32, 64i32, 1i32, k_iron, 100i64) == .Queued
+                    assert ehk_drop_stack_queued_pre_mirror(mut bv, 0u32, 0i32, 1i32, 64i32, 1i32, k_iron, 100i64) == .Queued
+                    assert ehk_drop_stack_queued_pre_mirror(mut bv, 0u32, 0i32, 1i32, 64i32, 1i32, k_iron, 100i64) == .Queued
+                    assert bv.pending_world_drops.len() == 2u64
+                    assert bv.pending_world_drops[0u64].5 == 256i64
+                    assert bv.pending_world_drops[1u64].5 == 44i64
+
+                    // 2. Permanent rtw_drop_item rejections are never queued.
+                    assert ehk_drop_stack_queued_pre_mirror(mut bv, 0u32, 0i32, 1i32, 64i32, 1i32, k_iron, 0i64) == .Rejected
+                    assert ehk_drop_stack_queued_pre_mirror(mut bv, 0u32, 0i32, 1i32, 64i32, 1i32, k_iron, EHK_I32_MAX_I64 + 1i64) == .Rejected
+                    assert ehk_drop_stack_queued_pre_mirror(mut bv, 0u32, 0i32, 1i32, 64i32, 1i32, 0x0000_0000_0000_0005u64, 1i64) == .Rejected
+                    assert ehk_drop_stack_queued_pre_mirror(mut bv, 0u32, 0i32, 1i32, 64i32, 1i32, 0x0000_0001_FFFF_FFFFu64, 1i64) == .Rejected
+                    assert ehk_drop_stack_queued_pre_mirror(mut bv, 0u32, 40_000i32, 1i32, 64i32, 1i32, k_iron, 1i64) == .Rejected
+                    assert ehk_drop_stack_queued_pre_mirror(mut bv, 0u32, 0i32, 1i32, 3_000i32, 1i32, k_iron, 1i64) == .Rejected
+                    assert ehk_drop_stack_queued_pre_mirror(mut bv, 0u32, 0i32, 40_000_000i32, 64i32, 1i32, k_iron, 1i64) == .Rejected
+                    assert ehk_drop_stack_queued_pre_mirror(mut bv, 0u32, 0i32, 1i32, 64i32, -40_000_000i32, k_iron, 1i64) == .Rejected
+                    assert bv.pending_world_drops.len() == 2u64
+
+                    // 3. Total queue length is capped at EHK_PENDING_WORLD_DROPS_CAP (4096).
+                    bv.pending_world_drops.clear()
+                    let xi: i32 = 0i32
+                    while bv.pending_world_drops.len() < EHK_PENDING_WORLD_DROPS_CAP {
+                        assert ehk_enqueue_world_drop(mut bv.pending_world_drops, 0i32, xi, 64i32, 0i32, k_iron, 1i64)
+                        xi += 1i32
+                    }
+                    assert ehk_drop_stack_queued_pre_mirror(mut bv, 0u32, 0i32, 99_999i32, 64i32, 0i32, k_iron, 1i64) == .Rejected
+                    assert bv.pending_world_drops.len() == EHK_PENDING_WORLD_DROPS_CAP
+                    // Coalescing into an existing entry still succeeds while at cap.
+                    assert ehk_drop_stack_queued_pre_mirror(mut bv, 0u32, 0i32, 0i32, 64i32, 0i32, k_iron, 1i64) == .Queued
+                    assert bv.pending_world_drops.len() == EHK_PENDING_WORLD_DROPS_CAP
+                    assert bv.pending_world_drops[0u64].5 == 2i64
+                    bv.pending_world_drops.clear()
+                }
+            }
+            // 4. pending_srv_drops evicts folded META_ID_INVALID and missing Blood-range meta_id instead of looping.
+            bv.pending_srv_drops.push((HV2_PID, storage.SlotStack.new(0x0000_0001_FFFF_FFFFu64, 1i32, 64i32, 0u32), .None))
+            bv.pending_srv_drops.push((HV2_PID, storage.SlotStack.new(h_iron, 1i32, 64i32, 0x9000_BEEFu32), .None))
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    ecr_set_faults(cfg, false, false, false, false)
+    provide { marrow.SimHost(sim) } { let _: u64 = on_server_tick() }
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.pending_srv_drops.len() == 0u64
+            // 5. host_carried (slot 41) has META_ID_INVALID while csh is valid and pid is NOT in host_carried_pids:
+            //    refund succeeds without calling set_carried or spinning forever.
+            assert !ehk_sorted_contains_u32(bv.host_carried_pids.view_of(), HV2_PID)
+            bv.pending_srv_refunds.push(EhkPendingRefund { pid: HV2_PID, stack: storage.SlotStack.new(h_iron, 5i32, 64i32, 0u32), sess_opt: .None, needs_cursor_clear: true })
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
+        st.players[0u64].inv.push(ecr_sh(h_cobble, 1i64, EHK_META_ID_INVALID))
+    })
+    ecr_reset_counters(cfg)
+    ecr_set_faults(cfg, false, true, false, false)
+    provide { marrow.SimHost(sim) } {
+        provide { EcrFaultWorldWrite(sim, cfg) } { let _: u64 = on_server_tick() }
+    }
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
+        let _: bool = try { let _: marrow.StackHandle = st.players[0u64].inv.pop()?; true } catch { std.NotFound { .. } => false }
+    })
+    assert eiat_count_player_item(sim, HV2_PID, h_iron) == 5i64
+    assert std.sync.Shared.with_mutex<EcrFaultCfg, u32>(cfg, |mut c: EcrFaultCfg| -> u32 { c.carried_calls }) == 0u32
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.pending_srv_refunds.len() == 0u64
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    provide { marrow.SimHost(sim) } { on_shutdown() }
+}
+
+test "ecr_14_ext_hud_meta_invalid_guard_and_close_screen_uses_rpid" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = ecr_new_sim()
+    defer marrow.sim_close(move sim)
+    let cfg: std.sync.Shared<std.sync.Mutex<EcrFaultCfg>> = std.sync.Shared.new_mutex<EcrFaultCfg>(ecr_fault_new())
+    defer std.sync.Shared.release_mutex(move cfg)
+    let h_basic: u64 = content.id_hash_full("enderio:basic_capacitor")
+    let h_oct: u64 = content.id_hash_full("enderio:octadic_capacitor")
+
+    // ehk_take_cap_from_player skips META_ID_INVALID slot 0 and takes valid slot 1 (upserting).
+    provide { marrow.SimHost(sim) } {
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 0u16, ecr_sh(h_basic, 1i64, EHK_META_ID_INVALID))
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 1u16, ecr_sh(h_oct, 2i64, 0u32))
+    }
+    let pending: Vec<(u32, u16, marrow.StackHandle)> = Vec.new<(u32, u16, marrow.StackHandle)>()
+    provide { marrow.SimHost(sim) } {
+        assert ehk_take_cap_from_player(mut pending, HV2_PID) == .Some(.Octadic)
+        assert ehk_take_cap_from_player(mut pending, HV2_PID) == .Some(.Octadic)
+        assert ehk_take_cap_from_player(mut pending, HV2_PID) is .None
+    }
+    assert pending.len() == 1u64 && pending[0u64].1 == 1u16 && marrow.stack_handle_is_empty(pending[0u64].2)
+
+    // Breaking a block owned by HV2_PID passes HV2_PID (not LOCAL_PLAYER_ID) to WorldWrite.close_screen.
+    assert hv2_place(sim, 0i32, 64i32, 2i32, "enderio:alloy_smelter")
+    assert eiat_interact_block(sim, 0i32, 64i32, 2i32, "enderio:alloy_smelter", "", 0u32)
+    ecr_reset_counters(cfg)
+    marrow.sim_set_event_context(sim, hv2_ev(HV2_HOOK_BREAK, 0i32, 0i32, 64i32, 2i32, FACE_UP, HV2_PID, 0u64, 0u64, 0u32, 0u32))
+    let ok: bool = provide { marrow.SimHost(sim) } {
+        provide { EcrFaultWorldWrite(sim, cfg) } { on_block_break() }
+    }
+    marrow.sim_set_event_context(sim, marrow.event_context_empty())
+    assert ok
+    assert std.sync.Shared.with_mutex<EcrFaultCfg, u32>(cfg, |mut c: EcrFaultCfg| -> u32 { c.last_close_pid }) == HV2_PID
 
     provide { marrow.SimHost(sim) } { on_shutdown() }
 }

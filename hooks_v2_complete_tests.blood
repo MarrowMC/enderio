@@ -3474,10 +3474,10 @@ test "hv2_capbank_drop_full_cancels_and_custom_data_wrap_disjoint_range" {
             // Unmigrated Ender IO-owned IDs outside 0x9000_0000..=0x90FF_FFFF fail closed; host IDs pass through.
             provide { marrow.SimHost(s) } {
                 marrow.sim_clear_interned_components(s)
-                assert !ehk_mirror_component_to_host(bv.live.host.components, 17u32)
-                assert !ehk_mirror_component_to_host(bv.live.host.components, 0x8000_0000u32)
-                assert ehk_mirror_component_to_host(bv.live.host.components, 21u32)
-                assert ehk_mirror_component_to_host(bv.live.host.components, 0x8000_0005u32)
+                assert ehk_mirror_component_to_host(bv.live.host.components, 17u32) == .PermanentReject
+                assert ehk_mirror_component_to_host(bv.live.host.components, 0x8000_0000u32) == .PermanentReject
+                assert ehk_mirror_component_to_host(bv.live.host.components, 21u32) == .Ok
+                assert ehk_mirror_component_to_host(bv.live.host.components, 0x8000_0005u32) == .Ok
                 assert marrow.sim_interned_component_count(s) == 0u64
             }
             let rk17: resource.ResourceKey = resource.key_with_meta(eio_item_key(ID_CAPBANK_BASIC), 17u32)

@@ -289,11 +289,22 @@ test "enderio_defs_items_fluids_and_meta" {
     assert c3.rarity == content.RARITY_RARE
     assert c4.max_stack == 1u16 && (c4.flags & content.ITEM_GLINT) != 0u32
 
-    // 4 grinding balls matching `GrindingBall` durabilities.
-    assert ed_expect_item(raw, "flint_grinding_ball", "enderio:flint_grinding_ball").durability == 24_000u32
-    assert ed_expect_item(raw, "dark_steel_grinding_ball", "enderio:dark_steel_grinding_ball").durability == 125_000u32
-    assert ed_expect_item(raw, "end_steel_grinding_ball", "enderio:end_steel_grinding_ball").durability == 75_000u32
-    assert ed_expect_item(raw, "soularium_grinding_ball", "enderio:soularium_grinding_ball").durability == 80_000u32
+    // 4 grinding balls keep ItemDef.durability == 0 so stacksTo(64) holds; SAG Mill wear lives in GrindingBall.
+    let core_balls: [str; 4] = [
+        "flint_grinding_ball", "dark_steel_grinding_ball",
+        "end_steel_grinding_ball", "soularium_grinding_ball",
+    ]
+    let cbi: u64 = 0u64
+    while cbi < 4u64 {
+        let bn: str = core_balls[cbi]
+        let bd: content.ItemDef = ed_expect_item(raw, bn, "enderio:${bn}")
+        assert bd.durability == 0u32 && bd.max_stack == 64u16
+        cbi += 1u64
+    }
+    assert GrindingBall.flint().max_durability == 24_000i32
+    assert GrindingBall.dark_steel().max_durability == 125_000i32
+    assert GrindingBall.end_steel().max_durability == 75_000i32
+    assert GrindingBall.soularium().max_durability == 80_000i32
 
     // 5 filters.
     let _ = ed_expect_item(raw, "basic_item_filter", "enderio:basic_item_filter")
@@ -829,13 +840,28 @@ test "enderio_defs_extended_pack_counts_determinism_and_no_opaque_non_solid" {
         assert content.find_item(raw, h) is .Some(_)
         ei += 1u64
     }
-    assert content.find_block(raw, eio_id("cold_fire")) is .Some(_)
+    let .Some(cf_def) = content.find_block(raw, eio_id("cold_fire")) else { assert false; return }
+    assert (cf_def.flags & content.BLK_REPLACEABLE) != 0u32
+    let .Some((_, cf_col_cnt)) = content.find_block_shape_msh2_by_hash(raw, eio_id("cold_fire"), content.MSH2_STATE_DEFAULT, content.MSH2_CH_COLLISION) else { assert false; return }
+    assert cf_col_cnt == 0u32
     assert content.find_item(raw, eio_id("cold_fire")) is .None
     assert content.find_block(raw, eio_id("wall_enderman_head")) is .Some(_)
     assert content.find_item(raw, eio_id("wall_enderman_head")) is .None
     assert content.find_item(raw, eio_id("conduit_binder_composite")) is .Some(_)
     assert content.find_item(raw, eio_id("dark_bimetal_gear")) is .Some(_)
-    assert content.find_item(raw, eio_id("pulsating_alloy_grinding_ball")) is .Some(_)
+    let alloy_balls: [str; 5] = [
+        "conductive_alloy_grinding_ball", "energetic_alloy_grinding_ball",
+        "vibrant_alloy_grinding_ball", "redstone_alloy_grinding_ball",
+        "pulsating_alloy_grinding_ball",
+    ]
+    let abi: u64 = 0u64
+    while abi < 5u64 {
+        let .Some(ab_def) = content.find_item(raw, eio_id(alloy_balls[abi])) else { assert false; return }
+        assert ab_def.durability == 0u32 && ab_def.max_stack == 64u16
+        abi += 1u64
+    }
+    let .Some(eios_def) = content.find_item(raw, eio_id("enderios")) else { assert false; return }
+    assert eios_def.category == content.ITEM_FOOD && eios_def.nutrition == 10u16 && eios_def.saturation == 0.8f32
     assert content.find_item(raw, eio_id("redstone_timer_filter")) is .Some(_)
     assert content.find_item(raw, eio_id("dense_me_conduit")) is .Some(_)
 

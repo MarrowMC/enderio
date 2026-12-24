@@ -641,12 +641,13 @@ priv fn epb_add_client_item_defs_from_mcnt(mut clot: pack.ClotBuilder, mcnt: [u8
     }
 }
 
-// Non-colliding client lang overlay supplying `item.enderio.*_conduit` display names
-// for all 17 Marrow-registered conduit items (upstream `assets/enderio/lang/en_us.json`
-// only defines `conduit.enderio.*` keys, so a distinct namespace avoids shadowing the
-// upstream file while Minecraft merges all namespace `en_us.json` files together).
+// Non-colliding client lang overlay supplying the 4 creative tab titles and
+// `item.enderio.*_conduit` display names for all 17 Marrow-registered conduit items
+// (upstream `assets/enderio/lang/en_us.json` only defines `itemGroup.enderio.enderio`
+// and `conduit.enderio.*` keys, so a distinct namespace avoids shadowing the upstream
+// file while Minecraft merges all namespace `en_us.json` files together).
 priv const EPB_CONDUIT_LANG_PATH: str = "assets/enderio_marrow/lang/en_us.json"
-priv const EPB_CONDUIT_LANG_EN_US: str = "{\"item.enderio.energy_conduit\":\"Energy Conduit\",\"item.enderio.enhanced_energy_conduit\":\"Energetic Energy Conduit\",\"item.enderio.ender_energy_conduit\":\"Vibrant Energy Conduit\",\"item.enderio.fluid_conduit\":\"Fluid Conduit\",\"item.enderio.pressurized_fluid_conduit\":\"Energetic Fluid Conduit\",\"item.enderio.ender_fluid_conduit\":\"Vibrant Fluid Conduit\",\"item.enderio.item_conduit\":\"Item Conduit\",\"item.enderio.enhanced_item_conduit\":\"Energetic Item Conduit\",\"item.enderio.ender_item_conduit\":\"Vibrant Item Conduit\",\"item.enderio.redstone_conduit\":\"Redstone Conduit\",\"item.enderio.chemical_conduit\":\"Chemical Conduit\",\"item.enderio.pressurized_chemical_conduit\":\"Pressurized Chemical Conduit\",\"item.enderio.ender_chemical_conduit\":\"Ender Chemical Conduit\",\"item.enderio.heat_conduit\":\"Heat Conduit\",\"item.enderio.me_conduit\":\"ME Conduit\",\"item.enderio.dense_me_conduit\":\"Dense ME Conduit\",\"item.enderio.rs_conduit\":\"Refined Storage Conduit\"}"
+priv const EPB_CONDUIT_LANG_EN_US: str = "{\"itemGroup.enderio.main\":\"Ender IO\",\"itemGroup.enderio.machines\":\"Ender IO: Machines\",\"itemGroup.enderio.conduits\":\"Ender IO: Conduits\",\"itemGroup.enderio.gear\":\"Ender IO: Gear\",\"item.enderio.energy_conduit\":\"Energy Conduit\",\"item.enderio.enhanced_energy_conduit\":\"Energetic Energy Conduit\",\"item.enderio.ender_energy_conduit\":\"Vibrant Energy Conduit\",\"item.enderio.fluid_conduit\":\"Fluid Conduit\",\"item.enderio.pressurized_fluid_conduit\":\"Energetic Fluid Conduit\",\"item.enderio.ender_fluid_conduit\":\"Vibrant Fluid Conduit\",\"item.enderio.item_conduit\":\"Item Conduit\",\"item.enderio.enhanced_item_conduit\":\"Energetic Item Conduit\",\"item.enderio.ender_item_conduit\":\"Vibrant Item Conduit\",\"item.enderio.redstone_conduit\":\"Redstone Conduit\",\"item.enderio.chemical_conduit\":\"Chemical Conduit\",\"item.enderio.pressurized_chemical_conduit\":\"Pressurized Chemical Conduit\",\"item.enderio.ender_chemical_conduit\":\"Ender Chemical Conduit\",\"item.enderio.heat_conduit\":\"Heat Conduit\",\"item.enderio.me_conduit\":\"ME Conduit\",\"item.enderio.dense_me_conduit\":\"Dense ME Conduit\",\"item.enderio.rs_conduit\":\"Refined Storage Conduit\"}"
 
 priv fn epb_build_mcnt_clot_builder(mcnt_view: [u8]) -> pack.ClotBuilder {
     let clot: pack.ClotBuilder = pack.ClotBuilder.new()

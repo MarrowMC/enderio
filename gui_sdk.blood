@@ -418,6 +418,12 @@ pub struct EioGuiSdkState {
     pub tx_recv_row_offset: u32
     /// Packed `(active_tab << 1) | is_private` last rendered on the Dimensional Transceiver (`0xFF` when unset).
     pub tx_scroll_key: u8
+    /// `true` once the open `ConduitScreen` has picked its initial present tab (or the user clicked one).
+    pub conduit_tab_picked: bool
+    /// `true` when any Ender IO `marrow.Ui.text_edit` widget reported `focused` on the last rendered frame.
+    pub text_input_focused: bool
+    /// Real item stacks dropped from GUI slot actions (such as `Q`) awaiting server-tick `WorldWrite.drop_item`.
+    pub pending_drops: Vec<storage.SlotStack>
 }
 
 /// Creates a clean default `EioGuiSdkState` with all popovers closed.
@@ -436,10 +442,14 @@ pub fn EioGuiSdkState.new() -> EioGuiSdkState {
         tx_send_row_offset: 0u32
         tx_recv_row_offset: 0u32
         tx_scroll_key: EGS_TX_SCROLL_KEY_UNSET
+        conduit_tab_picked: false
+        text_input_focused: false
+        pending_drops: Vec.new<storage.SlotStack>()
     }
 }
 
 /// Resets per-screen transient popovers when switching or closing an open screen.
+/// Preserves `pending_drops` so items dropped right before closing are never voided.
 pub fn EioGuiSdkState.reset_for_screen(mut ui_st: EioGuiSdkState) {
     ui_st.io_open = false
     ui_st.rs_never_active = false
@@ -449,6 +459,8 @@ pub fn EioGuiSdkState.reset_for_screen(mut ui_st: EioGuiSdkState) {
     ui_st.tx_send_row_offset = 0u32
     ui_st.tx_recv_row_offset = 0u32
     ui_st.tx_scroll_key = EGS_TX_SCROLL_KEY_UNSET
+    ui_st.conduit_tab_picked = false
+    ui_st.text_input_focused = false
 }
 
 /// View snapshot for the auxiliary `Vat` / `Fermenter` screen renderer.
@@ -2452,6 +2464,9 @@ priv fn egs_render_transceiver(
     let ed_r: marrow.Rect = marrow.rect(ox + 28.0f32, oy + 38.0f32, 130.0f32, 14.0f32)
     egs_recessed_well(dark, ed_r)
     let ed: marrow.InputResult = marrow.Ui.text_edit("eio.tx.draft", st.tx_view.draft_name, "Channel name...", 48u32, ed_r, marrow.EDIT_FLAG_BORDERLESS)
+    if ed.focused {
+        ui_st.text_input_focused = true
+    }
     if ed.changed {
         st.tx_view.draft_name = ed.value.clone()
         act = egs_pick(act, .TransceiverDraftChanged)
@@ -2546,6 +2561,9 @@ priv fn egs_render_travel_anchor(
     let ed_r: marrow.Rect = marrow.rect(ox + 10.0f32, oy + 20.0f32, 108.0f32, 16.0f32)
     egs_recessed_well(dark, ed_r)
     let ed: marrow.InputResult = marrow.Ui.text_edit("eio.anchor.name", cur_label, "Anchor name...", TRAVEL_MAX_LABEL_BYTES.to_u32(), ed_r, marrow.EDIT_FLAG_BORDERLESS)
+    if ed.focused {
+        ui_st.text_input_focused = true
+    }
     let act: EioGuiSdkAction = .None
     if ed.changed {
         if found is .Some(ai) {
@@ -2586,24 +2604,66 @@ priv fn egs_render_conduit(
 ) -> EioGuiSdkAction needs { marrow.Ui } {
     let tab: u8 = if ui_st.conduit_tab < EIO_SDK_TAB_COUNT { ui_st.conduit_tab } else { EIO_SDK_TAB_ITEM }
     let face: u8 = if st.conduit_view.selected_face < FACE_COUNT { st.conduit_view.selected_face } else { FACE_NORTH }
-    let cond_type: u8 = egs_tab_to_cond_type(tab)
     let packed: u64 = graph.pack_pos(x, y, z)
-    if ConduitWorld.bundle_index_at(st.conduits, dim, packed) is .Some(bidx) {
+    let bidx_opt: Option<u32> = ConduitWorld.bundle_index_at(st.conduits, dim, packed)
+    if !ui_st.conduit_tab_picked {
+        if bidx_opt is .Some(pbidx) {
+            let pb: ConduitBundle = st.conduits.bundles[pbidx.to_u64()]
+            let pt: u8 = 0u8
+            while pt < EIO_SDK_TAB_COUNT {
+                if bundle_has_type(pb, egs_tab_to_cond_type(pt)) {
+                    tab = pt
+                    ui_st.conduit_tab = pt
+                    if pt < EIO_GUI_TAB_COUNT {
+                        st.conduit_view.active_tab = pt
+                    }
+                    break
+                }
+                pt += 1u8
+            }
+        }
+        ui_st.conduit_tab_picked = true
+    }
+    let cond_type: u8 = egs_tab_to_cond_type(tab)
+    if bidx_opt is .Some(bidx) {
         let b: ConduitBundle = st.conduits.bundles[bidx.to_u64()]
         st.conduit_view.tier = bundle_get_tier(b, cond_type)
         st.conduit_view.connected_faces = bundle_face_mask(b, cond_type)
         if ConduitWorld.get_endpoint(st.conduits, bidx, face, cond_type) is .Some(ep) {
             st.conduit_view.insert_enabled = ep_can_insert(ep)
             st.conduit_view.extract_enabled = ep_can_extract(ep)
-            st.conduit_view.insert_channel = ep.channel
-            st.conduit_view.extract_channel = ep.channel
+            match ConduitWorld.get_endpoint_dual(st.conduits, bidx, face, cond_type) {
+                .Some(dual) => {
+                    st.conduit_view.insert_channel = ep_dual_insert_channel(dual)
+                    st.conduit_view.extract_channel = ep_dual_extract_channel(dual)
+                },
+                .None => {
+                    st.conduit_view.insert_channel = ep.channel & 0x0Fu8
+                    st.conduit_view.extract_channel = ep.channel & 0x0Fu8
+                },
+            }
             st.conduit_view.priority = ep.priority
             st.conduit_view.round_robin = ep_is_rr(ep)
             st.conduit_view.self_feed = ep_is_self_feed(ep)
             let ep_rs: u8 = ep_rs_mode(ep) & 3u8
             ui_st.conduit_in_rs = ep_rs
             ui_st.conduit_out_rs = ep_rs
+            st.conduit_view.insert_redstone = ep_rs
+            st.conduit_view.extract_redstone = ep_rs
             st.conduit_view.speed_upgrades = ep.speed_upg
+        } else {
+            st.conduit_view.insert_enabled = false
+            st.conduit_view.extract_enabled = false
+            st.conduit_view.insert_channel = 0u8
+            st.conduit_view.extract_channel = 0u8
+            st.conduit_view.priority = 0i16
+            st.conduit_view.round_robin = false
+            st.conduit_view.self_feed = false
+            ui_st.conduit_in_rs = EIO_SDK_RS_ALWAYS
+            ui_st.conduit_out_rs = EIO_SDK_RS_ALWAYS
+            st.conduit_view.insert_redstone = EIO_SDK_RS_ALWAYS
+            st.conduit_view.extract_redstone = EIO_SDK_RS_ALWAYS
+            st.conduit_view.speed_upgrades = 0u8
         }
         st.conduit_view.redstone_signal = ConduitWorld.redstone_signal_at(st.conduits, bidx, st.conduit_view.extract_channel & 0x0Fu8)
     }
@@ -3795,6 +3855,7 @@ pub fn eio_gui_sdk_render_live(
     vp_w: i32,
     vp_h: i32,
 ) -> (bool, EioGuiSdkAction) needs { marrow.Ui } {
+    ui_st.text_input_focused = false
     let .Some(sid) = eio_live_active_screen_id(host) else {
         return (false, .None)
     }
@@ -3870,9 +3931,15 @@ pub fn eio_gui_sdk_apply_action(
     match action {
         .None => false,
         .CloseScreen => {
+            let prev_tab: u8 = ui_st.conduit_tab
+            let prev_picked: bool = ui_st.conduit_tab_picked
             EioGuiSdkState.reset_for_screen(mut ui_st)
             if host.active_ext_kind == .Some(.ConduitFilter) {
                 eio_live_close_screen(mut host, mut st, true)
+                if eio_live_active_screen_id(host) == .Some(EIO_SCREEN_CONDUIT) {
+                    ui_st.conduit_tab = prev_tab
+                    ui_st.conduit_tab_picked = prev_picked
+                }
             } else {
                 eio_live_close_screen(mut host, mut st, false)
             }
@@ -3885,6 +3952,9 @@ pub fn eio_gui_sdk_apply_action(
             let (sact, sparam): (storage.SlotAction, i32) = egs_decode_slot_action(action_kind, param)
             if sid < EIO_SCREEN_COUNT {
                 let res: storage.ClickResult = eio_host_apply_click(mut host.base, mut st, slot_id, sact, sparam)
+                if !storage.SlotStack.is_empty(res.dropped) {
+                    ui_st.pending_drops.push(res.dropped)
+                }
                 res.changed
             } else {
                 let crev: u32 = host.base.container.screen_rev
@@ -3892,6 +3962,9 @@ pub fn eio_gui_sdk_apply_action(
                     impulse_hopper_apply_click(mut host.impulse_hopper, mut host.base.container, crev, slot_id, sact, sparam, host.base.is_creative, host.base.can_reach)
                 } else {
                     storage.apply_click(mut host.base.container, crev, slot_id, sact, sparam, host.base.is_creative, host.base.can_reach)
+                }
+                if !storage.SlotStack.is_empty(res.dropped) {
+                    ui_st.pending_drops.push(res.dropped)
                 }
                 if res.changed {
                     if host.active_ext_kind is .Some(kind) {
@@ -4202,6 +4275,7 @@ pub fn eio_gui_sdk_apply_action(
         .SelectConduitTab { tab } => {
             if tab < EIO_SDK_TAB_COUNT {
                 ui_st.conduit_tab = tab
+                ui_st.conduit_tab_picked = true
                 ui_st.conduit_color_picker = 0u8
                 if tab < EIO_GUI_TAB_COUNT {
                     st.conduit_view.active_tab = tab
@@ -4228,21 +4302,48 @@ pub fn eio_gui_sdk_apply_action(
             if ConduitWorld.bundle_index_at(st.conduits, dim, packed) is .Some(bidx) {
                 let prev_fid: u32 = 0u32
                 let prev_rs_ch: u8 = 0u8
+                let prev_rs_m: u8 = EIO_SDK_RS_ALWAYS
                 if ConduitWorld.get_endpoint(st.conduits, bidx, face, ct) is .Some(prev) {
                     prev_fid = prev.filter_id
                     prev_rs_ch = ep_rs_channel(prev)
+                    prev_rs_m = ep_rs_mode(prev) & 3u8
                 }
+                let prev_dual: Option<FaceEndpointDualConfig> = ConduitWorld.get_endpoint_dual(st.conduits, bidx, face, ct)
                 let mode: u8 = if st.conduit_view.insert_enabled && st.conduit_view.extract_enabled { EP_MODE_BOTH }
                 else if st.conduit_view.insert_enabled { EP_MODE_IN }
                 else if st.conduit_view.extract_enabled { EP_MODE_OUT }
                 else { EP_MODE_NONE }
-                let ch: u8 = if st.conduit_view.extract_enabled { st.conduit_view.extract_channel & 0x0Fu8 } else { st.conduit_view.insert_channel & 0x0Fu8 }
-                let rs_m: u8 = (if st.conduit_view.extract_enabled { ui_st.conduit_out_rs } else { ui_st.conduit_in_rs }) & 3u8
+                let ins_ch: u8 = st.conduit_view.insert_channel & 0x0Fu8
+                let ext_ch: u8 = st.conduit_view.extract_channel & 0x0Fu8
+                let in_rs: u8 = ui_st.conduit_in_rs & 3u8
+                let out_rs: u8 = ui_st.conduit_out_rs & 3u8
+                let rs_m: u8 = if in_rs != prev_rs_m && out_rs == prev_rs_m {
+                    in_rs
+                } else if out_rs != prev_rs_m && in_rs == prev_rs_m {
+                    out_rs
+                } else if st.conduit_view.extract_enabled {
+                    out_rs
+                } else {
+                    in_rs
+                }
                 let flags: u8 = ep_rs_flags(rs_m, prev_rs_ch)
                     | (if st.conduit_view.round_robin { EP_FLAG_RR } else { 0u8 })
                     | (if st.conduit_view.self_feed { EP_FLAG_SELF_FEED } else { 0u8 })
-                let updated: FaceConduitEndpoint = endpoint_new(bidx, face, ct, mode, ch, st.conduit_view.priority, flags, st.conduit_view.speed_upgrades, prev_fid)
-                let _: bool = ConduitWorld.set_endpoint(mut st.conduits, bidx, updated)
+                let updated: FaceConduitEndpoint = endpoint_new(bidx, face, ct, mode, ins_ch, st.conduit_view.priority, flags, st.conduit_view.speed_upgrades, prev_fid)
+                if ConduitWorld.set_endpoint(mut st.conduits, bidx, updated) {
+                    let dual: FaceEndpointDualConfig = match prev_dual {
+                        .Some(d) => d,
+                        .None => ep_dual_from_endpoint(updated),
+                    }
+                    dual.insert_channel = ins_ch
+                    dual.extract_channel = ext_ch
+                    if ins_ch != ext_ch {
+                        dual.flags = dual.flags | EP_DUAL_FLAG_SPLIT_CHANNEL
+                    } else {
+                        dual.flags = dual.flags & (EP_DUAL_FLAG_SPLIT_CHANNEL ^ 0xFFu8)
+                    }
+                    let _: bool = ConduitWorld.set_endpoint_dual(mut st.conduits, bidx, face, ct, dual)
+                }
                 return true
             }
             true

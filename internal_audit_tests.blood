@@ -444,14 +444,14 @@ test "eiat_gui_ghost_slot_guards_and_jei_eof_and_hud_hidden_and_gpu_release" {
     assert hv2_place(sim2, 20i32, 64i32, 0i32, "enderio:item_conduit")
     assert hv2_place(sim2, 21i32, 64i32, 0i32, "enderio:item_conduit")
     let h_box: u64 = hv2_read_box_handle(sim2)
-    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+    match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             if ConduitWorld.bundle_index_at(bv.live.state.conduits, 0i32, graph.pack_pos(20i32, 64i32, 0i32)) is .Some(b0) {
                 let ep0: FaceConduitEndpoint = endpoint_new(b0, FACE_NORTH, COND_ITEM, EP_MODE_OUT, 5u8, 2i16, 0u8, 15u8, 3u32)
                 assert ConduitWorld.set_endpoint(mut bv.live.state.conduits, b0, ep0)
             }
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
@@ -459,13 +459,13 @@ test "eiat_gui_ghost_slot_guards_and_jei_eof_and_hud_hidden_and_gpu_release" {
     provide { marrow.SimHost(sim2) } { assert on_item_action() == DS_ACTION_SUCCESS }
     marrow.sim_set_event_context(sim2, hv2_ev(HV2_HOOK_ITEM, 0i32, 21i32, 64i32, 0i32, FACE_SOUTH, HV2_PID, 0u64, content.id_hash_full("enderio:conduit_probe"), 0u32, 0u32))
     provide { marrow.SimHost(sim2) } { assert on_item_action() == DS_ACTION_SUCCESS }
-    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+    match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             let .Some(b1) = ConduitWorld.bundle_index_at(bv.live.state.conduits, 0i32, graph.pack_pos(21i32, 64i32, 0i32)) else { assert false; return }
             let .Some(ep1) = ConduitWorld.get_endpoint(bv.live.state.conduits, b1, FACE_SOUTH, COND_ITEM) else { assert false; return }
             assert ep1.channel == 5u8 && ep1.priority == 2i16 && ep1.speed_upg == 0u8 && ep1.filter_id == 0u32
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
@@ -528,12 +528,12 @@ test "eiat_missing_world_load_drains_gpu_handles_and_fe_survives_break_place" {
     }
     assert m_pending != 0u32 && m_active != 0u32
     let h_box: u64 = hv2_read_box_handle(sim)
-    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+    match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             erw_push_pending_unregister(mut bv.render_cache.pending_unregister, m_pending)
             let _ = bv.render_cache.mesh_handles.insert(0xAAA2u64, m_active)
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
@@ -558,17 +558,17 @@ test "eiat_missing_world_load_drains_gpu_handles_and_fe_survives_break_place" {
     assert hv2_place(sim, 30i32, 64i32, 0i32, "enderio:basic_capacitor_bank")
     let h_cb: u64 = hv2_read_box_handle(sim)
     let over_meta: u32 = 0u32
-    match std.hot.try_box_claim<EhkLiveBox>(h_cb) {
+    match ehk_test_try_claim(h_cb) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             let .Some(cidx) = CapacitorBankPool.cluster_index_at(bv.live.state.world.banks, world_pool.DimPos.new(0i32, 30i32, 64i32, 0i32)) else {
-                let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_cb, move bv)
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h_cb, move bv)
                 assert false
                 return
             }
             bv.live.state.world.banks.clusters[cidx].energy = 1_000i64
             over_meta = ehk_intern_energy_meta(mut bv.live.host.components, bank_tier_cap(.Basic) + 9_999i64) ?? 0u32
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_cb, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_cb, move bv)
         },
         _ => { assert false; return },
     }
@@ -593,39 +593,39 @@ test "eiat_missing_world_load_drains_gpu_handles_and_fe_survives_break_place" {
     // Over-cap FE metadata clamps to bank_tier_cap(.Basic).
     marrow.sim_set_event_context(sim, hv2_ev(HV2_HOOK_PLACE, 0i32, 35i32, 64i32, 0i32, FACE_UP, HV2_PID, h_cb_blk, 0u64, over_meta, 0u32))
     assert provide { marrow.SimHost(sim) } { on_block_place() }
-    match std.hot.try_box_claim<EhkLiveBox>(h_cb) {
+    match ehk_test_try_claim(h_cb) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             let .Some(c1) = CapacitorBankPool.cluster_index_at(bv.live.state.world.banks, world_pool.DimPos.new(0i32, 31i32, 64i32, 0i32)) else {
-                let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_cb, move bv)
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h_cb, move bv)
                 assert false
                 return
             }
             let .Some(c2) = CapacitorBankPool.cluster_index_at(bv.live.state.world.banks, world_pool.DimPos.new(0i32, 35i32, 64i32, 0i32)) else {
-                let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_cb, move bv)
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h_cb, move bv)
                 assert false
                 return
             }
             assert bv.live.state.world.banks.clusters[c1].energy == 1_000i64
             assert bv.live.state.world.banks.clusters[c2].energy == bank_tier_cap(.Basic)
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_cb, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_cb, move bv)
         },
         _ => { assert false; return },
     }
 
     // 3. Sneak-wrenched machine FE survives on_block_place; capacitor drop stays untagged; 0-FE break emits meta_id == 0.
     assert hv2_place(sim, 40i32, 64i32, 0i32, "enderio:alloy_smelter")
-    match std.hot.try_box_claim<EhkLiveBox>(h_cb) {
+    match ehk_test_try_claim(h_cb) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             let .Some(mi) = eio_machine_index_at(bv.live.state, 0i32, 40i32, 64i32, 0i32) else {
-                let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_cb, move bv)
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h_cb, move bv)
                 assert false
                 return
             }
             MachinePool.set_capacitor(mut bv.live.state.world.machines, mi, CapacitorSlot.from_kind(.Basic))
             assert MachinePool.insert_energy(mut bv.live.state.world.machines, mi, 2_500i64, false) == 2_500i64
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_cb, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_cb, move bv)
         },
         _ => { assert false; return },
     }
@@ -650,34 +650,34 @@ test "eiat_missing_world_load_drains_gpu_handles_and_fe_survives_break_place" {
     assert provide { marrow.SimHost(sim) } { on_block_place() }
     marrow.sim_set_event_context(sim, hv2_ev(HV2_HOOK_PLACE, 0i32, 41i32, 64i32, 0i32, FACE_UP, HV2_PID, h_as, 0u64, m_meta, 0u32))
     assert provide { marrow.SimHost(sim) } { !on_block_place() }
-    match std.hot.try_box_claim<EhkLiveBox>(h_cb) {
+    match ehk_test_try_claim(h_cb) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             let .Some(mi) = eio_machine_index_at(bv.live.state, 0i32, 41i32, 64i32, 0i32) else {
-                let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_cb, move bv)
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h_cb, move bv)
                 assert false
                 return
             }
             assert bv.live.state.world.machines.energy[mi] == 2_500i64
             MachinePool.set_capacitor(mut bv.live.state.world.machines, mi, CapacitorSlot.from_kind(.Basic))
             assert bv.live.state.world.machines.energy[mi] == 2_500i64
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_cb, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_cb, move bv)
         },
         _ => { assert false; return },
     }
     // Non-energy machine (FluidTank) ignores energy metadata on placement.
     marrow.sim_set_event_context(sim, hv2_ev(HV2_HOOK_PLACE, 0i32, 42i32, 64i32, 0i32, FACE_UP, HV2_PID, content.id_hash_full("enderio:fluid_tank"), 0u64, over_meta, 0u32))
     assert provide { marrow.SimHost(sim) } { on_block_place() }
-    match std.hot.try_box_claim<EhkLiveBox>(h_cb) {
+    match ehk_test_try_claim(h_cb) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             let .Some(fi) = eio_machine_index_at(bv.live.state, 0i32, 42i32, 64i32, 0i32) else {
-                let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_cb, move bv)
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h_cb, move bv)
                 assert false
                 return
             }
             assert bv.live.state.world.machines.energy[fi] == 0i64
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_cb, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_cb, move bv)
         },
         _ => { assert false; return },
     }
@@ -703,11 +703,11 @@ test "eiat_on_block_break_capbank_fails_closed_when_component_table_full" {
     assert hv2_place(sim, 30i32, 64i32, 0i32, "enderio:basic_capacitor_bank")
     assert hv2_place(sim, 40i32, 64i32, 0i32, "enderio:basic_capacitor_bank")
     let h_box: u64 = hv2_read_box_handle(sim)
-    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+    match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             let .Some(cidx) = CapacitorBankPool.cluster_index_at(bv.live.state.world.banks, world_pool.DimPos.new(0i32, 30i32, 64i32, 0i32)) else {
-                let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
                 assert false
                 return
             }
@@ -715,7 +715,7 @@ test "eiat_on_block_break_capbank_fails_closed_when_component_table_full" {
             bv.live.host.components = component.ComponentInternTable.with_limits(0u64, 0u64)
             bv.live.dirty = false
             bv.last_item_meta = 0u32
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
@@ -729,17 +729,17 @@ test "eiat_on_block_break_capbank_fails_closed_when_component_table_full" {
         s.dropped_items.len()
     })
     assert drop_n_fail == 0u64
-    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+    match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             let .Some(cidx) = CapacitorBankPool.cluster_index_at(bv.live.state.world.banks, world_pool.DimPos.new(0i32, 30i32, 64i32, 0i32)) else {
-                let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
                 assert false
                 return
             }
             assert bv.live.state.world.banks.clusters[cidx].energy == 1_000i64
             assert !bv.live.dirty && bv.last_item_meta == 0u32
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
@@ -750,21 +750,21 @@ test "eiat_on_block_break_capbank_fails_closed_when_component_table_full" {
         s.dropped_items.len()
     })
     assert z_n == 0u64
-    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+    match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             assert CapacitorBankPool.cluster_index_at(bv.live.state.world.banks, world_pool.DimPos.new(0i32, 40i32, 64i32, 0i32)) is .None
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
 
     // Restoring component table capacity allows the single unified break path to drop 1,000 FE intact.
-    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+    match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             bv.live.host.components = component.ComponentInternTable.new()
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
@@ -779,17 +779,17 @@ test "eiat_on_block_break_capbank_fails_closed_when_component_table_full" {
     let h_cb_blk: u64 = content.id_hash_full("enderio:basic_capacitor_bank")
     marrow.sim_set_event_context(sim, hv2_ev(HV2_HOOK_PLACE, 0i32, 31i32, 64i32, 0i32, FACE_UP, HV2_PID, h_cb_blk, 0u64, ok_meta, 0u32))
     assert provide { marrow.SimHost(sim) } { on_block_place() }
-    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+    match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             assert bv.last_item_meta == ok_meta
             let .Some(cidx) = CapacitorBankPool.cluster_index_at(bv.live.state.world.banks, world_pool.DimPos.new(0i32, 31i32, 64i32, 0i32)) else {
-                let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
                 assert false
                 return
             }
             assert bv.live.state.world.banks.clusters[cidx].energy == 1_000i64
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
@@ -810,18 +810,18 @@ test "eiat_on_block_break_capbank_preserves_buffered_port_fe" {
     //    breaking before next tick accepts 100 FE, leaves 50 FE in port, marks dirty, returns false.
     assert hv2_place(sim, 30i32, 64i32, 0i32, "enderio:basic_capacitor_bank")
     let h_box: u64 = hv2_read_box_handle(sim)
-    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+    match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             let .Some(cidx) = CapacitorBankPool.cluster_index_at(bv.live.state.world.banks, world_pool.DimPos.new(0i32, 30i32, 64i32, 0i32)) else {
-                let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
                 assert false
                 return
             }
             CapacitorBankCluster.set_limits(mut bv.live.state.world.banks.clusters[cidx], 100i64, 100i64)
             bv.live.state.world.banks.clusters[cidx].energy = 0i64
             bv.live.state.world.banks.clusters[cidx].tick_in = 0i64
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
@@ -830,12 +830,12 @@ test "eiat_on_block_break_capbank_preserves_buffered_port_fe" {
         assert marrow.WorldWrite.port_insert(0i32, 30i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, 150i64, false) == 150i64
     }
     marrow.sim_set_active_mod_slot(sim, HV2_SLOT_EIO)
-    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+    match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             bv.live.dirty = false
             bv.last_item_meta = 0u32
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
@@ -853,11 +853,11 @@ test "eiat_on_block_break_capbank_preserves_buffered_port_fe" {
     let k_e1: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 30i32, 64i32, 0i32, FACE_EAST, marrow.PORT_DOMAIN_ENERGY)
     let .Some(pv_w1) = marrow.sim_port_get(sim, k_w1) else { assert false; return }
     assert pv_w1.amount == 50i64
-    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+    match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             let .Some(cidx) = CapacitorBankPool.cluster_index_at(bv.live.state.world.banks, world_pool.DimPos.new(0i32, 30i32, 64i32, 0i32)) else {
-                let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
                 assert false
                 return
             }
@@ -865,7 +865,7 @@ test "eiat_on_block_break_capbank_preserves_buffered_port_fe" {
             assert bv.live.state.world.banks.clusters[cidx].tick_in == 100i64
             assert bv.live.dirty && bv.last_item_meta == 0u32
             bv.live.dirty = false
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
@@ -878,11 +878,11 @@ test "eiat_on_block_break_capbank_preserves_buffered_port_fe" {
         s.save_dirty
     })
     assert !dirty_s2
-    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+    match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             assert !bv.live.dirty
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
@@ -898,16 +898,16 @@ test "eiat_on_block_break_capbank_preserves_buffered_port_fe" {
         .Some(v) => v.amount,
         .None => 0i64,
     }
-    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+    match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             let .Some(cidx) = CapacitorBankPool.cluster_index_at(bv.live.state.world.banks, world_pool.DimPos.new(0i32, 30i32, 64i32, 0i32)) else {
-                let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
                 assert false
                 return
             }
             assert bv.live.state.world.banks.clusters[cidx].energy + staged_e1 == 150i64
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
@@ -922,34 +922,34 @@ test "eiat_on_block_break_capbank_preserves_buffered_port_fe" {
     assert ok_n1 == 1u64 && ok_meta1 != 0u32
     marrow.sim_set_event_context(sim, hv2_ev(HV2_HOOK_PLACE, 0i32, 31i32, 64i32, 0i32, FACE_UP, HV2_PID, h_cb_blk, 0u64, ok_meta1, 0u32))
     assert provide { marrow.SimHost(sim) } { on_block_place() }
-    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+    match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             let .Some(cidx) = CapacitorBankPool.cluster_index_at(bv.live.state.world.banks, world_pool.DimPos.new(0i32, 31i32, 64i32, 0i32)) else {
-                let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
                 assert false
                 return
             }
             assert bv.live.state.world.banks.clusters[cidx].energy == 150i64
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
 
     // 2. Breaking immediately after a single tick resets tick_in also reclaims the remaining 50 FE.
     assert hv2_place(sim, 34i32, 64i32, 0i32, "enderio:basic_capacitor_bank")
-    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+    match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             let .Some(cidx) = CapacitorBankPool.cluster_index_at(bv.live.state.world.banks, world_pool.DimPos.new(0i32, 34i32, 64i32, 0i32)) else {
-                let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
                 assert false
                 return
             }
             CapacitorBankCluster.set_limits(mut bv.live.state.world.banks.clusters[cidx], 100i64, 100i64)
             bv.live.state.world.banks.clusters[cidx].energy = 0i64
             bv.live.state.world.banks.clusters[cidx].tick_in = 0i64
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
@@ -972,16 +972,16 @@ test "eiat_on_block_break_capbank_preserves_buffered_port_fe" {
     assert ok_n2 == 1u64 && ok_meta2 != 0u32
     marrow.sim_set_event_context(sim, hv2_ev(HV2_HOOK_PLACE, 0i32, 35i32, 64i32, 0i32, FACE_UP, HV2_PID, h_cb_blk, 0u64, ok_meta2, 0u32))
     assert provide { marrow.SimHost(sim) } { on_block_place() }
-    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+    match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             let .Some(cidx) = CapacitorBankPool.cluster_index_at(bv.live.state.world.banks, world_pool.DimPos.new(0i32, 35i32, 64i32, 0i32)) else {
-                let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
                 assert false
                 return
             }
             assert bv.live.state.world.banks.clusters[cidx].energy == 150i64
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
@@ -989,18 +989,18 @@ test "eiat_on_block_break_capbank_preserves_buffered_port_fe" {
     // 3. Full bank with buffered port FE defers break without dropping or spuriously dirtying.
     let cap_basic: i64 = bank_tier_cap(.Basic)
     assert hv2_place(sim, 38i32, 64i32, 0i32, "enderio:basic_capacitor_bank")
-    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+    match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             let .Some(cidx) = CapacitorBankPool.cluster_index_at(bv.live.state.world.banks, world_pool.DimPos.new(0i32, 38i32, 64i32, 0i32)) else {
-                let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
                 assert false
                 return
             }
             CapacitorBankCluster.set_limits(mut bv.live.state.world.banks.clusters[cidx], 100i64, 100i64)
             bv.live.state.world.banks.clusters[cidx].energy = cap_basic
             bv.live.state.world.banks.clusters[cidx].tick_in = 0i64
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
@@ -1009,11 +1009,11 @@ test "eiat_on_block_break_capbank_preserves_buffered_port_fe" {
         assert marrow.WorldWrite.port_insert(0i32, 38i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, 50i64, false) == 50i64
     }
     marrow.sim_set_active_mod_slot(sim, HV2_SLOT_EIO)
-    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+    match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             bv.live.dirty = false
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
@@ -1038,11 +1038,11 @@ test "eiat_on_block_break_capbank_preserves_buffered_port_fe" {
 
     // 4. Full reclaim followed by component-table-full refusal still marks accepted FE dirty.
     assert hv2_place(sim, 42i32, 64i32, 0i32, "enderio:basic_capacitor_bank")
-    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+    match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             let .Some(cidx) = CapacitorBankPool.cluster_index_at(bv.live.state.world.banks, world_pool.DimPos.new(0i32, 42i32, 64i32, 0i32)) else {
-                let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
                 assert false
                 return
             }
@@ -1050,7 +1050,7 @@ test "eiat_on_block_break_capbank_preserves_buffered_port_fe" {
             bv.live.state.world.banks.clusters[cidx].energy = 0i64
             bv.live.state.world.banks.clusters[cidx].tick_in = 0i64
             bv.live.host.components = component.ComponentInternTable.with_limits(0u64, 0u64)
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
@@ -1059,11 +1059,11 @@ test "eiat_on_block_break_capbank_preserves_buffered_port_fe" {
         assert marrow.WorldWrite.port_insert(0i32, 42i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, 50i64, false) == 50i64
     }
     marrow.sim_set_active_mod_slot(sim, HV2_SLOT_EIO)
-    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+    match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             bv.live.dirty = false
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
@@ -1076,18 +1076,18 @@ test "eiat_on_block_break_capbank_preserves_buffered_port_fe" {
         (s.dropped_items.len(), s.save_dirty)
     })
     assert drop_n4 == 0u64 && dirty_s4
-    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+    match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             let .Some(cidx) = CapacitorBankPool.cluster_index_at(bv.live.state.world.banks, world_pool.DimPos.new(0i32, 42i32, 64i32, 0i32)) else {
-                let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
                 assert false
                 return
             }
             assert bv.live.state.world.banks.clusters[cidx].energy == 50i64
             assert bv.live.dirty
             bv.live.host.components = component.ComponentInternTable.new()
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
@@ -1096,7 +1096,7 @@ test "eiat_on_block_break_capbank_preserves_buffered_port_fe" {
     // 5. Pending-reclaim energy at the bank position also defers break until drained.
     assert hv2_place(sim, 46i32, 64i32, 0i32, "enderio:basic_capacitor_bank")
     let k_w5: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 46i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ENERGY)
-    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+    match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             ehk_pending_add(mut bv.pending_reclaim, EhkPendingReclaim {
@@ -1108,7 +1108,7 @@ test "eiat_on_block_break_capbank_preserves_buffered_port_fe" {
                 pad1: 0u16,
                 amount: 25i64,
             })
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
@@ -1126,17 +1126,17 @@ test "eiat_on_block_break_capbank_preserves_buffered_port_fe" {
     assert ok_n5 == 1u64 && ok_meta5 != 0u32
     marrow.sim_set_event_context(sim, hv2_ev(HV2_HOOK_PLACE, 0i32, 47i32, 64i32, 0i32, FACE_UP, HV2_PID, h_cb_blk, 0u64, ok_meta5, 0u32))
     assert provide { marrow.SimHost(sim) } { on_block_place() }
-    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+    match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             assert bv.pending_reclaim.len() == 0u64
             let .Some(cidx) = CapacitorBankPool.cluster_index_at(bv.live.state.world.banks, world_pool.DimPos.new(0i32, 47i32, 64i32, 0i32)) else {
-                let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
                 assert false
                 return
             }
             assert bv.live.state.world.banks.clusters[cidx].energy == 25i64
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
@@ -1180,11 +1180,11 @@ test "eiat_on_block_break_out_flags_veto_and_neutral" {
 
     // 2. Buffered FE > max_in (150 buffered, 100 max_in): reclaims 100, leaves 50, emits OUT_CANCEL_EVENT.
     let h_box: u64 = hv2_read_box_handle(sim)
-    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+    match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             let .Some(cidx) = CapacitorBankPool.cluster_index_at(bv.live.state.world.banks, world_pool.DimPos.new(0i32, 50i32, 64i32, 0i32)) else {
-                let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
                 assert false
                 return
             }
@@ -1192,7 +1192,7 @@ test "eiat_on_block_break_out_flags_veto_and_neutral" {
             bv.live.state.world.banks.clusters[cidx].energy = 0i64
             bv.live.state.world.banks.clusters[cidx].tick_in = 0i64
             bv.live.dirty = false
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
@@ -1215,17 +1215,17 @@ test "eiat_on_block_break_out_flags_veto_and_neutral" {
     let kw: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 50i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ENERGY)
     let .Some(pvw) = marrow.sim_port_get(sim, kw) else { assert false; return }
     assert pvw.amount == 50i64
-    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+    match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             let .Some(cidx) = CapacitorBankPool.cluster_index_at(bv.live.state.world.banks, world_pool.DimPos.new(0i32, 50i32, 64i32, 0i32)) else {
-                let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
                 assert false
                 return
             }
             assert bv.live.state.world.banks.clusters[cidx].energy == 100i64 && bv.live.dirty
             bv.live.dirty = false
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
@@ -1243,11 +1243,11 @@ test "eiat_on_block_break_out_flags_veto_and_neutral" {
         s.save_dirty
     })
     assert !dirty_retry
-    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+    match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             assert !bv.live.dirty
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
@@ -1272,11 +1272,11 @@ test "eiat_on_block_break_out_flags_veto_and_neutral" {
     // 4. Component-table-full refusal also emits OUT_CANCEL_EVENT without removing co-located records.
     assert hv2_place(sim, 54i32, 64i32, 0i32, "enderio:basic_capacitor_bank")
     let dp54: world_pool.DimPos = world_pool.DimPos.new(0i32, 54i32, 64i32, 0i32)
-    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+    match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             let .Some(cidx) = CapacitorBankPool.cluster_index_at(bv.live.state.world.banks, dp54) else {
-                let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
                 assert false
                 return
             }
@@ -1286,7 +1286,7 @@ test "eiat_on_block_break_out_flags_veto_and_neutral" {
             if world_pool.WorldPool.insert(mut bv.simple_blocks, dp54, EHK_SPATIAL_KIND_SIMPLE, 0u16) is .Some(_) {
                 bv.simple_block_hashes.push(content.id_hash_full("enderio:reinforced_obsidian_block"))
             }
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
@@ -1301,14 +1301,14 @@ test "eiat_on_block_break_out_flags_veto_and_neutral" {
         (s.dropped_items.len(), s.save_dirty)
     })
     assert drops_full == 0u64 && !dirty_full
-    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+    match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             assert world_pool.WorldPool.get_at(bv.live.state.world.banks.spatial, dp54).is_some()
             assert world_pool.WorldPool.get_at(bv.simple_blocks, dp54).is_some()
             assert !bv.live.dirty
             bv.live.host.components = component.ComponentInternTable.new()
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
@@ -1360,11 +1360,11 @@ test "eiat_world_save_load_save_roundtrip_and_unhydrated_overwrite_guard" {
     assert hv2_place(sim1, 6i32, 64i32, 0i32, "enderio:item_conduit")
 
     let h1: u64 = hv2_read_box_handle(sim1)
-    match std.hot.try_box_claim<EhkLiveBox>(h1) {
+    match ehk_test_try_claim(h1) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             let .Some(midx) = eio_machine_index_at(bv.live.state, 0i32, 1i32, 64i32, 0i32) else {
-                let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h1, move bv)
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h1, move bv)
                 assert false
                 return
             }
@@ -1374,7 +1374,7 @@ test "eiat_world_save_load_save_roundtrip_and_unhydrated_overwrite_guard" {
             bv.stoneworks[0u64].stages[1u64] = .Smelt
             bv.stoneworks[0u64].generated_cobble = 42i64
             bv.live.dirty = true
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h1, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h1, move bv)
         },
         _ => { assert false; return },
     }
@@ -1402,11 +1402,11 @@ test "eiat_world_save_load_save_roundtrip_and_unhydrated_overwrite_guard" {
     assert eiat_read_save_blob_copy(sim2, EIO_SAVE_KEY_ACTIVE_SESSION).is_none()
 
     let h2: u64 = hv2_read_box_handle(sim2)
-    match std.hot.try_box_claim<EhkLiveBox>(h2) {
+    match ehk_test_try_claim(h2) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             let .Some(midx) = eio_machine_index_at(bv.live.state, 0i32, 1i32, 64i32, 0i32) else {
-                let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h2, move bv)
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h2, move bv)
                 assert false
                 return
             }
@@ -1419,7 +1419,7 @@ test "eiat_world_save_load_save_roundtrip_and_unhydrated_overwrite_guard" {
             assert eio_machine_index_at(bv.live.state, 0i32, 4i32, 64i32, 0i32).is_some()
             assert world_pool.WorldPool.get_at(bv.live.state.world.banks.spatial, world_pool.DimPos.new(0i32, 5i32, 64i32, 0i32)).is_some()
             assert bv.live.state.conduits.alive_bundles == 1u64
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h2, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h2, move bv)
         },
         _ => { assert false; return },
     }
@@ -1447,7 +1447,7 @@ test "eiat_world_save_load_save_roundtrip_and_unhydrated_overwrite_guard" {
         assert on_world_load()
     }
     let h3: u64 = hv2_read_box_handle(sim3)
-    match std.hot.try_box_claim<EhkLiveBox>(h3) {
+    match ehk_test_try_claim(h3) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             assert bv.live.state.world.machines.kind.len() >= 2u64
@@ -1456,7 +1456,7 @@ test "eiat_world_save_load_save_roundtrip_and_unhydrated_overwrite_guard" {
             assert bv.stoneworks[0u64].stages[1u64] == .Smelt
             assert CreativePowerPool.index_at(bv.creative_power, 0i32, 3i32, 64i32, 0i32).is_some()
             assert bv.live.state.conduits.alive_bundles == 1u64
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h3, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h3, move bv)
         },
         _ => { assert false; return },
     }
@@ -1470,13 +1470,13 @@ test "eiat_world_save_load_save_roundtrip_and_unhydrated_overwrite_guard" {
         assert marrow.Save.save_blob(wkey, blob1.view_of())
     }
     let h4: u64 = hv2_read_box_handle(sim4)
-    match std.hot.try_box_claim<EhkLiveBox>(h4) {
+    match ehk_test_try_claim(h4) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             bv.has_world = false
             bv.world_checked = true
             bv.live.dirty = true
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h4, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h4, move bv)
         },
         _ => { assert false; return },
     }
@@ -1508,6 +1508,19 @@ priv fn eiat_interact_block(
     ok
 }
 
+priv fn eiat_move_player(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, x: f64, y: f64, z: f64) {
+    marrow.sim_set_camera_pose(sim, hv2_cam(0i32, x, y, z, 0.0f32, 0.0f32))
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
+        let i: u64 = 0u64
+        while i < st.players.len() {
+            if st.players[i].id == HV2_PID {
+                st.players[i].pos = marrow.Vec3d { x: x, y: y, z: z }
+            }
+            i += 1u64
+        }
+    })
+}
+
 priv fn eiat_active_screen_id(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) -> Option<u8> {
     provide { marrow.SimHost(sim) } {
         match ehk_read_active_session() {
@@ -1529,18 +1542,18 @@ test "eiat_setblock_interact_hydrates_stoneworks_and_ext_without_duplicates" {
     assert !eiat_interact_block(sim, 2i32, 64i32, 0i32, "", "enderio:vat", 0u32)
 
     // 2. Out-of-reach right-click and sneaking on an unhydrated stoneworks_factory do not hydrate.
-    marrow.sim_set_camera_pose(sim, hv2_cam(0i32, 100.0f64, 64.0f64, 0.0f64, 0.0f32, 0.0f32))
+    eiat_move_player(sim, 100.0f64, 64.0f64, 0.0f64)
     assert !eiat_interact_block(sim, 2i32, 64i32, 0i32, STONEWORKS_FACTORY_BLOCK_ID, "", 0u32)
-    marrow.sim_set_camera_pose(sim, hv2_cam(0i32, 2.5f64, 64.0f64, 2.0f64, 0.0f32, 0.0f32))
+    eiat_move_player(sim, 2.5f64, 64.0f64, 2.0f64)
     assert !eiat_interact_block(sim, 2i32, 64i32, 0i32, STONEWORKS_FACTORY_BLOCK_ID, "", EHK_EV_FLAG_SNEAK)
 
     let h_box: u64 = hv2_read_box_handle(sim)
-    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+    match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             assert bv.stoneworks.len() == 0u64
             assert ehk_ext_machines_count(bv.ext) == 0u64
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
@@ -1558,14 +1571,14 @@ test "eiat_setblock_interact_hydrates_stoneworks_and_ext_without_duplicates" {
     )
     assert save_dirty_after_sw
 
-    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+    match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             assert bv.stoneworks.len() == 1u64
             assert bv.stoneworks_pos.dense_pos.len() == 1u64
             assert bv.has_world && bv.live.dirty
             bv.stoneworks[0u64].stages[0u64] = .Crush
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
@@ -1575,17 +1588,17 @@ test "eiat_setblock_interact_hydrates_stoneworks_and_ext_without_duplicates" {
     assert eiat_active_screen_id(sim) == .Some(EIO_SCREEN_STONEWORKS_FACTORY)
 
     // 5. Wrench right-click on an unhydrated stoneworks_factory hydrates once and toggles enabled.
-    marrow.sim_set_camera_pose(sim, hv2_cam(0i32, 4.5f64, 64.0f64, 2.0f64, 0.0f32, 0.0f32))
+    eiat_move_player(sim, 4.5f64, 64.0f64, 2.0f64)
     assert eiat_interact_block(sim, 4i32, 64i32, 0i32, STONEWORKS_FACTORY_BLOCK_ID, "enderio:yeta_wrench", 0u32)
 
-    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+    match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             assert bv.stoneworks.len() == 2u64
             assert bv.stoneworks_pos.dense_pos.len() == 2u64
             assert bv.stoneworks[0u64].stages[0u64] == .Crush
             assert !bv.stoneworks[1u64].enabled
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
@@ -1616,27 +1629,27 @@ test "eiat_setblock_interact_hydrates_stoneworks_and_ext_without_duplicates" {
     let ei: u64 = 0u64
     while ei < 9u64 {
         let bx: i32 = 10i32 + ei.to_i32() * 2i32
-        marrow.sim_set_camera_pose(sim, hv2_cam(0i32, bx.to_f64() + 0.5f64, 64.0f64, 2.0f64, 0.0f32, 0.0f32))
+        eiat_move_player(sim, bx.to_f64() + 0.5f64, 64.0f64, 2.0f64)
         assert eiat_interact_block(sim, bx, 64i32, 0i32, ext_ids[ei], "", 0u32)
         assert eiat_active_screen_id(sim) == .Some(ext_screens[ei])
         ei += 1u64
     }
-    marrow.sim_set_camera_pose(sim, hv2_cam(0i32, 30.5f64, 64.0f64, 2.0f64, 0.0f32, 0.0f32))
+    eiat_move_player(sim, 30.5f64, 64.0f64, 2.0f64)
     assert !eiat_interact_block(sim, 30i32, 64i32, 0i32, "enderio:wireless_charger_antenna", "", 0u32)
 
-    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+    match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             assert ehk_ext_machines_count(bv.ext) == 9u64
             assert bv.ext.antenna_tiers.len() == 0u64
             bv.ext.vat_rs_never[0u64] = true
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
-    marrow.sim_set_camera_pose(sim, hv2_cam(0i32, 10.5f64, 64.0f64, 2.0f64, 0.0f32, 0.0f32))
+    eiat_move_player(sim, 10.5f64, 64.0f64, 2.0f64)
     assert eiat_interact_block(sim, 10i32, 64i32, 0i32, "enderio:vat", "", 0u32)
-    marrow.sim_set_camera_pose(sim, hv2_cam(0i32, 26.5f64, 64.0f64, 2.0f64, 0.0f32, 0.0f32))
+    eiat_move_player(sim, 26.5f64, 64.0f64, 2.0f64)
     assert eiat_interact_block(sim, 26i32, 64i32, 0i32, "enderio:farming_station", "", 0u32)
 
     // 7. Hydrated state persists across save/load and cleans up cleanly on on_block_break.
@@ -1657,25 +1670,25 @@ test "eiat_setblock_interact_hydrates_stoneworks_and_ext_without_duplicates" {
         assert on_world_load()
     }
     let h2: u64 = hv2_read_box_handle(sim2)
-    match std.hot.try_box_claim<EhkLiveBox>(h2) {
+    match ehk_test_try_claim(h2) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             assert bv.stoneworks.len() == 2u64
             assert bv.stoneworks[0u64].stages[0u64] == .Crush
             assert ehk_ext_machines_count(bv.ext) == 9u64
             assert bv.ext.vat_rs_never[0u64]
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h2, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h2, move bv)
         },
         _ => { assert false; return },
     }
     assert hv2_break(sim2, 2i32, 64i32, 0i32)
     assert hv2_break(sim2, 10i32, 64i32, 0i32)
-    match std.hot.try_box_claim<EhkLiveBox>(h2) {
+    match ehk_test_try_claim(h2) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             assert bv.stoneworks.len() == 1u64
             assert VatPool.len(bv.ext.vats) == 0u64
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h2, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h2, move bv)
         },
         _ => { assert false; return },
     }
@@ -1797,39 +1810,39 @@ test "eiat_generic_conduit_place_and_setblock_interact" {
     assert eiat_interact_block(sim, 16i32, 64i32, 0i32, "enderio:conduit", "", 0u32)
 
     let h_box: u64 = hv2_read_box_handle(sim)
-    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+    match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             assert bv.live.state.conduits.alive_bundles == 4u64
             let .Some(b10) = ConduitWorld.bundle_at(bv.live.state.conduits, 0i32, graph.pack_pos(10i32, 64i32, 0i32)) else {
-                let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
                 assert false
                 return
             }
             assert bundle_has_type(b10, COND_ENERGY) && bundle_get_tier(b10, COND_ENERGY) == COND_TIER_BASIC
             let .Some(b12) = ConduitWorld.bundle_at(bv.live.state.conduits, 0i32, graph.pack_pos(12i32, 64i32, 0i32)) else {
-                let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
                 assert false
                 return
             }
             assert bundle_has_type(b12, COND_ITEM) && !bundle_has_type(b12, COND_ENERGY)
             let .Some(b16) = ConduitWorld.bundle_at(bv.live.state.conduits, 0i32, graph.pack_pos(16i32, 64i32, 0i32)) else {
-                let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
                 assert false
                 return
             }
             assert bundle_has_type(b16, COND_ENERGY) && bundle_get_tier(b16, COND_ENERGY) == COND_TIER_BASIC
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
 
     assert hv2_break(sim, 16i32, 64i32, 0i32)
-    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+    match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             assert bv.live.state.conduits.alive_bundles == 3u64
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
@@ -1905,23 +1918,23 @@ test "eiat_repaired_legacy_conduit_filter_marks_dirty_and_silences_reload" {
     )
     assert save_dirty_1
     let h1: u64 = hv2_read_box_handle(sim1)
-    match std.hot.try_box_claim<EhkLiveBox>(h1) {
+    match ehk_test_try_claim(h1) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             assert bv.live.dirty
             let .Some(bidx) = ConduitWorld.bundle_index_at(bv.live.state.conduits, 0i32, graph.pack_pos(3i32, 64i32, -2i32)) else {
-                let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h1, move bv)
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h1, move bv)
                 assert false
                 return
             }
             let .Some(dual) = ConduitWorld.get_endpoint_dual(bv.live.state.conduits, bidx, FACE_NORTH, COND_ITEM) else {
-                let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h1, move bv)
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h1, move bv)
                 assert false
                 return
             }
             assert dual.extract_channel == 5u8
             assert dual.extract_conduit_filter_id == 0u32
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h1, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h1, move bv)
         },
         _ => { assert false; return },
     }
@@ -1930,11 +1943,11 @@ test "eiat_repaired_legacy_conduit_filter_marks_dirty_and_silences_reload" {
     provide { marrow.SimHost(sim1) } {
         assert on_world_save()
     }
-    match std.hot.try_box_claim<EhkLiveBox>(h1) {
+    match ehk_test_try_claim(h1) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             assert !bv.live.dirty
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h1, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h1, move bv)
         },
         _ => { assert false; return },
     }
@@ -1962,23 +1975,23 @@ test "eiat_repaired_legacy_conduit_filter_marks_dirty_and_silences_reload" {
     )
     assert !save_dirty_2
     let h2: u64 = hv2_read_box_handle(sim2)
-    match std.hot.try_box_claim<EhkLiveBox>(h2) {
+    match ehk_test_try_claim(h2) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             assert !bv.live.dirty
             let .Some(bidx) = ConduitWorld.bundle_index_at(bv.live.state.conduits, 0i32, graph.pack_pos(3i32, 64i32, -2i32)) else {
-                let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h2, move bv)
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h2, move bv)
                 assert false
                 return
             }
             let .Some(dual) = ConduitWorld.get_endpoint_dual(bv.live.state.conduits, bidx, FACE_NORTH, COND_ITEM) else {
-                let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h2, move bv)
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h2, move bv)
                 assert false
                 return
             }
             assert dual.extract_channel == 5u8
             assert dual.extract_conduit_filter_id == 0u32
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h2, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h2, move bv)
         },
         _ => { assert false; return },
     }
@@ -2077,14 +2090,14 @@ test "eiat_live_factory_p0_key_bridge_cap_clamp_conduit_place_and_carried_refund
     // 3. Insert basic_capacitor + coal (real 64-bit hashes) into Stirling via session bridge,
     //    and basic_capacitor + energetic_alloy_ingot + ender_pearl into Alloy Smelter.
     let h_box: u64 = hv2_read_box_handle(sim)
-    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+    match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             assert bv.live.state.world.machines.kind.len() == 2u64
 
             // Check end_masks on (1, 64, 0) has WEST (Stirling) and EAST (Alloy Smelter) connected!
             let .Some(b1) = ConduitWorld.bundle_at(bv.live.state.conduits, 0i32, graph.pack_pos(1i32, 64i32, 0i32)) else {
-                let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
                 assert false
                 return
             }
@@ -2117,7 +2130,7 @@ test "eiat_live_factory_p0_key_bridge_cap_clamp_conduit_place_and_carried_refund
             if eio_machine_index_at(bv.live.state, 0i32, 2i32, 64i32, 0i32) is .Some(aidx) {
                 bv.live.state.world.machines.energy[aidx] = 100_000i64
             }
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
@@ -2153,13 +2166,13 @@ test "eiat_live_factory_p0_key_bridge_cap_clamp_conduit_place_and_carried_refund
         let _: bool = marrow.WorldWrite.port_unregister(0i32, 3i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ITEM)
     }
     // Disable Stirling's EAST face briefly so newly generated FE stays in Stirling's own buffer for the clamp check.
-    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+    match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             if eio_machine_index_at(bv.live.state, 0i32, 0i32, 64i32, 0i32) is .Some(sidx0) {
                 MachinePool.set_face_io(mut bv.live.state.world.machines, sidx0, FACE_EAST, .Disabled)
             }
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
@@ -2172,14 +2185,14 @@ test "eiat_live_factory_p0_key_bridge_cap_clamp_conduit_place_and_carried_refund
     // Render one HUD frame for Stirling (currently active) so its staged PortBus FE is reclaimed and visible,
     // and reclaim Alloy Smelter's staged output too.
     provide { marrow.SimHost(sim) } { let _: (f32, f32) = on_hud_2d() }
-    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+    match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             provide { marrow.SimHost(sim) } {
                 let _: bool = ehk_portbus_reclaim_at_mode(mut bv, 0i32, 2i32, 64i32, 0i32, false)
             }
             let .Some(sidx) = eio_machine_index_at(bv.live.state, 0i32, 0i32, 64i32, 0i32) else {
-                let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
                 assert false
                 return
             }
@@ -2213,7 +2226,7 @@ test "eiat_live_factory_p0_key_bridge_cap_clamp_conduit_place_and_carried_refund
 
             // Stage carried stack on cursor for Escape refund test.
             bv.live.host.base.container.carried = storage.SlotStack.new(h_vibrant, 3i32, 64i32, 0u32)
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
@@ -2223,6 +2236,7 @@ test "eiat_live_factory_p0_key_bridge_cap_clamp_conduit_place_and_carried_refund
     marrow.sim_tap_key(sim, marrow.KEY_ESCAPE)
     provide { marrow.SimHost(sim) } { assert on_client_tick() }
     assert eiat_active_screen_id(sim).is_none()
+    provide { marrow.SimHost(sim) } { let _: u64 = on_server_tick() }
     let refunded_vibrant: i64 = 0i64
     provide { marrow.SimHost(sim) } {
         let sl: u16 = 0u16
@@ -2237,15 +2251,15 @@ test "eiat_live_factory_p0_key_bridge_cap_clamp_conduit_place_and_carried_refund
     assert refunded_vibrant == 3i64
 
     // 5. /setblock enderio:conduit_bundle hydrates on interact and transfers FE!
-    marrow.sim_set_camera_pose(sim, hv2_cam(0i32, 11.5f64, 64.0f64, 2.0f64, 0.0f32, 0.0f32))
+    eiat_move_player(sim, 11.5f64, 64.0f64, 2.0f64)
     assert eiat_interact_block(sim, 10i32, 64i32, 0i32, "enderio:stirling_generator", "", 0u32)
     assert eiat_interact_block(sim, 12i32, 64i32, 0i32, "enderio:alloy_smelter", "", 0u32)
     assert eiat_interact_block(sim, 11i32, 64i32, 0i32, "enderio:conduit_bundle", "", 0u32)
-    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+    match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             let .Some(b11) = ConduitWorld.bundle_at(bv.live.state.conduits, 0i32, graph.pack_pos(11i32, 64i32, 0i32)) else {
-                let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
                 assert false
                 return
             }
@@ -2260,7 +2274,7 @@ test "eiat_live_factory_p0_key_bridge_cap_clamp_conduit_place_and_carried_refund
                 MachinePool.set_face_io(mut bv.live.state.world.machines, ai2, FACE_WEST, .Pull)
                 bv.live.state.world.machines.energy[ai2] = 0i64
             }
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
@@ -2269,16 +2283,16 @@ test "eiat_live_factory_p0_key_bridge_cap_clamp_conduit_place_and_carried_refund
         provide { marrow.SimHost(sim) } { let _: u64 = on_server_tick() }
         t2 += 1u32
     }
-    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+    match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             let .Some(ai2) = eio_machine_index_at(bv.live.state, 0i32, 12i32, 64i32, 0i32) else {
-                let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
                 assert false
                 return
             }
             assert bv.live.state.world.machines.energy[ai2] > 0i64
-            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
@@ -2337,4 +2351,625 @@ test "eiat_grinding_ball_and_mrc2_custom_output_hash_roundtrip" {
         assert storage.ContainerSession.get_slot(s_out, 6u16).item_hash == balls[bi]
         bi += 1u64
     }
+}
+
+test "eiat_264_wrench_dismantle_clears_block_creative_and_nonzero_screen_id" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_active_mod_slot(sim, HV2_SLOT_EIO)
+    let _: ai.EntityId = marrow.sim_add_player(sim, HV2_PID, 0i32, marrow.Vec3d { x: 1.5f64, y: 64.0f64, z: 2.0f64 })
+    marrow.sim_set_camera_pose(sim, hv2_cam(0i32, 1.5f64, 64.0f64, 2.0f64, 0.0f32, 0.0f32))
+    provide { marrow.SimHost(sim) } { on_init() }
+
+    let h_wrench: u64 = content.id_hash_full("enderio:yeta_wrench")
+    let h_alloy: u64 = content.id_hash_full("enderio:alloy_smelter")
+
+    // 1. Opening Alloy Smelter (EIO_SCREEN_ALLOY_SMELTER == 0) sends non-zero screen_id == 1 and cancels vanilla.
+    assert hv2_place(sim, 0i32, 64i32, 0i32, "enderio:alloy_smelter")
+    provide { marrow.SimHost(sim) } { marrow.WorldWrite.set_block(0i32, 0i32, 64i32, 0i32, 77u32) }
+    marrow.sim_set_event_cancelled(sim, false)
+    assert eiat_interact_block(sim, 0i32, 64i32, 0i32, "enderio:alloy_smelter", "", 0u32)
+    assert marrow.sim_event_cancelled(sim)
+    let opened_sid: u32 = std.sync.Shared.with_mutex<marrow.SimState, u32>(sim, |mut st: marrow.SimState| -> u32 {
+        st.gui_screen_id
+    })
+    assert opened_sid == EIO_SCREEN_ALLOY_SMELTER.to_u32() + 1u32
+
+    // 2. Survival Yeta Wrench sneak-right-click dismantles machine, drops it, clears block to 0, and cancels event.
+    hv2_clear_drops(sim)
+    marrow.sim_set_event_cancelled(sim, false)
+    marrow.sim_set_event_context(sim, hv2_ev(HV2_HOOK_ITEM, 0i32, 0i32, 64i32, 0i32, FACE_NORTH, HV2_PID, h_alloy, h_wrench, 0u32, EHK_EV_FLAG_SNEAK))
+    assert provide { marrow.SimHost(sim) } { on_item_action() == DS_ACTION_SUCCESS }
+    marrow.sim_set_event_context(sim, marrow.event_context_empty())
+    assert marrow.sim_event_cancelled(sim)
+    assert hv2_drop_count(sim) >= 1u64
+    assert provide { marrow.SimHost(sim) } { marrow.WorldRead.get_block(0i32, 0i32, 64i32, 0i32) == 0u32 }
+
+    // 3. Creative Yeta Wrench sneak-right-click clears block to 0 and skips drops.
+    assert hv2_place(sim, 1i32, 64i32, 0i32, "enderio:alloy_smelter")
+    provide { marrow.SimHost(sim) } { marrow.WorldWrite.set_block(0i32, 1i32, 64i32, 0i32, 78u32) }
+    hv2_clear_drops(sim)
+    marrow.sim_set_event_cancelled(sim, false)
+    marrow.sim_set_event_context(sim, hv2_ev(HV2_HOOK_ITEM, 0i32, 1i32, 64i32, 0i32, FACE_NORTH, HV2_PID, h_alloy, h_wrench, 0u32, EHK_EV_FLAG_SNEAK | EHK_EV_FLAG_CREATIVE))
+    assert provide { marrow.SimHost(sim) } { on_item_action() == DS_ACTION_SUCCESS }
+    marrow.sim_set_event_context(sim, marrow.event_context_empty())
+    assert marrow.sim_event_cancelled(sim)
+    assert hv2_drop_count(sim) == 0u64
+    assert provide { marrow.SimHost(sim) } { marrow.WorldRead.get_block(0i32, 1i32, 64i32, 0i32) == 0u32 }
+
+    // 4. Conduit bundle dismantle keeps block while a strand remains, clears to 0 when the last strand is removed.
+    assert hv2_place(sim, 2i32, 64i32, 0i32, "enderio:energy_conduit")
+    assert eiat_interact_block(sim, 2i32, 64i32, 0i32, "enderio:conduit", "enderio:item_conduit", 0u32)
+    provide { marrow.SimHost(sim) } { marrow.WorldWrite.set_block(0i32, 2i32, 64i32, 0i32, 79u32) }
+    hv2_clear_drops(sim)
+    marrow.sim_set_event_cancelled(sim, false)
+    marrow.sim_set_event_context(sim, hv2_ev(HV2_HOOK_ITEM, 0i32, 2i32, 64i32, 0i32, FACE_UP, HV2_PID, 0u64, h_wrench, 0u32, EHK_EV_FLAG_SNEAK))
+    assert provide { marrow.SimHost(sim) } { on_item_action() == DS_ACTION_SUCCESS }
+    assert marrow.sim_event_cancelled(sim)
+    assert hv2_drop_count(sim) == 1u64
+    assert provide { marrow.SimHost(sim) } { marrow.WorldRead.get_block(0i32, 2i32, 64i32, 0i32) == 79u32 }
+
+    marrow.sim_set_event_cancelled(sim, false)
+    marrow.sim_set_event_context(sim, hv2_ev(HV2_HOOK_ITEM, 0i32, 2i32, 64i32, 0i32, FACE_UP, HV2_PID, 0u64, h_wrench, 0u32, EHK_EV_FLAG_SNEAK))
+    assert provide { marrow.SimHost(sim) } { on_item_action() == DS_ACTION_SUCCESS }
+    marrow.sim_set_event_context(sim, marrow.event_context_empty())
+    assert marrow.sim_event_cancelled(sim)
+    assert hv2_drop_count(sim) == 2u64
+    assert provide { marrow.SimHost(sim) } { marrow.WorldRead.get_block(0i32, 2i32, 64i32, 0i32) == 0u32 }
+
+    // 5. Stoneworks & Creative Power wrench toggles in on_block_interact cancel vanilla.
+    assert hv2_place(sim, 3i32, 64i32, 0i32, STONEWORKS_FACTORY_BLOCK_ID)
+    marrow.sim_set_event_cancelled(sim, false)
+    assert eiat_interact_block(sim, 3i32, 64i32, 0i32, STONEWORKS_FACTORY_BLOCK_ID, "enderio:yeta_wrench", 0u32)
+    assert marrow.sim_event_cancelled(sim)
+    assert hv2_place(sim, 4i32, 64i32, 0i32, CREATIVE_POWER_BLOCK_ID)
+    marrow.sim_set_event_cancelled(sim, false)
+    assert eiat_interact_block(sim, 4i32, 64i32, 0i32, CREATIVE_POWER_BLOCK_ID, "enderio:yeta_wrench", 0u32)
+    assert marrow.sim_event_cancelled(sim)
+
+    provide { marrow.SimHost(sim) } { on_shutdown() }
+}
+
+test "eiat_264_world_load_absent_hydrates_mrc2_and_mcnt" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_active_mod_slot(sim, HV2_SLOT_EIO)
+
+    let comp: datapack.RecipeCompiler = datapack.RecipeCompiler.new(prim.MC_CODE_1_21_1)
+    let empty_u64: [u64; 0] = []
+    let empty_u8: [u8; 0] = []
+    let warns: Vec<str> = Vec.new<str>()
+    let j_rec: str = "{\"type\":\"enderio:sag_milling\",\"energy\":400,\"bonus\":\"none\",\"input\":{\"item\":\"minecraft:ender_pearl\"},\"outputs\":[{\"item\":{\"id\":\"enderio:powdered_ender_pearl\",\"count\":9}}]}"
+    assert datapack.RecipeCompiler.add_json(mut comp, "enderio:sag_milling/fresh_world_pearl", j_rec, empty_u64, empty_u8, mut warns)
+    let mrcp: Vec<u8> = datapack.RecipeCompiler.finish(move comp)
+    marrow.sim_set_clot_section(sim, pack.SECT_RECIPE_GRAPH.to_u8(), move mrcp)
+
+    let mcnt: Vec<u8> = build_enderio_extended_content_pack()
+    marrow.sim_set_clot_section(sim, pack.SECT_CONTENT_DEFS.to_u8(), move mcnt)
+
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        // Brand-new world has no save blob, so on_world_load returns false yet keeps a hydrated box.
+        assert !on_world_load()
+    }
+    let h_box: u64 = hv2_read_box_handle(sim)
+    assert h_box != 0u64
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert !bv.has_world
+            assert bv.world_status == EhkWorldStatus.Absent
+            assert bv.clot_recipes_loaded
+            assert bv.live.host.recipe_tables.sag_meta.len() == 1u64
+            let h_rs: u64 = content.id_hash_full("enderio:rs_conduit")
+            let .Some(k_rs) = eio_item_key_from_hash(h_rs) else {
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+                assert false
+                return
+            }
+            assert eio_item_bits_to_host_hash(bv.live.state.raw_item_hashes, k_rs) == h_rs
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    provide { marrow.SimHost(sim) } { on_shutdown() }
+}
+
+test "eiat_264_extra_conduit_upgrade_drop_passthrough_and_aliases" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_active_mod_slot(sim, HV2_SLOT_EIO)
+    let _: ai.EntityId = marrow.sim_add_player(sim, HV2_PID, 0i32, marrow.Vec3d { x: 1.5f64, y: 64.0f64, z: 2.0f64 })
+    marrow.sim_set_camera_pose(sim, hv2_cam(0i32, 1.5f64, 64.0f64, 2.0f64, 0.0f32, 0.0f32))
+    provide { marrow.SimHost(sim) } { on_init() }
+
+    // Place basic chemical conduit, verify same-tier interact passes through without opening ConduitScreen.
+    assert hv2_place(sim, 0i32, 64i32, 0i32, "enderio:chemical_conduit")
+    marrow.sim_set_event_cancelled(sim, false)
+    assert !eiat_interact_block(sim, 0i32, 64i32, 0i32, "enderio:conduit", "enderio:chemical_conduit", 0u32)
+    assert !marrow.sim_event_cancelled(sim)
+    assert eiat_active_screen_id(sim).is_none()
+
+    // Upgrade chemical -> pressurized_chemical refunds 1 basic chemical conduit and updates tier in place.
+    hv2_clear_drops(sim)
+    marrow.sim_set_event_cancelled(sim, false)
+    assert eiat_interact_block(sim, 0i32, 64i32, 0i32, "enderio:conduit", "enderio:pressurized_chemical_conduit", 0u32)
+    assert marrow.sim_event_cancelled(sim)
+    assert hv2_drop_count(sim) == 1u64
+    let h_box: u64 = hv2_read_box_handle(sim)
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let .Some(b) = ConduitWorld.bundle_at(bv.live.state.conduits, 0i32, graph.pack_pos(0i32, 64i32, 0i32)) else {
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+                assert false
+                return
+            }
+            assert bundle_get_tier(b, COND_CHEMICAL) == COND_TIER_ENHANCED
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    // Dismantle pressurized_chemical_conduit drops it (previously unmapped -> 0 drops).
+    hv2_clear_drops(sim)
+    provide { marrow.SimHost(sim) } { marrow.WorldWrite.set_block(0i32, 0i32, 64i32, 0i32, 55u32) }
+    marrow.sim_set_event_context(sim, hv2_ev(HV2_HOOK_ITEM, 0i32, 0i32, 64i32, 0i32, FACE_UP, HV2_PID, 0u64, content.id_hash_full("enderio:yeta_wrench"), 0u32, EHK_EV_FLAG_SNEAK))
+    assert provide { marrow.SimHost(sim) } { on_item_action() == DS_ACTION_SUCCESS }
+    marrow.sim_set_event_context(sim, marrow.event_context_empty())
+    assert hv2_drop_count(sim) == 1u64
+    assert provide { marrow.SimHost(sim) } { marrow.WorldRead.get_block(0i32, 0i32, 64i32, 0i32) == 0u32 }
+
+    // Canonical 1.21 block aliases resolve and place properly.
+    assert eio_screen_id_for_block(content.id_hash_full("enderio:slice_and_splice")) == .Some(EIO_SCREEN_SLICE_N_SPLICE)
+    assert eio_screen_id_for_block(content.id_hash_full("enderio:painted_travel_anchor")) == .Some(EIO_SCREEN_TRAVEL_ANCHOR)
+    assert hv2_place(sim, 1i32, 64i32, 0i32, "enderio:slice_and_splice")
+    assert hv2_place(sim, 2i32, 64i32, 0i32, "enderio:energetic_photovoltaic_module")
+    assert hv2_place(sim, 3i32, 64i32, 0i32, "enderio:pulsating_photovoltaic_module")
+    assert hv2_place(sim, 4i32, 64i32, 0i32, "enderio:vibrant_photovoltaic_module")
+    assert hv2_place(sim, 5i32, 64i32, 0i32, "enderio:painted_travel_anchor")
+
+    provide { marrow.SimHost(sim) } { on_shutdown() }
+}
+
+test "eiat_264_escape_submodals_key_e_refund_snapshot_q_drop_leave_jei_and_conduit_dual" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_active_mod_slot(sim, HV2_SLOT_EIO)
+    let _: ai.EntityId = marrow.sim_add_player(sim, HV2_PID, 0i32, marrow.Vec3d { x: 1.5f64, y: 64.0f64, z: 2.0f64 })
+    marrow.sim_set_camera_pose(sim, hv2_cam(0i32, 1.5f64, 64.0f64, 2.0f64, 0.0f32, 0.0f32))
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
+        st.viewport_w = 800i32
+        st.viewport_h = 480i32
+    })
+    provide { marrow.SimHost(sim) } { on_init() }
+
+    assert hv2_place(sim, 0i32, 64i32, 0i32, "enderio:energy_conduit")
+    assert hv2_place(sim, 1i32, 64i32, 0i32, "enderio:alloy_smelter")
+    let h_box: u64 = hv2_read_box_handle(sim)
+    let h_vibrant: u64 = content.id_hash_full("enderio:vibrant_alloy_ingot")
+
+    // 1. JEI recipe_transfer / ghost_set are NOT popped when no Ender IO screen is open.
+    let xpkt: net.JeiTransferC2sV2 = net.JeiTransferC2sV2 {
+        player_entity_id: HV2_PID.to_u64(), screen_id: 1u32, screen_rev: 1u32, recipe_id: 1u32,
+        category_hash: 1u64, mode: .CraftOne, allow_partial_ghost: false,
+    }
+    let xw: net.BitWriter = net.BitWriter.new()
+    net.encode_jei_transfer_c2s_v2(xpkt, mut xw)
+    let xraw: Vec<u8> = net.BitWriter.finish(move xw)
+    marrow.sim_push_packet(sim, marrow.channel_hash(EIO_JEI_RECIPE_TRANSFER_CHANNEL), HV2_PID, xraw.view_of())
+    assert provide { marrow.SimHost(sim) } { on_net_c2s() == 0u32 }
+    let inbox_left: u64 = std.sync.Shared.with_mutex<marrow.SimState, u64>(sim, |mut st: marrow.SimState| -> u64 {
+        let n: u64 = st.inbox.len()
+        st.inbox.clear()
+        n
+    })
+    assert inbox_left == 1u64
+
+    // 2. Opening an energy-only conduit auto-selects EIO_SDK_TAB_ENERGY, and dual channels round-trip.
+    assert eiat_interact_block(sim, 0i32, 64i32, 0i32, "enderio:conduit", "", 0u32)
+    provide { marrow.SimHost(sim) } { let _: (f32, f32) = on_hud_2d() }
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.gui_sdk.conduit_tab == EIO_SDK_TAB_ENERGY
+            bv.live.state.conduit_view.selected_face = FACE_NORTH
+            bv.live.state.conduit_view.insert_enabled = true
+            bv.live.state.conduit_view.extract_enabled = true
+            bv.live.state.conduit_view.insert_channel = 3u8
+            bv.live.state.conduit_view.extract_channel = 12u8
+            assert eio_gui_sdk_apply_action(mut bv.live.host, mut bv.live.state, mut bv.gui_sdk, mut bv.render_cache, 0i32, 0i32, 64i32, 0i32, .ConduitConfigChanged)
+            let .Some(bidx) = ConduitWorld.bundle_index_at(bv.live.state.conduits, 0i32, graph.pack_pos(0i32, 64i32, 0i32)) else {
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+                assert false
+                return
+            }
+            let .Some(dual) = ConduitWorld.get_endpoint_dual(bv.live.state.conduits, bidx, FACE_NORTH, COND_ENERGY) else {
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+                assert false
+                return
+            }
+            assert ep_dual_insert_channel(dual) == 3u8 && ep_dual_extract_channel(dual) == 12u8
+            // Switch to unconfigured face SOUTH -> next render zeroes conduit_view flags.
+            bv.live.state.conduit_view.selected_face = FACE_SOUTH
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    marrow.sim_advance_frame(sim)
+    provide { marrow.SimHost(sim) } { let _: (f32, f32) = on_hud_2d() }
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert !bv.live.state.conduit_view.insert_enabled && !bv.live.state.conduit_view.extract_enabled
+            assert bv.live.state.conduit_view.insert_channel == 0u8 && bv.live.state.conduit_view.extract_channel == 0u8
+            // Stage ConduitFilter modal + io_open + conduit_color_picker for Escape stepping.
+            assert eio_live_open_conduit_filter(mut bv.live.host, mut bv.live.state, HV2_PID.to_u64(), .BasicItem, 0i32, 0i32, 64i32, 0i32, .Some(EIO_SCREEN_CONDUIT))
+            bv.gui_sdk.io_open = true
+            bv.gui_sdk.conduit_color_picker = 1u8
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    // 3. Escape steps: color picker -> io_open -> ConduitFilter (restores Conduit, keeps host open) -> full close.
+    marrow.sim_advance_frame(sim)
+    marrow.sim_tap_key(sim, marrow.KEY_ESCAPE)
+    provide { marrow.SimHost(sim) } { on_input() }
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.gui_sdk.conduit_color_picker == 0u8 && bv.gui_sdk.io_open
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    marrow.sim_advance_frame(sim)
+    marrow.sim_tap_key(sim, marrow.KEY_ESCAPE)
+    provide { marrow.SimHost(sim) } { on_input() }
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert !bv.gui_sdk.io_open && bv.live.host.active_ext_kind == .Some(.ConduitFilter)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    marrow.sim_advance_frame(sim)
+    marrow.sim_tap_key(sim, marrow.KEY_ESCAPE)
+    provide { marrow.SimHost(sim) } { on_input() }
+    assert eiat_active_screen_id(sim) == .Some(EIO_SCREEN_CONDUIT)
+    assert std.sync.Shared.with_mutex<marrow.SimState, bool>(sim, |mut st: marrow.SimState| -> bool { st.gui_screen_open })
+
+    // 4. KEY_E is ignored while text_input_focused, and closes + snapshots carried once unfocused.
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            bv.gui_sdk.text_input_focused = true
+            bv.live.host.base.container.carried = storage.SlotStack.new(h_vibrant, 5i32, 64i32, 0u32)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    marrow.sim_advance_frame(sim)
+    marrow.sim_tap_key(sim, marrow.KEY_E)
+    provide { marrow.SimHost(sim) } { on_input() }
+    assert eiat_active_screen_id(sim) == .Some(EIO_SCREEN_CONDUIT)
+
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            bv.gui_sdk.text_input_focused = false
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    marrow.sim_advance_frame(sim)
+    marrow.sim_tap_key(sim, marrow.KEY_E)
+    provide { marrow.SimHost(sim) } { on_input() }
+    assert eiat_active_screen_id(sim).is_none()
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert storage.SlotStack.is_empty(bv.live.host.base.container.carried)
+            assert bv.pending_srv_refunds.len() == 1u64
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    // Reopen Alloy Smelter immediately (before on_server_tick) -> carried 5 vibrant alloy is NOT voided.
+    assert eiat_interact_block(sim, 1i32, 64i32, 0i32, "enderio:alloy_smelter", "", 0u32)
+    provide { marrow.SimHost(sim) } { let _: u64 = on_server_tick() }
+    let got_v: i64 = provide { marrow.SimHost(sim) } {
+        let sum: i64 = 0i64
+        let sl: u16 = 0u16
+        while sl < 36u16 {
+            let sh: marrow.StackHandle = marrow.WorldRead.player_slot_get(HV2_PID, sl)
+            if sh.key.bits == h_vibrant { sum += sh.amount }
+            sl += 1u16
+        }
+        sum
+    }
+    assert got_v == 5i64
+
+    // 5. Q drop queues res.dropped for WorldWrite.drop_item on on_server_tick.
+    hv2_clear_drops(sim)
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let h_coal: u64 = content.id_hash_full("minecraft:coal")
+            let _: bool = storage.ContainerSession.set_slot(mut bv.live.host.base.container, 1u16, storage.SlotStack.new(h_coal, 2i32, 64i32, 0u32))
+            assert eio_gui_sdk_apply_action(mut bv.live.host, mut bv.live.state, mut bv.gui_sdk, mut bv.render_cache, 0i32, 1i32, 64i32, 0i32, .SlotClick { slot_id: 1i32, action_kind: EIO_SDK_SLOT_DROP, param: 0u8 })
+            assert bv.gui_sdk.pending_drops.len() == 1u64
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    provide { marrow.SimHost(sim) } { let _: u64 = on_server_tick() }
+    assert hv2_drop_count(sim) == 1u64
+
+    // 6. ui.marrow_screen_open only dismisses on explicit "0" after seeing "1".
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
+        let _ = st.config.insert("ui.marrow_screen_open", "0")
+    })
+    provide { marrow.SimHost(sim) } { let _: bool = on_client_tick() }
+    assert eiat_active_screen_id(sim) == .Some(EIO_SCREEN_ALLOY_SMELTER)
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
+        let _ = st.config.insert("ui.marrow_screen_open", "1")
+    })
+    provide { marrow.SimHost(sim) } { let _: bool = on_client_tick() }
+    assert eiat_active_screen_id(sim) == .Some(EIO_SCREEN_ALLOY_SMELTER)
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
+        let _ = st.config.insert("ui.marrow_screen_open", "0")
+    })
+    provide { marrow.SimHost(sim) } { let _: bool = on_client_tick() }
+    assert eiat_active_screen_id(sim).is_none()
+
+    // 7. Live on_player_leave reads event_context().player_id and refunds carried.
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
+        let _ = st.config.insert("ui.marrow_screen_open", "")
+    })
+    assert eiat_interact_block(sim, 1i32, 64i32, 0i32, "enderio:alloy_smelter", "", 0u32)
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            bv.live.host.base.container.carried = storage.SlotStack.new(h_vibrant, 2i32, 64i32, 0u32)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    marrow.sim_set_event_context(sim, hv2_ev(12u16, 0i32, 0i32, 0i32, 0i32, 0u8, HV2_PID, 0u64, 0u64, 0u32, 0u32))
+    assert provide { marrow.SimHost(sim) } { on_player_leave() }
+    marrow.sim_set_event_context(sim, marrow.event_context_empty())
+    assert eiat_active_screen_id(sim).is_none()
+    let got_v2: i64 = provide { marrow.SimHost(sim) } {
+        let sum: i64 = 0i64
+        let sl: u16 = 0u16
+        while sl < 36u16 {
+            let sh: marrow.StackHandle = marrow.WorldRead.player_slot_get(HV2_PID, sl)
+            if sh.key.bits == h_vibrant { sum += sh.amount }
+            sl += 1u16
+        }
+        sum
+    }
+    assert got_v2 == 7i64
+
+    // 8. ehk_give_stack_to_player merges partial stacks and ehk_take_cap_from_player cannot dupe across pending writes.
+    let h_cap: u64 = content.id_hash_full("enderio:basic_capacitor")
+    provide { marrow.SimHost(sim) } {
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 5u16, marrow.StackHandle { key: resource.key_from_bits(h_cap), amount: 1i64, aux_val: 0u64 })
+        let pend: Vec<(u32, u16, marrow.StackHandle)> = Vec.new<(u32, u16, marrow.StackHandle)>()
+        assert ehk_take_cap_from_player(mut pend, HV2_PID) == .Some(.Basic)
+        assert ehk_take_cap_from_player(mut pend, HV2_PID) is .None
+        assert ehk_give_stack_to_player(mut pend, HV2_PID, storage.SlotStack.new(h_vibrant, 3i32, 64i32, 0u32))
+        assert ehk_effective_player_slot_pending(pend.view_of(), HV2_PID, 0u16).amount == 10i64
+        assert ehk_give_stack_to_player(mut pend, HV2_PID, storage.SlotStack.new(h_vibrant, 4i32, 64i32, 0u32))
+        assert ehk_effective_player_slot_pending(pend.view_of(), HV2_PID, 0u16).amount == 14i64
+    }
+
+    provide { marrow.SimHost(sim) } { on_shutdown() }
+}
+
+test "eiat_264_review_inv_snapshot_shutdown_leave_net_creative_mods_and_drop_meta" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_active_mod_slot(sim, HV2_SLOT_EIO)
+    let _: ai.EntityId = marrow.sim_add_player(sim, HV2_PID, 0i32, marrow.Vec3d { x: 1.5f64, y: 64.0f64, z: 2.0f64 })
+    marrow.sim_set_camera_pose(sim, hv2_cam(0i32, 1.5f64, 64.0f64, 2.0f64, 0.0f32, 0.0f32))
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
+        st.viewport_w = 800i32
+        st.viewport_h = 480i32
+    })
+    provide { marrow.SimHost(sim) } { on_init() }
+
+    let h_iron: u64 = content.id_hash_full("minecraft:iron_ingot")
+    let h_gold: u64 = content.id_hash_full("minecraft:gold_ingot")
+    let h_vibrant: u64 = content.id_hash_full("enderio:vibrant_alloy_ingot")
+    let h_staff: u64 = content.id_hash_full("enderio:staff_of_travelling")
+    let h_cobble: u64 = content.id_hash_full("minecraft:cobblestone")
+    let h_box: u64 = hv2_read_box_handle(sim)
+
+    assert hv2_place(sim, 0i32, 64i32, 0i32, "enderio:item_conduit")
+    assert hv2_place(sim, 1i32, 64i32, 0i32, "enderio:alloy_smelter")
+    assert hv2_place(sim, 2i32, 64i32, 0i32, "enderio:chemical_conduit")
+    assert hv2_place(sim, 3i32, 64i32, 0i32, "enderio:energy_conduit")
+    assert hv2_place(sim, 4i32, 64i32, 0i32, STONEWORKS_FACTORY_BLOCK_ID)
+    assert hv2_place(sim, 5i32, 64i32, 0i32, "enderio:vat")
+
+    // 1. ConduitFilter <-> Conduit transition with pending_srv_inv_write_pid must NOT wipe the 36 player slots,
+    //    must copy slots into the new container immediately, and must refund carried stacks.
+    provide { marrow.SimHost(sim) } {
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 0u16, marrow.StackHandle { key: resource.key_from_bits(h_iron), amount: 16i64, aux_val: 0u64 })
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 9u16, marrow.StackHandle { key: resource.key_from_bits(h_gold), amount: 8i64, aux_val: 0u64 })
+    }
+    assert eiat_interact_block(sim, 0i32, 64i32, 0i32, "enderio:conduit", "", 0u32)
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            // Simulate a pending SlotClick (moved 4 iron onto cursor, 12 left in hotbar 0).
+            let snap: [storage.SlotStack; 36] = ehk_snapshot_container_player_slots(bv.live.host.base.container)
+            assert snap[0u64].count == 16i32 && snap[9u64].count == 8i32
+            snap[0u64] = storage.SlotStack.new(h_iron, 12i32, 64i32, 0u32)
+            ehk_restore_container_player_slots(mut bv.live.host.base.container, snap)
+            bv.live.host.base.container.carried = storage.SlotStack.new(h_iron, 4i32, 64i32, 0u32)
+            bv.pending_srv_inv_write_pid = HV2_PID
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    // Click OpenConduitFilter in on_hud_2d while pending_srv_inv_write_pid != 0.
+    marrow.sim_advance_frame(sim)
+    marrow.sim_click(sim, "eio.conduit.flt_0")
+    provide { marrow.SimHost(sim) } { let _: (f32, f32) = on_hud_2d() }
+    assert eiat_active_screen_id(sim) == .Some(EIO_SCREEN_CONDUIT_FILTER)
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.pending_srv_inv_write_pid == 0u32
+            assert bv.pending_srv_slot_writes.len() == 36u64
+            assert bv.pending_srv_refunds.len() == 1u64
+            let fsnap: [storage.SlotStack; 36] = ehk_snapshot_container_player_slots(bv.live.host.base.container)
+            assert fsnap[0u64].count == 12i32 && fsnap[9u64].count == 8i32
+            // Mark another pending write inside ConduitFilter and press Escape back to Conduit.
+            fsnap[9u64] = storage.SlotStack.new(h_gold, 6i32, 64i32, 0u32)
+            ehk_restore_container_player_slots(mut bv.live.host.base.container, fsnap)
+            bv.live.host.base.container.carried = storage.SlotStack.new(h_gold, 2i32, 64i32, 0u32)
+            bv.pending_srv_inv_write_pid = HV2_PID
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    marrow.sim_advance_frame(sim)
+    marrow.sim_tap_key(sim, marrow.KEY_ESCAPE)
+    provide { marrow.SimHost(sim) } { on_input() }
+    assert eiat_active_screen_id(sim) == .Some(EIO_SCREEN_CONDUIT)
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let csnap: [storage.SlotStack; 36] = ehk_snapshot_container_player_slots(bv.live.host.base.container)
+            assert csnap[0u64].count == 12i32 && csnap[9u64].count == 6i32
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    // 4. on_net_c2s flushes pending writes and refunds BEFORE pulling player inventory.
+    provide { marrow.SimHost(sim) } {
+        let _: u32 = on_net_c2s()
+        assert marrow.WorldRead.player_slot_get(HV2_PID, 0u16).amount == 16i64
+        assert marrow.WorldRead.player_slot_get(HV2_PID, 9u16).amount == 8i64
+    }
+
+    // 6. Ctrl+E and Alt+E must NOT close the open screen.
+    marrow.sim_advance_frame(sim)
+    marrow.sim_set_key(sim, marrow.KEY_LEFT_CONTROL, true)
+    marrow.sim_tap_key(sim, marrow.KEY_E)
+    provide { marrow.SimHost(sim) } { on_input() }
+    marrow.sim_set_key(sim, marrow.KEY_LEFT_CONTROL, false)
+    assert eiat_active_screen_id(sim) == .Some(EIO_SCREEN_CONDUIT)
+    marrow.sim_advance_frame(sim)
+    marrow.sim_set_key(sim, marrow.KEY_LEFT_ALT, true)
+    marrow.sim_tap_key(sim, marrow.KEY_E)
+    provide { marrow.SimHost(sim) } { on_input() }
+    marrow.sim_set_key(sim, marrow.KEY_LEFT_ALT, false)
+    assert eiat_active_screen_id(sim) == .Some(EIO_SCREEN_CONDUIT)
+
+    // 3. Close screen (queues carried refund and clears active_session), then on_player_leave BEFORE on_server_tick
+    //    must still flush the queued refund and return false (no active session evicted).
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            bv.live.host.base.container.carried = storage.SlotStack.new(h_vibrant, 3i32, 64i32, 0u32)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    marrow.sim_advance_frame(sim)
+    marrow.sim_tap_key(sim, marrow.KEY_ESCAPE)
+    provide { marrow.SimHost(sim) } { on_input() }
+    assert eiat_active_screen_id(sim).is_none()
+    marrow.sim_set_event_context(sim, hv2_ev(12u16, 0i32, 0i32, 0i32, 0i32, 0u8, HV2_PID, 0u64, 0u64, 0u32, 0u32))
+    assert provide { marrow.SimHost(sim) } { !on_player_leave() }
+    marrow.sim_set_event_context(sim, marrow.event_context_empty())
+    assert provide { marrow.SimHost(sim) } { marrow.WorldRead.player_slot_get(HV2_PID, 1u16).amount == 3i64 }
+
+    // 5. Creative conduit tier upgrades (both on_block_interact extra conduit and on_item_action) emit 0 drops.
+    eiat_move_player(sim, 2.5f64, 64.0f64, 2.0f64)
+    hv2_clear_drops(sim)
+    assert eiat_interact_block(sim, 2i32, 64i32, 0i32, "enderio:conduit", "enderio:pressurized_chemical_conduit", EHK_EV_FLAG_CREATIVE)
+    assert hv2_drop_count(sim) == 0u64
+    marrow.sim_set_event_context(sim, hv2_ev(HV2_HOOK_ITEM, 0i32, 3i32, 64i32, 0i32, FACE_UP, HV2_PID, content.id_hash_full("enderio:conduit"), content.id_hash_full("enderio:enhanced_energy_conduit"), 0u32, EHK_EV_FLAG_CREATIVE))
+    assert provide { marrow.SimHost(sim) } { on_item_action() == DS_ACTION_SUCCESS }
+    marrow.sim_set_event_context(sim, marrow.event_context_empty())
+    assert hv2_drop_count(sim) == 0u64
+
+    // 7. Stoneworks screen open and extended-machine (Vat) interact/wrench cancel the vanilla event.
+    eiat_move_player(sim, 4.5f64, 64.0f64, 2.0f64)
+    marrow.sim_set_event_cancelled(sim, false)
+    assert eiat_interact_block(sim, 4i32, 64i32, 0i32, STONEWORKS_FACTORY_BLOCK_ID, "", 0u32)
+    assert marrow.sim_event_cancelled(sim)
+    marrow.sim_set_event_cancelled(sim, false)
+    assert eiat_interact_block(sim, 5i32, 64i32, 0i32, "enderio:vat", "", 0u32)
+    assert marrow.sim_event_cancelled(sim)
+    marrow.sim_set_event_cancelled(sim, false)
+    assert eiat_interact_block(sim, 5i32, 64i32, 0i32, "enderio:vat", "enderio:yeta_wrench", 0u32)
+    assert marrow.sim_event_cancelled(sim)
+
+    // 8. Q-drop and full-inventory refund overflow preserve meta_id inside a folded .Item ResourceKey.
+    eiat_move_player(sim, 1.5f64, 64.0f64, 2.0f64)
+    assert eiat_interact_block(sim, 1i32, 64i32, 0i32, "enderio:alloy_smelter", "", 0u32)
+    let staff_meta: u32 = match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let .Some(mid) = ehk_intern_energy_meta(mut bv.live.host.components, 12_345i64) else {
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+                assert false
+                return
+            }
+            let _: bool = storage.ContainerSession.set_slot(mut bv.live.host.base.container, 1u16, storage.SlotStack.new(h_staff, 1i32, 1i32, mid))
+            assert eio_gui_sdk_apply_action(mut bv.live.host, mut bv.live.state, mut bv.gui_sdk, mut bv.render_cache, 0i32, 1i32, 64i32, 0i32, .SlotClick { slot_id: 1i32, action_kind: EIO_SDK_SLOT_DROP, param: 0u8 })
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+            mid
+        },
+        _ => { assert false; return },
+    }
+    assert staff_meta != component.META_ID_EMPTY
+    let .Some(expected_folded) = content.canonical_to_resource_key_bits(content.CanonicalKey.new(content.RES_KIND_ITEM, h_staff), staff_meta) else {
+        assert false
+        return
+    }
+    hv2_clear_drops(sim)
+    provide { marrow.SimHost(sim) } { let _: u64 = on_server_tick() }
+    let q_key: u64 = std.sync.Shared.with_mutex<marrow.SimState, u64>(sim, |mut st: marrow.SimState| -> u64 {
+        if st.dropped_items.len() == 1u64 { st.dropped_items[0u64].stack.key.bits } else { 0u64 }
+    })
+    assert q_key == expected_folded
+    assert resource.key_meta_hash(resource.key_from_bits(q_key)) == staff_meta
+
+    // 2 + 8b. Fill all 36 slots, stage a carried staff with meta_id, and call on_shutdown() directly ->
+    //         carried overflow is dropped (not lost) with the folded meta_id intact, and queued slot writes flush.
+    provide { marrow.SimHost(sim) } {
+        let sl: u16 = 0u16
+        while sl < 36u16 {
+            assert marrow.WorldWrite.set_player_slot(HV2_PID, sl, marrow.StackHandle { key: resource.key_from_bits(h_cobble), amount: 64i64, aux_val: 0u64 })
+            sl += 1u16
+        }
+    }
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            bv.pending_srv_slot_writes.push((HV2_PID, 0u16, marrow.StackHandle { key: resource.key_from_bits(h_iron), amount: 64i64, aux_val: 0u64 }))
+            bv.live.host.base.container.carried = storage.SlotStack.new(h_staff, 1i32, 1i32, staff_meta)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    hv2_clear_drops(sim)
+    provide { marrow.SimHost(sim) } { on_shutdown() }
+    assert provide { marrow.SimHost(sim) } { marrow.WorldRead.player_slot_get(HV2_PID, 0u16).key.bits == h_iron }
+    let ov_key: u64 = std.sync.Shared.with_mutex<marrow.SimState, u64>(sim, |mut st: marrow.SimState| -> u64 {
+        if st.dropped_items.len() == 1u64 { st.dropped_items[0u64].stack.key.bits } else { 0u64 }
+    })
+    assert ov_key == expected_folded
+    assert resource.key_meta_hash(resource.key_from_bits(ov_key)) == staff_meta
 }

@@ -2938,10 +2938,10 @@ priv layer Hv2InternOrderWorldWrite(
     fn open_screen(player_id: u32, screen_id: u16, dim: i32, x: i32, y: i32, z: i32) -> bool {
         provide { marrow.SimHost(s) } { marrow.WorldWrite.open_screen(player_id, screen_id, dim, x, y, z) }
     }
-    fn port_register(dim: i32, x: i32, y: i32, z: i32, face: u8, domain: u8, access: u8, capacity: i64) -> bool {
+    fn port_register(dim: i32, x: i32, y: i32, z: i32, face: u8, domain: u64, access: u8, capacity: i64) -> bool {
         provide { marrow.SimHost(s) } { marrow.WorldWrite.port_register(dim, x, y, z, face, domain, access, capacity) }
     }
-    fn port_unregister(dim: i32, x: i32, y: i32, z: i32, face: u8, domain: u8) -> bool {
+    fn port_unregister(dim: i32, x: i32, y: i32, z: i32, face: u8, domain: u64) -> bool {
         provide { marrow.SimHost(s) } { marrow.WorldWrite.port_unregister(dim, x, y, z, face, domain) }
     }
     fn port_insert(
@@ -2950,7 +2950,7 @@ priv layer Hv2InternOrderWorldWrite(
         y: i32,
         z: i32,
         face: u8,
-        domain: u8,
+        domain: u64,
         resource_hash: u64,
         meta_id: u32,
         amount: i64,
@@ -2964,7 +2964,7 @@ priv layer Hv2InternOrderWorldWrite(
         y: i32,
         z: i32,
         face: u8,
-        domain: u8,
+        domain: u64,
         resource_hash: u64,
         meta_id: u32,
         max_amount: i64,
@@ -2983,7 +2983,7 @@ priv layer Hv2InternOrderWorldWrite(
         dy: i32,
         dz: i32,
         dface: u8,
-        domain: u8,
+        domain: u64,
         resource_hash: u64,
         meta_id: u32,
         max_amount: i64,
@@ -3006,15 +3006,21 @@ priv layer Hv2InternOrderWorldWrite(
         y: i32,
         z: i32,
         face: u8,
-        domain: u8,
+        domain: u64,
         resource_hash: u64,
         meta_id: u32,
         amount: i64,
     ) -> bool {
         provide { marrow.SimHost(s) } { marrow.WorldWrite.port_sync_state(dim, x, y, z, face, domain, resource_hash, meta_id, amount) }
     }
-    fn close_screen() -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.close_screen(marrow.LOCAL_PLAYER_ID) }
+    fn close_screen(player_id: u32) -> bool {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.close_screen(player_id) }
+    }
+    fn set_damage_out(amount: f32) {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.set_damage_out(amount) }
+    }
+    fn chunk_force(dim: i32, cx: i32, cz: i32, force: bool) -> bool {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.chunk_force(dim, cx, cz, force) }
     }
     fn component_intern(meta_id: u32, payload: [u8]) -> bool {
         let deny: bool = std.sync.Shared.with_mutex<Hv2InternFaultCfg, bool>(cfg, |mut c: Hv2InternFaultCfg| -> bool {
@@ -3025,6 +3031,45 @@ priv layer Hv2InternOrderWorldWrite(
             return false
         }
         provide { marrow.SimHost(s) } { marrow.WorldWrite.component_intern(meta_id, payload) }
+    }
+    fn player_add_xp(player_id: u32, delta_points: i32) -> i32 {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.player_add_xp(player_id, delta_points) }
+    }
+    fn player_teleport(player_id: u32, dim: i32, pos: marrow.Vec3d, yaw: f32, pitch: f32) -> bool {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.player_teleport(player_id, dim, pos, yaw, pitch) }
+    }
+    fn player_set_move(
+        player_id: u32,
+        flags: u32,
+        fly_speed: f32,
+        walk_mult: f32,
+        step_h: f32,
+        vx: f32,
+        vy: f32,
+        vz: f32,
+    ) -> bool {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.player_set_move(player_id, flags, fly_speed, walk_mult, step_h, vx, vy, vz) }
+    }
+    fn entity_despawn(id: ai.EntityId) -> bool {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.entity_despawn(id) }
+    }
+    fn redstone_set(dim: i32, x: i32, y: i32, z: i32, power: u8) {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.redstone_set(dim, x, y, z, power) }
+    }
+    fn entity_mount(rider: ai.EntityId, vehicle: ai.EntityId, seat: u32) -> bool {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.entity_mount(rider, vehicle, seat) }
+    }
+    fn entity_dismount(rider: ai.EntityId) -> bool {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.entity_dismount(rider) }
+    }
+    fn entity_set_pose(entity: ai.EntityId, x: f64, y: f64, z: f64, yaw: f32, pitch: f32) -> bool {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.entity_set_pose(entity, x, y, z, yaw, pitch) }
+    }
+    fn act(player_id: u32, a: marrow.Act) -> marrow.ActReply {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.act(player_id, a) }
+    }
+    fn entity_set_velocity(entity: ai.EntityId, vx: f32, vy: f32, vz: f32) -> bool {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.entity_set_velocity(entity, vx, vy, vz) }
     }
 }
 
@@ -3290,8 +3335,9 @@ test "hv2_capbank_drop_full_cancels_and_custom_data_wrap_disjoint_range" {
         _ => { assert false; return },
     }
 
-    // 2. Allow component_intern but deny drop_item (simulating a full command queue after intern).
-    // The break must cancel cleanly, preserve the bank and its 50,000 FE cluster intact, and not suppress vanilla drops.
+    // 2. Allow component_intern but deny drop_item (simulating a full command queue after break_block).
+    // The stateful drop is only emitted after break_block removes (20,64,0), so the rejected drop is
+    // queued in pending_world_drops (with vanilla bare drops suppressed) and (21,64,0) keeps 25,000 FE.
     hv2_set_deny_intern(cfg, false)
     hv2_set_deny_drops(cfg, true)
     marrow.sim_set_event_cancelled(s, false)
@@ -3301,34 +3347,38 @@ test "hv2_capbank_drop_full_cancels_and_custom_data_wrap_disjoint_range" {
         provide { Hv2InternOrderWorldWrite(s, cfg) } { on_block_break_out_flags() }
     }
     marrow.sim_set_event_context(s, marrow.event_context_empty())
-    assert qfull_flags == wire.OUT_CANCEL_EVENT
-    assert marrow.sim_event_cancelled(s)
-    assert !marrow.sim_vanilla_drops_suppressed(s)
+    assert qfull_flags == 0u32
+    assert !marrow.sim_event_cancelled(s)
+    assert marrow.sim_vanilla_drops_suppressed(s)
     assert std.sync.Shared.with_mutex<marrow.SimState, u64>(s, |mut st: marrow.SimState| -> u64 { st.dropped_items.len() }) == 0u64
     match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
-            let .Some(ci) = CapacitorBankPool.cluster_index_at(bv.live.state.world.banks, world_pool.DimPos.new(0i32, 20i32, 64i32, 0i32)) else { assert false; return }
-            assert bv.live.state.world.banks.clusters[ci].block_count == 2u32
-            assert bv.live.state.world.banks.clusters[ci].energy == 50_000i64
+            assert CapacitorBankPool.cluster_index_at(bv.live.state.world.banks, world_pool.DimPos.new(0i32, 20i32, 64i32, 0i32)).is_none()
+            let .Some(ci) = CapacitorBankPool.cluster_index_at(bv.live.state.world.banks, world_pool.DimPos.new(0i32, 21i32, 64i32, 0i32)) else { assert false; return }
+            assert bv.live.state.world.banks.clusters[ci].block_count == 1u32
+            assert bv.live.state.world.banks.clusters[ci].energy == 25_000i64
+            assert bv.pending_world_drops.len() == 1u64
             let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
 
-    // 3. Re-enabling drop_item succeeds with 1 charged drop (25,000 FE), disjoint meta_id in 0x9000_0000..=0x90FF_FFFF,
-    // vanilla drop suppression enabled, and host-safe minecraft:custom_data NBT wrapping.
+    // 3. Re-enabling drop_item drains pending_world_drops on the next server tick, re-interning and
+    // emitting 1 charged drop (25,000 FE) in 0x9000_0000..=0x90FF_FFFF with custom_data NBT wrapping.
     hv2_set_deny_drops(cfg, false)
     marrow.sim_clear_interned_components(s)
-    marrow.sim_set_event_cancelled(s, false)
-    marrow.sim_set_vanilla_drops_suppressed(s, false)
-    marrow.sim_set_event_context(s, hv2_ev(HV2_HOOK_BREAK, 0i32, 20i32, 64i32, 0i32, FACE_UP, HV2_PID, 0u64, 0u64, 0u32, 0u32))
-    let ok_flags: u32 = provide { marrow.SimHost(s) } {
-        provide { Hv2InternOrderWorldWrite(s, cfg) } { on_block_break_out_flags() }
+    provide { marrow.SimHost(s) } {
+        provide { Hv2InternOrderWorldWrite(s, cfg) } { let _: u64 = on_server_tick() }
     }
-    marrow.sim_set_event_context(s, marrow.event_context_empty())
-    assert ok_flags == 0u32 && !marrow.sim_event_cancelled(s)
-    assert marrow.sim_vanilla_drops_suppressed(s)
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.pending_world_drops.len() == 0u64
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
     let (dn, cb_mid): (u64, u32) = std.sync.Shared.with_mutex<marrow.SimState, (u64, u32)>(s, |mut st: marrow.SimState| -> (u64, u32) {
         (st.dropped_items.len(), resource.key_meta_hash(st.dropped_items[0u64].stack.key))
     })

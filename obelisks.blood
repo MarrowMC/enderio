@@ -1648,7 +1648,8 @@ pub fn handle_soul_vial_release(
 }
 
 /// Drops a bound `enderio:broken_spawner` preserving `entity_type` at `(dim, bx, by, bz)` when
-/// a vanilla mob spawner is broken. Returns `.None` if `entity_type` is empty or invalid.
+/// a vanilla mob spawner is broken. Returns `.None` if `entity_type` is empty, invalid, a boss,
+/// or if `marrow.WorldWrite.drop_item` rejects the drop (`ENTITY_NULL`).
 pub fn handle_spawner_break_drop(
     dim: i32,
     bx: i32,
@@ -1676,7 +1677,10 @@ pub fn handle_spawner_break_drop(
         y: by.to_f64() + 0.5f64,
         z: bz.to_f64() + 0.5f64,
     }
-    let _: ai.EntityId = marrow.WorldWrite.drop_item(dim, pos, stack)
+    let eid: ai.EntityId = marrow.WorldWrite.drop_item(dim, pos, stack)
+    if ai.EntityId.is_null(eid) {
+        return .None
+    }
     .Some(move bind)
 }
 

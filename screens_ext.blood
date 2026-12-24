@@ -614,7 +614,16 @@ pub fn decode_paint_block_mcp1(raw: [u8]) -> Option<str> {
 
 /// Maps a `marrow.SlotAction` emitted by `kit_vanilla.mc_slot_sdk` into a
 /// `(storage.SlotAction, param)` pair ready for `storage.apply_click`.
-pub fn ext_map_sdk_slot_action(act: marrow.SlotAction) -> Option<(storage.SlotAction, i32)> {
+///
+/// Downgrades `PickupAllMatching` to `PickupLeft` when `carried_empty || slot_occupied`,
+/// because `ui.slot_ex` promotes any second left-click within 250 ms without checking cursor
+/// state or slot occupancy, while `storage.SlotAction.PickupAll` only gathers into a non-empty
+/// cursor from an empty slot.
+pub fn ext_map_sdk_slot_action(
+    act: marrow.SlotAction,
+    carried_empty: bool,
+    slot_occupied: bool,
+) -> Option<(storage.SlotAction, i32)> {
     match act {
         .None => .None,
         .PickupAll => .Some((.PickupLeft, 0i32)),
@@ -625,9 +634,26 @@ pub fn ext_map_sdk_slot_action(act: marrow.SlotAction) -> Option<(storage.SlotAc
         .HotbarSwap { bar_slot } => .Some((.SwapHotbar, bar_slot.to_i32())),
         .Drop { full_stack } => if full_stack { .Some((.ThrowAll, 0i32)) } else { .Some((.ThrowOne, 0i32)) },
         .Clone => .Some((.CloneCreative, 0i32)),
-        .PickupAllMatching => .Some((.PickupAll, 0i32)),
+        .PickupAllMatching => if carried_empty || slot_occupied {
+            .Some((.PickupLeft, 0i32))
+        } else {
+            .Some((.PickupAll, 0i32))
+        },
         .QuickCraft { drag_mode, slot_count: _ } => .Some((.QuickCraft, drag_mode.to_i32())),
     }
+}
+
+/// Resolves a `marrow.SlotAction` against `session`'s current cursor and `slot_idx` occupancy
+/// into a `(storage.SlotAction, param)` pair ready for `storage.apply_click`.
+pub fn ext_resolve_sdk_slot_action(
+    session: storage.ContainerSession,
+    slot_idx: u64,
+    act: marrow.SlotAction,
+) -> Option<(storage.SlotAction, i32)> {
+    let carried_empty: bool = storage.SlotStack.is_empty(session.carried)
+    let slot_occupied: bool = slot_idx < session.slots.len()
+        && !storage.SlotStack.is_empty(session.slots[slot_idx])
+    ext_map_sdk_slot_action(act, carried_empty, slot_occupied)
 }
 
 priv fn esx_add_player_inv(mut s: storage.ContainerSession, ox: i16, oy: i16) {
@@ -775,7 +801,14 @@ priv fn esx_render_session_slots_ex(
                 kit_vanilla.SLOT_SIZE,
                 kit_vanilla.SLOT_SIZE,
             )
-            let act: marrow.SlotAction = kit_vanilla.mc_slot_sdk(th, "eio.${slug}.slot_${def.id}", iv, flags, fr)
+            let raw_act: marrow.SlotAction = kit_vanilla.mc_slot_sdk(th, "eio.${slug}.slot_${def.id}", iv, flags, fr)
+            let act: marrow.SlotAction = if raw_act == .PickupAllMatching
+                && (storage.SlotStack.is_empty(session.carried) || !storage.SlotStack.is_empty(stack))
+            {
+                .PickupAll
+            } else {
+                raw_act
+            }
             if hit_slot < 0i32 && act != .None {
                 hit_slot = def.id.to_i32()
                 hit_act = act

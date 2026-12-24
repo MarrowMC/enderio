@@ -841,7 +841,8 @@ test "enderio_defs_extended_pack_counts_determinism_and_no_opaque_non_solid" {
         ei += 1u64
     }
     let .Some(cf_def) = content.find_block(raw, eio_id("cold_fire")) else { assert false; return }
-    assert (cf_def.flags & content.BLK_REPLACEABLE) != 0u32
+    let cf_want_flags: u32 = content.BLK_REPLACEABLE | content.BLK_SUB_BOX_SHAPE | content.BLK_NO_COLLISION
+    assert (cf_def.flags & cf_want_flags) == cf_want_flags
     let .Some((_, cf_col_cnt)) = content.find_block_shape_msh2_by_hash(raw, eio_id("cold_fire"), content.MSH2_STATE_DEFAULT, content.MSH2_CH_COLLISION) else { assert false; return }
     assert cf_col_cnt == 0u32
     assert content.find_item(raw, eio_id("cold_fire")) is .None
@@ -899,7 +900,11 @@ test "enderio_defs_stoneworks_and_upstream_render_layer_parity" {
     assert sw_item.model_id == ID_MACHINE_STONEWORKS_FACTORY
     assert sw_item.max_stack == 64u16
     assert sw_item.rarity == content.RARITY_UNCOMMON
-    assert sw_item.tab_id == TAB_EIO_MACHINES
+    let .Some(machines_tab_idx) = content.find_index(raw, content.TBL_CREATIVE_TAB, eio_id("machines")) else {
+        assert false
+        return
+    }
+    assert sw_item.tab_id == machines_tab_idx
 
     let sw_lt: content.LootTable = match enderio_loot_table(sw.loot_table_id) {
         .Some(lt) => lt
@@ -1469,4 +1474,207 @@ test "enderio_defs_glass_dye_rgb_matches_map_color_and_preserves_translucent" {
     }
     assert dyed_cnt == 672u32
     assert undyed_cnt == 42u32
+}
+
+priv fn edt_assert_tab_meta(
+    raw: [u8],
+    tab_ns: str,
+    tab_path: str,
+    want_title: str,
+    want_sort: u16,
+    icon_ns: str,
+    icon_path: str,
+) -> u32 {
+    let th: u64 = content.id_hash(tab_ns, tab_path)
+    let .Some(tidx) = content.find_index(raw, content.TBL_CREATIVE_TAB, th) else {
+        assert false
+        return content.CREATIVE_TAB_UNASSIGNED
+    }
+    let .Some(ct) = content.creative_tab_at(raw, tidx) else {
+        assert false
+        return content.CREATIVE_TAB_UNASSIGNED
+    }
+    assert ct.id_hash == th
+    assert ct.sort_order == want_sort
+    assert std.bytes.eq(content.read_str(raw, ct.title_off, ct.title_len), want_title)
+    let ih: u64 = content.id_hash(icon_ns, icon_path)
+    let .Some(want_icon_idx) = content.find_index(raw, content.TBL_ITEM, ih) else {
+        assert false
+        return tidx
+    }
+    assert ct.icon_item_id == want_icon_idx
+    let .Some(icon_it) = content.item_at(raw, ct.icon_item_id) else {
+        assert false
+        return tidx
+    }
+    assert icon_it.id_hash == ih
+    tidx
+}
+
+priv fn edt_assert_eio_tab_counts(
+    raw: [u8],
+    want_main: u32,
+    want_machines: u32,
+    want_conduits: u32,
+    want_gear: u32,
+    want_eio_hidden: u32,
+) {
+    let idx_main: u32 = edt_assert_tab_meta(
+        raw, EIO_MOD_ID, "main", "itemGroup.enderio.main", TAB_EIO_MAIN.to_u16(), EIO_MOD_ID, "yeta_wrench",
+    )
+    let idx_machines: u32 = edt_assert_tab_meta(
+        raw, EIO_MOD_ID, "machines", "itemGroup.enderio.machines", TAB_EIO_MACHINES.to_u16(), EIO_MOD_ID, "alloy_smelter",
+    )
+    let idx_conduits: u32 = edt_assert_tab_meta(
+        raw, EIO_MOD_ID, "conduits", "itemGroup.enderio.conduits", TAB_EIO_CONDUITS.to_u16(), EIO_MOD_ID, "energy_conduit",
+    )
+    let idx_gear: u32 = edt_assert_tab_meta(
+        raw, EIO_MOD_ID, "gear", "itemGroup.enderio.gear", TAB_EIO_GEAR.to_u16(), EIO_MOD_ID, "dark_steel_sword",
+    )
+
+    let tab_cnt: u32 = content.count_of(raw, content.TBL_CREATIVE_TAB)
+    let item_cnt: u32 = content.count_of(raw, content.TBL_ITEM)
+    let c_main: u32 = 0u32
+    let c_machines: u32 = 0u32
+    let c_conduits: u32 = 0u32
+    let c_gear: u32 = 0u32
+    let c_eio_hidden: u32 = 0u32
+    let c_unassigned: u32 = 0u32
+    let h_icon: u64 = eio_id("creative_tab_icon")
+    let h_conduit: u64 = eio_id("conduit")
+    let pfx: str = "enderio:"
+
+    let i: u32 = 0u32
+    while i < item_cnt {
+        let .Some(it) = content.item_at(raw, i) else {
+            assert false
+            return
+        }
+        if it.tab_id == content.CREATIVE_TAB_UNASSIGNED {
+            c_unassigned += 1u32
+        } else if it.tab_id == content.CREATIVE_TAB_HIDDEN {
+            let name_b: [u8] = content.read_str(raw, it.name_off, it.name_len)
+            if name_b.len() >= pfx.len() && std.bytes.eq(name_b[0u64..pfx.len()], pfx) {
+                assert it.id_hash == h_icon || it.id_hash == h_conduit
+                c_eio_hidden += 1u32
+            }
+        } else {
+            assert it.tab_id < tab_cnt
+            if it.tab_id == idx_main {
+                c_main += 1u32
+            } else if it.tab_id == idx_machines {
+                c_machines += 1u32
+            } else if it.tab_id == idx_conduits {
+                c_conduits += 1u32
+            } else if it.tab_id == idx_gear {
+                c_gear += 1u32
+            }
+        }
+        i += 1u32
+    }
+
+    assert c_unassigned == 0u32
+    assert c_main == want_main
+    assert c_machines == want_machines
+    assert c_conduits == want_conduits
+    assert c_gear == want_gear
+    assert c_eio_hidden == want_eio_hidden
+}
+
+priv fn edt_dummy_item(model_id: u32, tab_id: u32) -> content.ItemDef {
+    content.ItemDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+        max_stack: 64u16, durability: 0u32, rarity: content.RARITY_COMMON, category: content.ITEM_PLAIN,
+        attack_dmg: 0.0f32, attack_speed: 0.0f32, mining_speed: 0.0f32, harvest_tier: 0u8,
+        enchantability: 0u16, armor_slot: content.ARMOR_NONE, armor_pts: 0.0f32, toughness: 0.0f32,
+        knockback_res: 0.0f32, energy_cap: 0u64, nutrition: 0u16, saturation: 0.0f32,
+        flags: 0u32, block_id: 0u32, model_id: model_id, tab_id: tab_id,
+    }
+}
+
+test "enderio_defs_creative_tabs_icons_hidden_and_merge" {
+    // 1. Core pack: 4 tabs, all 124 items assigned by id_hash, 0 hidden, 0 unassigned.
+    let core: Vec<u8> = build_enderio_content_pack()
+    assert content.count_of(core.view_of(), content.TBL_CREATIVE_TAB) == EIO_CREATIVE_TAB_COUNT
+    edt_assert_eio_tab_counts(core.view_of(), 59u32, 30u32, 21u32, 14u32, 0u32)
+
+    // 2. Extended pack: 4 tabs, 980 visible + 2 hidden (creative_tab_icon, untyped conduit) = 982.
+    let ext: Vec<u8> = build_enderio_extended_content_pack()
+    let eraw: [u8] = ext.view_of()
+    assert content.count_of(eraw, content.TBL_CREATIVE_TAB) == EIO_CREATIVE_TAB_COUNT
+    assert content.count_of(eraw, content.TBL_ITEM) == EIO_TOTAL_ITEM_COUNT
+    edt_assert_eio_tab_counts(eraw, 865u32, 49u32, 43u32, 23u32, 2u32)
+
+    let .Some(cti) = content.find_item(eraw, eio_id("creative_tab_icon")) else { assert false; return }
+    assert cti.tab_id == content.CREATIVE_TAB_HIDDEN
+    let .Some(uc) = content.find_item(eraw, eio_id("conduit")) else { assert false; return }
+    assert uc.tab_id == content.CREATIVE_TAB_HIDDEN
+
+    // Spot-check representative items in each of the 4 tabs.
+    let .Some(i_main) = content.find_index(eraw, content.TBL_CREATIVE_TAB, eio_id("main")) else { assert false; return }
+    let .Some(i_mach) = content.find_index(eraw, content.TBL_CREATIVE_TAB, eio_id("machines")) else { assert false; return }
+    let .Some(i_cond) = content.find_index(eraw, content.TBL_CREATIVE_TAB, eio_id("conduits")) else { assert false; return }
+    let .Some(i_gear) = content.find_index(eraw, content.TBL_CREATIVE_TAB, eio_id("gear")) else { assert false; return }
+    let .Some(it_goi) = content.find_item(eraw, eio_id("grains_of_infinity")) else { assert false; return }
+    let .Some(it_sm) = content.find_item(eraw, eio_id("alloy_smelter")) else { assert false; return }
+    let .Some(it_ec) = content.find_item(eraw, eio_id("energy_conduit")) else { assert false; return }
+    let .Some(it_rs) = content.find_item(eraw, eio_id("rs_conduit")) else { assert false; return }
+    let .Some(it_yw) = content.find_item(eraw, eio_id("yeta_wrench")) else { assert false; return }
+    let .Some(it_ds) = content.find_item(eraw, eio_id("dark_steel_sword")) else { assert false; return }
+    assert it_goi.tab_id == i_main
+    assert it_sm.tab_id == i_mach
+    assert it_ec.tab_id == i_cond
+    assert it_rs.tab_id == i_cond
+    assert it_yw.tab_id == i_gear
+    assert it_ds.tab_id == i_gear
+
+    // 3. Merge with a dummy second MCNT pack in both orders; verify id_hash remapping of tabs & icons.
+    let db: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    let dtab: content.CreativeTabDef = content.CreativeTabDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32, title_off: 0u32, title_len: 0u32,
+        icon_item_id: content.CREATIVE_TAB_ICON_NONE, sort_order: 0u16, flags: 0u16,
+    }
+    let dtab2: content.CreativeTabDef = content.CreativeTabDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32, title_off: 0u32, title_len: 0u32,
+        icon_item_id: content.CREATIVE_TAB_ICON_NONE, sort_order: 9u16, flags: 0u16,
+    }
+    let dtab3: content.CreativeTabDef = content.CreativeTabDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32, title_off: 0u32, title_len: 0u32,
+        icon_item_id: content.CREATIVE_TAB_ICON_NONE, sort_order: 10u16, flags: 0u16,
+    }
+    db.add_creative_tab_with_icon("dummy_mod", "alpha", "itemGroup.dummy_mod.alpha", dtab, "dummy_mod", "alpha_icon")
+    db.add_creative_tab_with_icon("dummy_mod", "beta", "itemGroup.dummy_mod.beta", dtab2, "dummy_mod", "beta_icon")
+    db.add_creative_tab_with_icon("dummy_mod", "gamma", "itemGroup.dummy_mod.gamma", dtab3, "dummy_mod", "hidden_icon")
+    db.add_item_in_tab("dummy_mod", "alpha_icon", edt_dummy_item(1u32, content.CREATIVE_TAB_UNASSIGNED), "dummy_mod", "alpha")
+    db.add_item_in_tab("dummy_mod", "alpha_extra", edt_dummy_item(2u32, content.CREATIVE_TAB_UNASSIGNED), "dummy_mod", "alpha")
+    db.add_item_in_tab("dummy_mod", "beta_icon", edt_dummy_item(3u32, content.CREATIVE_TAB_UNASSIGNED), "dummy_mod", "beta")
+    db.add_item("dummy_mod", "hidden_icon", edt_dummy_item(4u32, content.CREATIVE_TAB_HIDDEN))
+    let dummy: Vec<u8> = db.finish()
+
+    let fwd_in: Vec<Vec<u8>> = [ext.clone(), dummy.clone()]
+    let rev_in: Vec<Vec<u8>> = [dummy, ext]
+    let .Ok(merged) = content.merge_content_packs_strict(fwd_in.view_of()) else { assert false; return }
+    let .Ok(merged_rev) = content.merge_content_packs_keep_first(rev_in.view_of()) else { assert false; return }
+    assert std.bytes.eq(merged.view_of(), merged_rev.view_of())
+
+    let mraw: [u8] = merged.view_of()
+    assert content.verify_digest(mraw) is .Ok(_)
+    assert content.count_of(mraw, content.TBL_CREATIVE_TAB) == EIO_CREATIVE_TAB_COUNT + 3u32
+    assert content.count_of(mraw, content.TBL_ITEM) == EIO_TOTAL_ITEM_COUNT + 4u32
+    edt_assert_eio_tab_counts(mraw, 865u32, 49u32, 43u32, 23u32, 2u32)
+
+    let .Some(m_cti) = content.find_item(mraw, eio_id("creative_tab_icon")) else { assert false; return }
+    assert m_cti.tab_id == content.CREATIVE_TAB_HIDDEN
+    let .Some(m_uc) = content.find_item(mraw, eio_id("conduit")) else { assert false; return }
+    assert m_uc.tab_id == content.CREATIVE_TAB_HIDDEN
+
+    let d_alpha: u32 = edt_assert_tab_meta(mraw, "dummy_mod", "alpha", "itemGroup.dummy_mod.alpha", 0u16, "dummy_mod", "alpha_icon")
+    let d_beta: u32 = edt_assert_tab_meta(mraw, "dummy_mod", "beta", "itemGroup.dummy_mod.beta", 9u16, "dummy_mod", "beta_icon")
+    let _d_gamma: u32 = edt_assert_tab_meta(mraw, "dummy_mod", "gamma", "itemGroup.dummy_mod.gamma", 10u16, "dummy_mod", "hidden_icon")
+    let .Some(da) = content.find_item(mraw, content.id_hash("dummy_mod", "alpha_extra")) else { assert false; return }
+    let .Some(dbi) = content.find_item(mraw, content.id_hash("dummy_mod", "beta_icon")) else { assert false; return }
+    let .Some(dh) = content.find_item(mraw, content.id_hash("dummy_mod", "hidden_icon")) else { assert false; return }
+    assert da.tab_id == d_alpha
+    assert dbi.tab_id == d_beta
+    assert dh.tab_id == content.CREATIVE_TAB_HIDDEN
 }

@@ -1,0 +1,18 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "building",
+  "key": {
+    "B": "enderio:conduit_binder",
+    "G": "#c:glass_blocks/fused_quartz",
+    "I": "#c:ingots/vibrant_alloy"
+  },
+  "pattern": [
+    "BBB",
+    "IGI",
+    "BBB"
+  ],
+  "result": {
+    "count": 8,
+    "id": "enderio:ender_fluid_conduit"
+  }
+}

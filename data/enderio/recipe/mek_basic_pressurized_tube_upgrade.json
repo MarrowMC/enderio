@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "building",
+  "key": {
+    "C": "enderio:chemical_conduit",
+    "U": "mekanism:alloy_infused"
+  },
+  "pattern": [
+    "CCC",
+    "CUC",
+    "CCC"
+  ],
+  "result": {
+    "count": 8,
+    "id": "enderio:pressurized_chemical_conduit"
+  }
+}

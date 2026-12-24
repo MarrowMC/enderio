@@ -1,0 +1,18 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "building",
+  "key": {
+    "B": "enderio:conduit_binder",
+    "C": "enderio:energy_conduit",
+    "I": "#c:ingots/energetic_alloy"
+  },
+  "pattern": [
+    "BBB",
+    "ICI",
+    "BBB"
+  ],
+  "result": {
+    "count": 8,
+    "id": "enderio:enhanced_energy_conduit"
+  }
+}

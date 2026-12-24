@@ -1,0 +1,20 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "key": {
+    "A": "#c:ingots/conductive_alloy",
+    "C": "minecraft:comparator",
+    "I": "enderio:item_conduit",
+    "P": "#c:glass_blocks",
+    "R": "enderio:redstone_conduit"
+  },
+  "pattern": [
+    "ARA",
+    "PCP",
+    "RIR"
+  ],
+  "result": {
+    "count": 1,
+    "id": "enderio:conduit_probe"
+  }
+}

@@ -2770,3 +2770,206 @@ test "eiat_264_escape_submodals_key_e_refund_snapshot_q_drop_leave_jei_and_condu
 
     provide { marrow.SimHost(sim) } { on_shutdown() }
 }
+
+test "eiat_264_review_inv_snapshot_shutdown_leave_net_creative_mods_and_drop_meta" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_active_mod_slot(sim, HV2_SLOT_EIO)
+    let _: ai.EntityId = marrow.sim_add_player(sim, HV2_PID, 0i32, marrow.Vec3d { x: 1.5f64, y: 64.0f64, z: 2.0f64 })
+    marrow.sim_set_camera_pose(sim, hv2_cam(0i32, 1.5f64, 64.0f64, 2.0f64, 0.0f32, 0.0f32))
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
+        st.viewport_w = 800i32
+        st.viewport_h = 480i32
+    })
+    provide { marrow.SimHost(sim) } { on_init() }
+
+    let h_iron: u64 = content.id_hash_full("minecraft:iron_ingot")
+    let h_gold: u64 = content.id_hash_full("minecraft:gold_ingot")
+    let h_vibrant: u64 = content.id_hash_full("enderio:vibrant_alloy_ingot")
+    let h_staff: u64 = content.id_hash_full("enderio:staff_of_travelling")
+    let h_cobble: u64 = content.id_hash_full("minecraft:cobblestone")
+    let h_box: u64 = hv2_read_box_handle(sim)
+
+    assert hv2_place(sim, 0i32, 64i32, 0i32, "enderio:item_conduit")
+    assert hv2_place(sim, 1i32, 64i32, 0i32, "enderio:alloy_smelter")
+    assert hv2_place(sim, 2i32, 64i32, 0i32, "enderio:chemical_conduit")
+    assert hv2_place(sim, 3i32, 64i32, 0i32, "enderio:energy_conduit")
+    assert hv2_place(sim, 4i32, 64i32, 0i32, STONEWORKS_FACTORY_BLOCK_ID)
+    assert hv2_place(sim, 5i32, 64i32, 0i32, "enderio:vat")
+
+    // 1. ConduitFilter <-> Conduit transition with pending_srv_inv_write_pid must NOT wipe the 36 player slots,
+    //    must copy slots into the new container immediately, and must refund carried stacks.
+    provide { marrow.SimHost(sim) } {
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 0u16, marrow.StackHandle { key: resource.key_from_bits(h_iron), amount: 16i64, aux_val: 0u64 })
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 9u16, marrow.StackHandle { key: resource.key_from_bits(h_gold), amount: 8i64, aux_val: 0u64 })
+    }
+    assert eiat_interact_block(sim, 0i32, 64i32, 0i32, "enderio:conduit", "", 0u32)
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            // Simulate a pending SlotClick (moved 4 iron onto cursor, 12 left in hotbar 0).
+            let snap: [storage.SlotStack; 36] = ehk_snapshot_container_player_slots(bv.live.host.base.container)
+            assert snap[0u64].count == 16i32 && snap[9u64].count == 8i32
+            snap[0u64] = storage.SlotStack.new(h_iron, 12i32, 64i32, 0u32)
+            ehk_restore_container_player_slots(mut bv.live.host.base.container, snap)
+            bv.live.host.base.container.carried = storage.SlotStack.new(h_iron, 4i32, 64i32, 0u32)
+            bv.pending_srv_inv_write_pid = HV2_PID
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    // Click OpenConduitFilter in on_hud_2d while pending_srv_inv_write_pid != 0.
+    marrow.sim_advance_frame(sim)
+    marrow.sim_click(sim, "eio.conduit.flt_0")
+    provide { marrow.SimHost(sim) } { let _: (f32, f32) = on_hud_2d() }
+    assert eiat_active_screen_id(sim) == .Some(EIO_SCREEN_CONDUIT_FILTER)
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.pending_srv_inv_write_pid == 0u32
+            assert bv.pending_srv_slot_writes.len() == 36u64
+            assert bv.pending_srv_refunds.len() == 1u64
+            let fsnap: [storage.SlotStack; 36] = ehk_snapshot_container_player_slots(bv.live.host.base.container)
+            assert fsnap[0u64].count == 12i32 && fsnap[9u64].count == 8i32
+            // Mark another pending write inside ConduitFilter and press Escape back to Conduit.
+            fsnap[9u64] = storage.SlotStack.new(h_gold, 6i32, 64i32, 0u32)
+            ehk_restore_container_player_slots(mut bv.live.host.base.container, fsnap)
+            bv.live.host.base.container.carried = storage.SlotStack.new(h_gold, 2i32, 64i32, 0u32)
+            bv.pending_srv_inv_write_pid = HV2_PID
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    marrow.sim_advance_frame(sim)
+    marrow.sim_tap_key(sim, marrow.KEY_ESCAPE)
+    provide { marrow.SimHost(sim) } { on_input() }
+    assert eiat_active_screen_id(sim) == .Some(EIO_SCREEN_CONDUIT)
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let csnap: [storage.SlotStack; 36] = ehk_snapshot_container_player_slots(bv.live.host.base.container)
+            assert csnap[0u64].count == 12i32 && csnap[9u64].count == 6i32
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    // 4. on_net_c2s flushes pending writes and refunds BEFORE pulling player inventory.
+    provide { marrow.SimHost(sim) } {
+        let _: u32 = on_net_c2s()
+        assert marrow.WorldRead.player_slot_get(HV2_PID, 0u16).amount == 16i64
+        assert marrow.WorldRead.player_slot_get(HV2_PID, 9u16).amount == 8i64
+    }
+
+    // 6. Ctrl+E and Alt+E must NOT close the open screen.
+    marrow.sim_advance_frame(sim)
+    marrow.sim_set_key(sim, marrow.KEY_LEFT_CONTROL, true)
+    marrow.sim_tap_key(sim, marrow.KEY_E)
+    provide { marrow.SimHost(sim) } { on_input() }
+    marrow.sim_set_key(sim, marrow.KEY_LEFT_CONTROL, false)
+    assert eiat_active_screen_id(sim) == .Some(EIO_SCREEN_CONDUIT)
+    marrow.sim_advance_frame(sim)
+    marrow.sim_set_key(sim, marrow.KEY_LEFT_ALT, true)
+    marrow.sim_tap_key(sim, marrow.KEY_E)
+    provide { marrow.SimHost(sim) } { on_input() }
+    marrow.sim_set_key(sim, marrow.KEY_LEFT_ALT, false)
+    assert eiat_active_screen_id(sim) == .Some(EIO_SCREEN_CONDUIT)
+
+    // 3. Close screen (queues carried refund and clears active_session), then on_player_leave BEFORE on_server_tick
+    //    must still flush the queued refund and return false (no active session evicted).
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            bv.live.host.base.container.carried = storage.SlotStack.new(h_vibrant, 3i32, 64i32, 0u32)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    marrow.sim_advance_frame(sim)
+    marrow.sim_tap_key(sim, marrow.KEY_ESCAPE)
+    provide { marrow.SimHost(sim) } { on_input() }
+    assert eiat_active_screen_id(sim).is_none()
+    marrow.sim_set_event_context(sim, hv2_ev(12u16, 0i32, 0i32, 0i32, 0i32, 0u8, HV2_PID, 0u64, 0u64, 0u32, 0u32))
+    assert provide { marrow.SimHost(sim) } { !on_player_leave() }
+    marrow.sim_set_event_context(sim, marrow.event_context_empty())
+    assert provide { marrow.SimHost(sim) } { marrow.WorldRead.player_slot_get(HV2_PID, 1u16).amount == 3i64 }
+
+    // 5. Creative conduit tier upgrades (both on_block_interact extra conduit and on_item_action) emit 0 drops.
+    eiat_move_player(sim, 2.5f64, 64.0f64, 2.0f64)
+    hv2_clear_drops(sim)
+    assert eiat_interact_block(sim, 2i32, 64i32, 0i32, "enderio:conduit", "enderio:pressurized_chemical_conduit", EHK_EV_FLAG_CREATIVE)
+    assert hv2_drop_count(sim) == 0u64
+    marrow.sim_set_event_context(sim, hv2_ev(HV2_HOOK_ITEM, 0i32, 3i32, 64i32, 0i32, FACE_UP, HV2_PID, content.id_hash_full("enderio:conduit"), content.id_hash_full("enderio:enhanced_energy_conduit"), 0u32, EHK_EV_FLAG_CREATIVE))
+    assert provide { marrow.SimHost(sim) } { on_item_action() == DS_ACTION_SUCCESS }
+    marrow.sim_set_event_context(sim, marrow.event_context_empty())
+    assert hv2_drop_count(sim) == 0u64
+
+    // 7. Stoneworks screen open and extended-machine (Vat) interact/wrench cancel the vanilla event.
+    eiat_move_player(sim, 4.5f64, 64.0f64, 2.0f64)
+    marrow.sim_set_event_cancelled(sim, false)
+    assert eiat_interact_block(sim, 4i32, 64i32, 0i32, STONEWORKS_FACTORY_BLOCK_ID, "", 0u32)
+    assert marrow.sim_event_cancelled(sim)
+    marrow.sim_set_event_cancelled(sim, false)
+    assert eiat_interact_block(sim, 5i32, 64i32, 0i32, "enderio:vat", "", 0u32)
+    assert marrow.sim_event_cancelled(sim)
+    marrow.sim_set_event_cancelled(sim, false)
+    assert eiat_interact_block(sim, 5i32, 64i32, 0i32, "enderio:vat", "enderio:yeta_wrench", 0u32)
+    assert marrow.sim_event_cancelled(sim)
+
+    // 8. Q-drop and full-inventory refund overflow preserve meta_id inside a folded .Item ResourceKey.
+    eiat_move_player(sim, 1.5f64, 64.0f64, 2.0f64)
+    assert eiat_interact_block(sim, 1i32, 64i32, 0i32, "enderio:alloy_smelter", "", 0u32)
+    let staff_meta: u32 = match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let .Some(mid) = ehk_intern_energy_meta(mut bv.live.host.components, 12_345i64) else {
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+                assert false
+                return
+            }
+            let _: bool = storage.ContainerSession.set_slot(mut bv.live.host.base.container, 1u16, storage.SlotStack.new(h_staff, 1i32, 1i32, mid))
+            assert eio_gui_sdk_apply_action(mut bv.live.host, mut bv.live.state, mut bv.gui_sdk, mut bv.render_cache, 0i32, 1i32, 64i32, 0i32, .SlotClick { slot_id: 1i32, action_kind: EIO_SDK_SLOT_DROP, param: 0u8 })
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+            mid
+        },
+        _ => { assert false; return },
+    }
+    assert staff_meta != component.META_ID_EMPTY
+    let .Some(expected_folded) = content.canonical_to_resource_key_bits(content.CanonicalKey.new(content.RES_KIND_ITEM, h_staff), staff_meta) else {
+        assert false
+        return
+    }
+    hv2_clear_drops(sim)
+    provide { marrow.SimHost(sim) } { let _: u64 = on_server_tick() }
+    let q_key: u64 = std.sync.Shared.with_mutex<marrow.SimState, u64>(sim, |mut st: marrow.SimState| -> u64 {
+        if st.dropped_items.len() == 1u64 { st.dropped_items[0u64].stack.key.bits } else { 0u64 }
+    })
+    assert q_key == expected_folded
+    assert resource.key_meta_hash(resource.key_from_bits(q_key)) == staff_meta
+
+    // 2 + 8b. Fill all 36 slots, stage a carried staff with meta_id, and call on_shutdown() directly ->
+    //         carried overflow is dropped (not lost) with the folded meta_id intact, and queued slot writes flush.
+    provide { marrow.SimHost(sim) } {
+        let sl: u16 = 0u16
+        while sl < 36u16 {
+            assert marrow.WorldWrite.set_player_slot(HV2_PID, sl, marrow.StackHandle { key: resource.key_from_bits(h_cobble), amount: 64i64, aux_val: 0u64 })
+            sl += 1u16
+        }
+    }
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            bv.pending_srv_slot_writes.push((HV2_PID, 0u16, marrow.StackHandle { key: resource.key_from_bits(h_iron), amount: 64i64, aux_val: 0u64 }))
+            bv.live.host.base.container.carried = storage.SlotStack.new(h_staff, 1i32, 1i32, staff_meta)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    hv2_clear_drops(sim)
+    provide { marrow.SimHost(sim) } { on_shutdown() }
+    assert provide { marrow.SimHost(sim) } { marrow.WorldRead.player_slot_get(HV2_PID, 0u16).key.bits == h_iron }
+    let ov_key: u64 = std.sync.Shared.with_mutex<marrow.SimState, u64>(sim, |mut st: marrow.SimState| -> u64 {
+        if st.dropped_items.len() == 1u64 { st.dropped_items[0u64].stack.key.bits } else { 0u64 }
+    })
+    assert ov_key == expected_folded
+    assert resource.key_meta_hash(resource.key_from_bits(ov_key)) == staff_meta
+}

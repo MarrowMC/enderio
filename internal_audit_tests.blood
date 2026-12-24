@@ -2973,3 +2973,305 @@ test "eiat_264_review_inv_snapshot_shutdown_leave_net_creative_mods_and_drop_met
     assert ov_key == expected_folded
     assert resource.key_meta_hash(resource.key_from_bits(ov_key)) == staff_meta
 }
+
+priv fn eiat_count_player_item(
+    sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    pid: u32,
+    item_hash: u64,
+) -> i64 {
+    provide { marrow.SimHost(sim) } {
+        let sum: i64 = 0i64
+        let sl: u16 = 0u16
+        while sl < 36u16 {
+            let sh: marrow.StackHandle = marrow.WorldRead.player_slot_get(pid, sl)
+            if !marrow.stack_handle_is_empty(sh) && sh.key.bits == item_hash {
+                sum += sh.amount
+            }
+            sl += 1u16
+        }
+        sum
+    }
+}
+
+priv fn eiat_alloy_total_items(h_box: u64, dim: i32, x: i32, y: i32, z: i32) -> (i64, i64, i64, i64) {
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let res: (i64, i64, i64, i64) = match emh_find_machine(bv.live.state.world.machines, .AlloySmelter, dim, graph.pack_pos(x, y, z)) {
+                .Some(idx) => {
+                    let i0: i64 = MachinePool.get_input(bv.live.state.world.machines, idx, 0u64).amount
+                    let i1: i64 = MachinePool.get_input(bv.live.state.world.machines, idx, 1u64).amount
+                    let i2: i64 = MachinePool.get_input(bv.live.state.world.machines, idx, 2u64).amount
+                    let o0: i64 = MachinePool.get_output(bv.live.state.world.machines, idx, 0u64).amount
+                    (i0, i1, i2, o0)
+                },
+                .None => (-1i64, -1i64, -1i64, -1i64),
+            }
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+            res
+        },
+        _ => (-2i64, -2i64, -2i64, -2i64),
+    }
+}
+
+priv fn eiat_hud_slot_click(
+    sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    node_id: str,
+    act: marrow.SlotAction,
+) {
+    marrow.sim_advance_frame(sim)
+    marrow.sim_set_slot_action(sim, node_id, act)
+    provide { marrow.SimHost(sim) } {
+        let _: (f32, f32) = on_hud_2d()
+    }
+}
+
+priv fn eiat_run_alloy_04_esc_refund(tick_between_clicks: bool, third_click_is_gather: bool) {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_active_mod_slot(sim, HV2_SLOT_EIO)
+    let _: ai.EntityId = marrow.sim_add_player(sim, HV2_PID, 0i32, marrow.Vec3d { x: 0.5f64, y: 64.0f64, z: -0.5f64 })
+    marrow.sim_set_camera_pose(sim, hv2_cam(0i32, 0.5f64, 64.0f64, -0.5f64, 0.0f32, 22.0f32))
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
+        st.viewport_w = 640i32
+        st.viewport_h = 360i32
+    })
+    provide { marrow.SimHost(sim) } { on_init() }
+
+    assert hv2_place(sim, 0i32, 64i32, 2i32, "enderio:alloy_smelter")
+    let h_box: u64 = hv2_read_box_handle(sim)
+    let h_iron: u64 = content.id_hash_full("minecraft:iron_ingot")
+    // Match 04_machine_gui_conservation: 16x minecraft:iron_ingot in hotbar.1 (eio.alloy.slot_33).
+    provide { marrow.SimHost(sim) } {
+        assert marrow.WorldWrite.set_player_slot(
+            HV2_PID,
+            1u16,
+            marrow.StackHandle { key: resource.key_from_bits(h_iron), amount: 16i64, aux_val: 0u64 },
+        )
+    }
+    assert eiat_interact_block(sim, 0i32, 64i32, 2i32, "enderio:alloy_smelter", "", 0u32)
+    assert eiat_active_screen_id(sim) == .Some(EIO_SCREEN_ALLOY_SMELTER)
+
+    // Move 16 from slot_33 -> slot_1, right-click split 8 -> slot_2 (04_alloy_gui_split.png state).
+    eiat_hud_slot_click(sim, "eio.alloy.slot_33", marrow.SlotAction.PickupAll)
+    eiat_hud_slot_click(sim, "eio.alloy.slot_1", marrow.SlotAction.PickupAll)
+    eiat_hud_slot_click(sim, "eio.alloy.slot_1", marrow.SlotAction.PickupHalf)
+    eiat_hud_slot_click(sim, "eio.alloy.slot_2", marrow.SlotAction.PickupAll)
+    provide { marrow.SimHost(sim) } { let _: u64 = on_server_tick() }
+    assert eiat_count_player_item(sim, HV2_PID, h_iron) == 0i64
+    assert eiat_alloy_total_items(h_box, 0i32, 0i32, 64i32, 2i32) == (8i64, 8i64, 0i64, 0i64)
+
+    // Exact 04 esc_refund phase: left slot_2 -> left slot_1 (merge 8+8=16) -> left slot_1 (pick up 16).
+    // When the second click on slot_1 arrives within 250 ms, ui.slot_ex promotes it to PickupAllMatching.
+    eiat_hud_slot_click(sim, "eio.alloy.slot_2", marrow.SlotAction.PickupAll)
+    if tick_between_clicks {
+        provide { marrow.SimHost(sim) } { let _: u64 = on_server_tick() }
+    }
+    assert eiat_alloy_total_items(h_box, 0i32, 0i32, 64i32, 2i32) == (8i64, 0i64, 0i64, 0i64)
+
+    eiat_hud_slot_click(sim, "eio.alloy.slot_1", marrow.SlotAction.PickupAll)
+    if tick_between_clicks {
+        provide { marrow.SimHost(sim) } { let _: u64 = on_server_tick() }
+    }
+    assert eiat_alloy_total_items(h_box, 0i32, 0i32, 64i32, 2i32) == (16i64, 0i64, 0i64, 0i64)
+
+    let third_act: marrow.SlotAction = if third_click_is_gather {
+        marrow.SlotAction.PickupAllMatching
+    } else {
+        marrow.SlotAction.PickupAll
+    }
+    eiat_hud_slot_click(sim, "eio.alloy.slot_1", third_act)
+    if tick_between_clicks {
+        provide { marrow.SimHost(sim) } { let _: u64 = on_server_tick() }
+    }
+    assert eiat_alloy_total_items(h_box, 0i32, 0i32, 64i32, 2i32) == (0i64, 0i64, 0i64, 0i64)
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.live.host.base.container.carried.item_hash == h_iron
+            assert bv.live.host.base.container.carried.count == 16i32
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    // Tap Escape via on_input -> closes screen and snapshots the 16 carried ingots into pending_srv_refunds.
+    hv2_clear_drops(sim)
+    marrow.sim_advance_frame(sim)
+    marrow.sim_tap_key(sim, marrow.KEY_ESCAPE)
+    provide { marrow.SimHost(sim) } {
+        on_input()
+        assert marrow.Save.cfg_get(EIO_CFG_ACTIVE_SCREEN, "") == "0"
+    }
+    assert eiat_active_screen_id(sim).is_none()
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert storage.SlotStack.is_empty(bv.live.host.base.container.carried)
+            assert bv.pending_srv_refunds.len() == 1u64
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    // Flush on_server_tick twice: all 16 iron ingots return to player inventory (no void, no dupe).
+    provide { marrow.SimHost(sim) } {
+        let _: u64 = on_server_tick()
+        let _: u64 = on_server_tick()
+    }
+    assert eiat_count_player_item(sim, HV2_PID, h_iron) == 16i64
+    assert eiat_alloy_total_items(h_box, 0i32, 0i32, 64i32, 2i32) == (0i64, 0i64, 0i64, 0i64)
+    let (cur_empty, drop_cnt): (bool, u64) = std.sync.Shared.with_mutex<marrow.SimState, (bool, u64)>(sim, |mut st: marrow.SimState| -> (bool, u64) {
+        (marrow.stack_handle_is_empty(st.players[0u64].cursor), st.dropped_items.len())
+    })
+    assert cur_empty && drop_cnt == 0u64
+
+    provide { marrow.SimHost(sim) } { on_shutdown() }
+}
+
+test "eiat_264_alloy_04_merge_rapid_pickup_and_esc_refund" {
+    // 0 and 1 on_server_tick between clicks, both plain PickupAll and 250 ms PickupAllMatching.
+    eiat_run_alloy_04_esc_refund(false, false)
+    eiat_run_alloy_04_esc_refund(true, false)
+    eiat_run_alloy_04_esc_refund(false, true)
+    eiat_run_alloy_04_esc_refund(true, true)
+
+    // True double-click gather (non-empty cursor over now-empty slot) must still gather matching stacks,
+    // and rapid second click over an occupied slot with a non-empty cursor must swap instead of dropping.
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_active_mod_slot(sim, HV2_SLOT_EIO)
+    let _: ai.EntityId = marrow.sim_add_player(sim, HV2_PID, 0i32, marrow.Vec3d { x: 0.5f64, y: 64.0f64, z: -0.5f64 })
+    marrow.sim_set_camera_pose(sim, hv2_cam(0i32, 0.5f64, 64.0f64, -0.5f64, 0.0f32, 22.0f32))
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
+        st.viewport_w = 640i32
+        st.viewport_h = 360i32
+    })
+    provide { marrow.SimHost(sim) } { on_init() }
+    assert hv2_place(sim, 0i32, 64i32, 2i32, "enderio:alloy_smelter")
+    let h_box: u64 = hv2_read_box_handle(sim)
+    let h_iron: u64 = content.id_hash_full("minecraft:iron_ingot")
+    let h_gold: u64 = content.id_hash_full("minecraft:gold_ingot")
+    provide { marrow.SimHost(sim) } {
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 0u16, marrow.StackHandle { key: resource.key_from_bits(h_iron), amount: 8i64, aux_val: 0u64 })
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 1u16, marrow.StackHandle { key: resource.key_from_bits(h_iron), amount: 8i64, aux_val: 0u64 })
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 2u16, marrow.StackHandle { key: resource.key_from_bits(h_gold), amount: 4i64, aux_val: 0u64 })
+    }
+    assert eiat_interact_block(sim, 0i32, 64i32, 2i32, "enderio:alloy_smelter", "", 0u32)
+    // Click 1 picks up 8 iron from hotbar.0 (slot_32); click 2 (PickupAllMatching) gathers 8 more from slot_33.
+    eiat_hud_slot_click(sim, "eio.alloy.slot_32", marrow.SlotAction.PickupAll)
+    eiat_hud_slot_click(sim, "eio.alloy.slot_32", marrow.SlotAction.PickupAllMatching)
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.live.host.base.container.carried.item_hash == h_iron
+            assert bv.live.host.base.container.carried.count == 16i32
+            assert storage.SlotStack.is_empty(storage.ContainerSession.get_slot(bv.live.host.base.container, 32u16))
+            assert storage.SlotStack.is_empty(storage.ContainerSession.get_slot(bv.live.host.base.container, 33u16))
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    // Swap 16 iron onto 4 gold in slot_34, then rapid second click (PickupAllMatching) swaps back.
+    eiat_hud_slot_click(sim, "eio.alloy.slot_34", marrow.SlotAction.PickupAll)
+    eiat_hud_slot_click(sim, "eio.alloy.slot_34", marrow.SlotAction.PickupAllMatching)
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.live.host.base.container.carried.item_hash == h_iron
+            assert bv.live.host.base.container.carried.count == 16i32
+            let s34: storage.SlotStack = storage.ContainerSession.get_slot(bv.live.host.base.container, 34u16)
+            assert s34.item_hash == h_gold && s34.count == 4i32
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    marrow.sim_advance_frame(sim)
+    marrow.sim_tap_key(sim, marrow.KEY_ESCAPE)
+    provide { marrow.SimHost(sim) } {
+        on_input()
+        let _: u64 = on_server_tick()
+    }
+    assert eiat_count_player_item(sim, HV2_PID, h_iron) == 16i64
+    assert eiat_count_player_item(sim, HV2_PID, h_gold) == 4i64
+    provide { marrow.SimHost(sim) } { on_shutdown() }
+}
+
+test "eiat_264_session_only_active_screen_and_world_load_clears_ghost" {
+    assert EIO_CFG_ACTIVE_SCREEN == "enderio.__active_screen"
+    assert EIO_CFG_JEI_CATEGORY == "enderio.__jei_category"
+    assert EIO_CFG_ACTIVE_SCREEN.starts_with("enderio.__")
+    assert EIO_CFG_JEI_CATEGORY.starts_with("enderio.__")
+
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_active_mod_slot(sim, HV2_SLOT_EIO)
+    let _: ai.EntityId = marrow.sim_add_player(sim, HV2_PID, 0i32, marrow.Vec3d { x: 0.5f64, y: 64.0f64, z: -0.5f64 })
+    marrow.sim_set_camera_pose(sim, hv2_cam(0i32, 0.5f64, 64.0f64, -0.5f64, 0.0f32, 0.0f32))
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
+        st.viewport_w = 640i32
+        st.viewport_h = 360i32
+    })
+
+    // Pre-seeded stale session value is reset by on_init, and legacy key is never written.
+    provide { marrow.SimHost(sim) } {
+        marrow.Save.cfg_set(EIO_CFG_ACTIVE_SCREEN, "5")
+        on_init()
+        assert marrow.Save.cfg_get(EIO_CFG_ACTIVE_SCREEN, "") == "0"
+        assert marrow.Save.cfg_get("enderio.active_screen", "<unset>") == "<unset>"
+    }
+
+    assert hv2_place(sim, 0i32, 64i32, 2i32, "enderio:alloy_smelter")
+    let h_iron: u64 = content.id_hash_full("minecraft:iron_ingot")
+    provide { marrow.SimHost(sim) } {
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 0u16, marrow.StackHandle { key: resource.key_from_bits(h_iron), amount: 10i64, aux_val: 0u64 })
+    }
+    assert eiat_interact_block(sim, 0i32, 64i32, 2i32, "enderio:alloy_smelter", "", 0u32)
+    provide { marrow.SimHost(sim) } {
+        assert marrow.Save.cfg_get(EIO_CFG_ACTIVE_SCREEN, "") == "${EIO_SCREEN_ALLOY_SMELTER.to_u32() + 1u32}"
+        assert marrow.Save.cfg_get("enderio.active_screen", "<unset>") == "<unset>"
+    }
+
+    // Put 5 in slot_1, pick up remaining 5, press Escape, and save before on_server_tick:
+    // on_world_save must flush the queued carried refund so a reload never loses it.
+    eiat_hud_slot_click(sim, "eio.alloy.slot_32", marrow.SlotAction.PickupAll)
+    eiat_hud_slot_click(sim, "eio.alloy.slot_1", marrow.SlotAction.PickupAll)
+    eiat_hud_slot_click(sim, "eio.alloy.slot_1", marrow.SlotAction.PickupHalf)
+    marrow.sim_advance_frame(sim)
+    marrow.sim_tap_key(sim, marrow.KEY_ESCAPE)
+    provide { marrow.SimHost(sim) } {
+        on_input()
+        assert on_world_save()
+    }
+    assert eiat_count_player_item(sim, HV2_PID, h_iron) == 5i64
+
+    // Reopen screen so both EIO_CFG_ACTIVE_SCREEN and EIO_SAVE_KEY_ACTIVE_SESSION are active,
+    // then run on_world_load (.Loaded): must clear both and never render a ghost screen.
+    assert eiat_interact_block(sim, 0i32, 64i32, 2i32, "enderio:alloy_smelter", "", 0u32)
+    assert eiat_active_screen_id(sim) == .Some(EIO_SCREEN_ALLOY_SMELTER)
+    provide { marrow.SimHost(sim) } {
+        assert on_world_load()
+        assert marrow.Save.cfg_get(EIO_CFG_ACTIVE_SCREEN, "") == "0"
+        assert marrow.Save.cfg_get("enderio.active_screen", "<unset>") == "<unset>"
+    }
+    assert eiat_active_screen_id(sim).is_none()
+    let h_box: u64 = hv2_read_box_handle(sim)
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.live.state.active_screen == .None
+            assert eio_live_active_screen_id(bv.live.host).is_none()
+            assert !bv.sess_synced && !bv.host_screen_seen_open
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    assert eiat_alloy_total_items(h_box, 0i32, 0i32, 64i32, 2i32) == (5i64, 0i64, 0i64, 0i64)
+    assert eiat_count_player_item(sim, HV2_PID, h_iron) == 5i64
+    marrow.sim_advance_frame(sim)
+    provide { marrow.SimHost(sim) } {
+        let _: (f32, f32) = on_hud_2d()
+    }
+    assert !egst_has_node_id(sim, "eio.alloy.panel")
+    provide { marrow.SimHost(sim) } { on_shutdown() }
+}

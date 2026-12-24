@@ -374,6 +374,18 @@ test "egs_conduit_5_tabs_dye_picker_and_7_filter_subviews" {
         }
         assert ok
         assert act == .SelectConduitTab { tab: ti }
+        if ti == 0u8 {
+            let has_tab_excl: bool = std.sync.Shared.with_mutex<marrow.SimState, bool>(s, |mut sim_st: marrow.SimState| -> bool {
+                let ei: u64 = 0u64
+                while ei < sim_st.exclusions.len() {
+                    let (eid, er): (str, marrow.Rect) = sim_st.exclusions[ei]
+                    if eid == "eio.conduit.tabs.excl" && er.w == 189.0f32 && er.h == 18.0f32 { return true }
+                    ei += 1u64
+                }
+                false
+            })
+            assert has_tab_excl
+        }
         let _: bool = eio_gui_sdk_apply_action(mut host, mut st, mut ui_st, mut rcache, 0i32, 6i32, 64i32, 6i32, act)
         assert ui_st.conduit_tab == ti
         ti += 1u8
@@ -412,6 +424,18 @@ test "egs_conduit_5_tabs_dye_picker_and_7_filter_subviews" {
             eio_gui_sdk_render_live(mut host, mut st, mut ui_st, EGST_VIEW_W, EGST_VIEW_H)
         }
         assert fok
+        if fk == 0u8 {
+            let has_flt_excl: bool = std.sync.Shared.with_mutex<marrow.SimState, bool>(s, |mut sim_st: marrow.SimState| -> bool {
+                let ei: u64 = 0u64
+                while ei < sim_st.exclusions.len() {
+                    let (eid, er): (str, marrow.Rect) = sim_st.exclusions[ei]
+                    if eid == "eio.cfilter.tabs.excl" && er.w == 160.0f32 && er.h == 14.0f32 { return true }
+                    ei += 1u64
+                }
+                false
+            })
+            assert has_flt_excl
+        }
         let (_, fslots, _): (u64, u64, u64) = egst_assert_crisp_frame(s)
         assert fslots >= 36u64
         fk += 1u8

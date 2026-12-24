@@ -553,6 +553,13 @@ priv fn epb_find_fluid_rgb_for_bucket(mcnt: [u8], bucket_model_id: u32) -> Optio
 
 priv fn epb_block_item_uses_item_model(item_path: [u8]) -> bool {
     std.bytes.eq(item_path, "conduit")
+        || std.bytes.eq(item_path, "dark_steel_bars")
+        || std.bytes.eq(item_path, "dark_steel_door")
+        || std.bytes.eq(item_path, "dark_steel_ladder")
+        || std.bytes.eq(item_path, "dark_steel_trapdoor")
+        || std.bytes.eq(item_path, "end_steel_bars")
+        || std.bytes.eq(item_path, "enderman_head")
+        || std.bytes.eq(item_path, "soul_chain")
         || std.bytes.starts_with(item_path, "clear_glass_")
         || std.bytes.starts_with(item_path, "fused_quartz_")
         || std.bytes.starts_with(item_path, "resetting_lever_")

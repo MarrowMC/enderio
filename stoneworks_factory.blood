@@ -931,23 +931,213 @@ priv fn swf_push_output_to_endpoint(
     pushed_total
 }
 
-/// Bridges `sw` at `(dim, x, y, z)` with the cross-mod `PortBus`:
+priv fn swf_push_output_to_vanilla(
+    mut sw: StoneworksFactory,
+    raw_hashes: Map<u64, u64>,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    face: u8,
+) -> i64 needs { marrow.WorldRead, marrow.WorldWrite } {
+    let pushed_total: i64 = 0i64
+    let max_stk: i64 = EHK_DEFAULT_MAX_STACK.to_i64()
+    let i: u64 = 0u64
+    while i < STONEWORKS_OUTPUT_SLOTS {
+        let ih: u64 = sw.out_hash[i]
+        let cnt: i64 = sw.out_count[i]
+        if ih != 0u64 && cnt > 0i64 {
+            let packed: u64 = stoneworks_item_port_key(ih).bits
+            let moved: i64 = ehk_vanilla_port_insert_plain(raw_hashes, dim, x, y, z, face, ih, packed, cnt, max_stk, false)
+            if moved > 0i64 {
+                let left: i64 = cnt - moved
+                sw.out_count[i] = left
+                if left == 0i64 {
+                    sw.out_hash[i] = 0u64
+                }
+                let eq: i64 = stoneworks_cobble_equiv(sw.hashes, ih)
+                sw.extracted_cobble_equiv = resource.sat_add_i64(
+                    sw.extracted_cobble_equiv,
+                    resource.sat_mul_i64(moved, eq),
+                )
+                pushed_total = resource.sat_add_i64(pushed_total, moved)
+            }
+        }
+        i += 1u64
+    }
+    pushed_total
+}
+
+priv fn swf_forward_staged_to_vanilla(
+    mut sw: StoneworksFactory,
+    raw_hashes: Map<u64, u64>,
+    components: component.ComponentInternTable,
+    mut pending: Vec<EhkPendingReclaim>,
+    standalone: bool,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    sv: marrow.PortView,
+    np: world_pool.DimPos,
+    opp: u8,
+) needs { marrow.WorldRead, marrow.WorldWrite } {
+    if !sv.present
+        || sv.amount <= 0i64
+        || sv.resource_hash == 0u64
+        || sv.meta_id != 0u32
+        || (sv.access & marrow.PORT_ACCESS_EXTRACT) == 0u8
+        || (sv.flags & marrow.PORT_FLAG_LOCKED) != 0u32
+    {
+        return
+    }
+    // Standalone callers have no persistent `pending_reclaim` queue, so refuse forwarding from
+    // non-insertable endpoints that cannot accept a rollback `port_insert`.
+    if standalone && (sv.access & marrow.PORT_ACCESS_INSERT) == 0u8 {
+        return
+    }
+    let sv_sh: marrow.StackHandle = marrow.StackHandle {
+        key: resource.key_from_bits(sv.resource_hash),
+        amount: sv.amount,
+        aux_val: sv.meta_id.to_u64(),
+    }
+    let .Some(it) = ehk_vanilla_resolve_slot(raw_hashes, components, sv_sh) else {
+        return
+    }
+    if it.meta_id != 0u32 {
+        return
+    }
+    let raw_sv: u64 = stoneworks_item_hash_from_port_key(sw.hashes, sv.resource_hash)
+    let (raw_h, packed_h): (u64, u64) = if raw_sv != sv.resource_hash {
+        (raw_sv, sv.resource_hash)
+    } else if it.wire_hash != it.internal_rk.bits {
+        (it.wire_hash, it.internal_rk.bits)
+    } else {
+        (0u64, it.internal_rk.bits)
+    }
+    let max_stk: i64 = EHK_DEFAULT_MAX_STACK.to_i64()
+    let sv_rem: i64 = sv.amount
+    let steps: u64 = 0u64
+    while sv_rem > 0i64 && steps < STONEWORKS_OUTPUT_SLOTS {
+        let sim: i64 = ehk_vanilla_port_insert_plain(raw_hashes, np.dim, np.x, np.y, np.z, opp, raw_h, packed_h, sv_rem, max_stk, true)
+        if sim <= 0i64 {
+            break
+        }
+        let got: i64 = ehk_clamp_moved_pos(
+            marrow.WorldWrite.port_extract(
+                dim, x, y, z, sv.face, marrow.PORT_DOMAIN_ITEM, sv.resource_hash, 0u32, sim, false,
+            ),
+            sim,
+        )
+        if got <= 0i64 {
+            break
+        }
+        let put: i64 = ehk_vanilla_port_insert_plain(raw_hashes, np.dim, np.x, np.y, np.z, opp, raw_h, packed_h, got, max_stk, false)
+        if put < got {
+            let rb: i64 = got - put
+            let ret: i64 = ehk_clamp_moved_pos(
+                marrow.WorldWrite.port_insert(
+                    dim, x, y, z, sv.face, marrow.PORT_DOMAIN_ITEM, sv.resource_hash, 0u32, rb, false,
+                ),
+                rb,
+            )
+            let left_rb: i64 = rb - ret
+            if left_rb > 0i64 {
+                let cur_sv: marrow.PortView = marrow.WorldRead.port_query_neighbor(
+                    np.dim, np.x, np.y, np.z, opp, marrow.PORT_DOMAIN_ITEM,
+                )
+                if cur_sv.present
+                    && cur_sv.face == sv.face
+                    && cur_sv.capacity > cur_sv.amount
+                    && (cur_sv.amount == 0i64 || (cur_sv.resource_hash == sv.resource_hash && cur_sv.meta_id == 0u32))
+                {
+                    let add: i64 = ehk_min_i64(left_rb, cur_sv.capacity - cur_sv.amount)
+                    if add > 0i64 && marrow.WorldWrite.port_sync_state(
+                        dim, x, y, z, sv.face, marrow.PORT_DOMAIN_ITEM, sv.resource_hash, 0u32, cur_sv.amount + add,
+                    ) {
+                        left_rb -= add
+                    }
+                }
+            }
+            if left_rb > 0i64 {
+                let dep_h: u64 = if raw_h != 0u64 { raw_h } else { raw_sv }
+                let deposited: i64 = ehk_stoneworks_deposit_item(mut sw, dep_h, left_rb)
+                if deposited < left_rb {
+                    ehk_pending_add(mut pending, EhkPendingReclaim {
+                        key: marrow.port_endpoint_key(dim, x, y, z, mesh.FACE_NONE, marrow.PORT_DOMAIN_ITEM),
+                        resource_hash: sv.resource_hash,
+                        meta_id: 0u32,
+                        is_own: 1u8,
+                        pad0: 0u8,
+                        pad1: 0u16,
+                        amount: left_rb - deposited,
+                    })
+                }
+            }
+            break
+        }
+        sv_rem -= put
+        steps += 1u64
+    }
+}
+
+/// Bridges `sw` at `(dim, x, y, z)` with the cross-mod `PortBus` and adjacent vanilla containers:
 /// 1. Drains FE pushed into `sw`'s own registered `PORT_DOMAIN_ENERGY` endpoint(s),
 ///    then pulls any remaining needed FE from adjacent `PORT_DOMAIN_ENERGY` neighbors.
 /// 2. Pushes output items (and any backlog staged on `sw`'s own exposed item port)
-///    into adjacent `PORT_DOMAIN_ITEM` neighbors enabled in `sw.auto_eject_mask`.
+///    into adjacent `PORT_DOMAIN_ITEM` neighbors enabled in `sw.auto_eject_mask`,
+///    falling back to `WorldWrite.storage_transfer` when no `PortBus` neighbor is present.
 /// 3. Exposes remaining output items onto `sw`'s own registered `PORT_DOMAIN_ITEM`
 ///    endpoint(s) so pull-based neighbors (RS2 Importer, Ender IO Item Conduit,
 ///    LaserIO Node) can extract them directly.
 ///
 /// Returns `(fe_pulled, items_moved)` counting FE added to `sw.fe_stored` and items
-/// transferred out of `sw`'s internal 18-slot output buffer onto the `PortBus`.
+/// transferred out of `sw`'s internal 18-slot output buffer onto the `PortBus` or vanilla storage.
 pub fn step_stoneworks_portbus(
     mut sw: StoneworksFactory,
     dim: i32,
     x: i32,
     y: i32,
     z: i32,
+) -> (i64, i64) needs { marrow.WorldRead, marrow.WorldWrite } {
+    let empty_map: Map<u64, u64> = Map.new<u64, u64>()
+    let empty_comp: component.ComponentInternTable = component.ComponentInternTable.new()
+    let overflow: Vec<EhkPendingReclaim> = Vec.new<EhkPendingReclaim>()
+    let res: (i64, i64) = swf_step_portbus_with_ctx(
+        mut sw, dim, x, y, z, empty_map, empty_comp, mut overflow, true,
+    )
+    if overflow.len() > 0u64 {
+        let pos: marrow.Vec3d = marrow.Vec3d {
+            x: x.to_f64() + 0.5f64,
+            y: y.to_f64() + 0.5f64,
+            z: z.to_f64() + 0.5f64,
+        }
+        let oi: u64 = 0u64
+        while oi < overflow.len() {
+            let p: EhkPendingReclaim = overflow[oi]
+            let rem: i64 = p.amount
+            let rk: resource.ResourceKey = resource.key_from_bits(p.resource_hash)
+            while rem > 0i64 {
+                let chunk: i64 = ehk_min_i64(rem, EHK_DEFAULT_MAX_STACK.to_i64())
+                let _: ai.EntityId = marrow.WorldWrite.drop_item(dim, pos, resource.stack_new(rk, chunk))
+                rem -= chunk
+            }
+            oi += 1u64
+        }
+    }
+    res
+}
+
+priv fn swf_step_portbus_with_ctx(
+    mut sw: StoneworksFactory,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    raw_hashes: Map<u64, u64>,
+    components: component.ComponentInternTable,
+    mut pending: Vec<EhkPendingReclaim>,
+    standalone: bool,
 ) -> (i64, i64) needs { marrow.WorldRead, marrow.WorldWrite } {
     let origin: world_pool.DimPos = world_pool.DimPos.new(dim, x, y, z)
     let fe_pulled: i64 = 0i64
@@ -1077,6 +1267,26 @@ pub fn step_stoneworks_portbus(
                         )
                         if pushed > 0i64 {
                             items_moved = resource.sat_add_i64(items_moved, pushed)
+                        }
+                    } else if !nb.present {
+                        let opp: u8 = f ^ 1u8
+                        if ehk_vanilla_port_present(raw_hashes, np.dim, np.x, np.y, np.z, opp) {
+                            let sv: marrow.PortView = marrow.WorldRead.port_query_neighbor(
+                                np.dim,
+                                np.x,
+                                np.y,
+                                np.z,
+                                opp,
+                                marrow.PORT_DOMAIN_ITEM,
+                            )
+                            swf_forward_staged_to_vanilla(
+                                mut sw, raw_hashes, components, mut pending, standalone,
+                                dim, x, y, z, sv, np, opp,
+                            )
+                            let pushed_v: i64 = swf_push_output_to_vanilla(mut sw, raw_hashes, np.dim, np.x, np.y, np.z, opp)
+                            if pushed_v > 0i64 {
+                                items_moved = resource.sat_add_i64(items_moved, pushed_v)
+                            }
                         }
                     }
                 }

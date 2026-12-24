@@ -1,0 +1,1443 @@
+namespace enderio
+
+// Focused SimHost tests for the vanilla-container `port_slot_get` + `storage_transfer`
+// fallback when `WorldRead.port_query_neighbor` returns `!present` for `PORT_DOMAIN_ITEM`.
+//
+// All private helpers use the `evct_` / `EVCT_` prefix.
+
+priv const EVCT_SLOT_EIO: u16 = 8u16
+priv const EVCT_SLOT_OTHER: u16 = 9u16
+priv const EVCT_EV_INTERN: u64 = 1u64 << 32u64
+priv const EVCT_EV_TRANSFER_COMMIT: u64 = 2u64 << 32u64
+
+priv struct EvctFaultCfg {
+    // `-1` = pass through; `0` = force 0 moved on commit; `> 0` = cap commit insert magnitude.
+    pub insert_cap: i64
+    // `-1` = pass through; `0` = force 0 moved on commit; `> 0` = cap commit extract magnitude.
+    pub extract_cap: i64
+    // When `true`, only apply `insert_cap` to `target_x` (so rollback to a different chest can succeed).
+    pub filter_insert_x: bool
+    pub target_x: i32
+    // When `true`, reject `component_intern`.
+    pub deny_intern: bool
+    // When `true`, reject `port_insert` / `port_sync_state` commits (for rollback overflow tests).
+    pub deny_port_insert: bool
+    pub deny_port_sync: bool
+    // When `true`, emulate a live `rtw_storage_transfer` host that accepts raw 64-bit hashes
+    // (including top nibble >= 8) into an in-memory single-key sink without calling `SimHost`.
+    pub live_raw_mode: bool
+    // When `true` alongside `live_raw_mode`, reject packed `.Item` keys (emulating a live
+    // non-item port whose empty slot accepts raw hashes via `rtw_port_default_kind`).
+    pub live_raw_non_item: bool
+    pub live_raw_reject_key: u64
+    pub live_raw_last_key: u64
+    pub live_raw_moved: i64
+    pub commit_calls: u32
+    pub events: Vec<u64>
+}
+
+priv fn evct_fault_new() -> EvctFaultCfg {
+    EvctFaultCfg {
+        insert_cap: -1i64,
+        extract_cap: -1i64,
+        filter_insert_x: false,
+        target_x: 0i32,
+        deny_intern: false,
+        deny_port_insert: false,
+        deny_port_sync: false,
+        live_raw_mode: false,
+        live_raw_non_item: false,
+        live_raw_reject_key: 0u64,
+        live_raw_last_key: 0u64,
+        live_raw_moved: 0i64,
+        commit_calls: 0u32,
+        events: Vec.new<u64>(),
+    }
+}
+
+priv fn evct_find_event(cfg: std.sync.Shared<std.sync.Mutex<EvctFaultCfg>>, tag: u64) -> Option<u64> {
+    std.sync.Shared.with_mutex<EvctFaultCfg, Option<u64>>(cfg, |mut c: EvctFaultCfg| -> Option<u64> {
+        let mask: u64 = 0xFFFF_FFFF_0000_0000u64
+        let i: u64 = 0u64
+        while i < c.events.len() {
+            if (c.events[i] & mask) == tag {
+                return .Some(i)
+            }
+            i += 1u64
+        }
+        .None
+    })
+}
+
+priv layer EvctFaultWorldWrite(
+    s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    cfg: std.sync.Shared<std.sync.Mutex<EvctFaultCfg>>,
+): marrow.WorldWrite {
+    fn set_block(dim: i32, x: i32, y: i32, z: i32, state_id: u32) {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.set_block(dim, x, y, z, state_id) }
+    }
+    fn fill_box(dim: i32, x0: i32, y0: i32, z0: i32, x1: i32, y1: i32, z1: i32, state_id: u32) {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.fill_box(dim, x0, y0, z0, x1, y1, z1, state_id) }
+    }
+    fn spawn_entity(def_id: u32, dim: i32, pos: marrow.Vec3d, half_w: f32, height: f32, max_hp: f32) -> ai.EntityId {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.spawn_entity(def_id, dim, pos, half_w, height, max_hp) }
+    }
+    fn apply_damage(target: ai.EntityId, damage_type: u64, amount: f32, attacker: ai.EntityId) -> marrow.DamageEvent {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.apply_damage(target, damage_type, amount, attacker) }
+    }
+    fn play_sound(sound_hash: u64, voice_id: u64, dim: i32, pos: marrow.Vec3d, volume: f32, pitch: f32, flags: u16) {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.play_sound(sound_hash, voice_id, dim, pos, volume, pitch, flags) }
+    }
+    fn set_player_slot(player_id: u32, slot: u16, stack: marrow.StackHandle) -> bool {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.set_player_slot(player_id, slot, stack) }
+    }
+    fn set_carried(player_id: u32, stack: marrow.StackHandle) -> bool {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.set_carried(player_id, stack) }
+    }
+    fn drop_item(dim: i32, pos: marrow.Vec3d, stack: resource.ResourceStack) -> ai.EntityId {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.drop_item(dim, pos, stack) }
+    }
+    fn storage_transfer(
+        dim: i32,
+        x: i32,
+        y: i32,
+        z: i32,
+        face: u8,
+        key: resource.ResourceKey,
+        signed_delta: i64,
+        simulate: bool,
+    ) -> marrow.TransferResult {
+        let (raw_mode, raw_non_item, rej_key, icap, ecap, fx, tx): (bool, bool, u64, i64, i64, bool, i32) =
+            std.sync.Shared.with_mutex<EvctFaultCfg, (bool, bool, u64, i64, i64, bool, i32)>(cfg, |mut c: EvctFaultCfg| -> (bool, bool, u64, i64, i64, bool, i32) {
+                (c.live_raw_mode, c.live_raw_non_item, c.live_raw_reject_key, c.insert_cap, c.extract_cap, c.filter_insert_x, c.target_x)
+            })
+        if raw_mode && signed_delta > 0i64 {
+            let is_packed_item: bool = resource.key_kind_raw(key) == resource.kind_to_u8(.Item)
+                && resource.key_meta_hash(key) == 0u32
+            if key.bits == 0u64 || (rej_key != 0u64 && key.bits == rej_key) || (raw_non_item && is_packed_item) {
+                return marrow.TransferResult { moved: 0i64, remaining: signed_delta, simulated: simulate }
+            }
+            if !simulate {
+                std.sync.Shared.with_mutex<EvctFaultCfg, ()>(cfg, |mut c: EvctFaultCfg| {
+                    c.commit_calls += 1u32
+                    c.live_raw_last_key = key.bits
+                    c.live_raw_moved += signed_delta
+                    c.events.push(EVCT_EV_TRANSFER_COMMIT | (key.bits & 0xFFFF_FFFFu64))
+                })
+            }
+            return marrow.TransferResult { moved: signed_delta, remaining: 0i64, simulated: simulate }
+        }
+        if simulate {
+            return provide { marrow.SimHost(s) } {
+                marrow.WorldWrite.storage_transfer(dim, x, y, z, face, key, signed_delta, true)
+            }
+        }
+        std.sync.Shared.with_mutex<EvctFaultCfg, ()>(cfg, |mut c: EvctFaultCfg| {
+            c.commit_calls += 1u32
+            c.events.push(EVCT_EV_TRANSFER_COMMIT | resource.key_meta_hash(key).to_u64())
+        })
+        let eff_delta: i64 = signed_delta
+        if signed_delta > 0i64 && icap >= 0i64 && (!fx || x == tx) {
+            if icap == 0i64 {
+                return marrow.TransferResult { moved: 0i64, remaining: signed_delta, simulated: false }
+            }
+            if signed_delta > icap {
+                eff_delta = icap
+            }
+        } else if signed_delta < 0i64 && ecap >= 0i64 {
+            if ecap == 0i64 {
+                return marrow.TransferResult { moved: 0i64, remaining: signed_delta, simulated: false }
+            }
+            if -signed_delta > ecap {
+                eff_delta = -ecap
+            }
+        }
+        let tr: marrow.TransferResult = provide { marrow.SimHost(s) } {
+            marrow.WorldWrite.storage_transfer(dim, x, y, z, face, key, eff_delta, false)
+        }
+        marrow.TransferResult {
+            moved: tr.moved,
+            remaining: resource.sat_sub_i64(signed_delta, tr.moved),
+            simulated: false,
+        }
+    }
+    fn mark_section_dirty(dim: i32, sx: i32, sy: i32, sz: i32) {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.mark_section_dirty(dim, sx, sy, sz) }
+    }
+    fn open_screen(player_id: u32, screen_id: u16, dim: i32, x: i32, y: i32, z: i32) -> bool {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.open_screen(player_id, screen_id, dim, x, y, z) }
+    }
+    fn port_register(dim: i32, x: i32, y: i32, z: i32, face: u8, domain: u64, access: u8, capacity: i64) -> bool {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_register(dim, x, y, z, face, domain, access, capacity) }
+    }
+    fn port_unregister(dim: i32, x: i32, y: i32, z: i32, face: u8, domain: u64) -> bool {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_unregister(dim, x, y, z, face, domain) }
+    }
+    fn port_insert(dim: i32, x: i32, y: i32, z: i32, face: u8, domain: u64, resource_hash: u64, meta_id: u32, amount: i64, simulate: bool) -> i64 {
+        if !simulate {
+            let deny: bool = std.sync.Shared.with_mutex<EvctFaultCfg, bool>(cfg, |mut c: EvctFaultCfg| -> bool { c.deny_port_insert })
+            if deny {
+                return 0i64
+            }
+        }
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_insert(dim, x, y, z, face, domain, resource_hash, meta_id, amount, simulate) }
+    }
+    fn port_extract(dim: i32, x: i32, y: i32, z: i32, face: u8, domain: u64, resource_hash: u64, meta_id: u32, max_amount: i64, simulate: bool) -> i64 {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_extract(dim, x, y, z, face, domain, resource_hash, meta_id, max_amount, simulate) }
+    }
+    fn port_transfer(
+        src_dim: i32, sx: i32, sy: i32, sz: i32, sface: u8,
+        dst_dim: i32, dx: i32, dy: i32, dz: i32, dface: u8,
+        domain: u64, resource_hash: u64, meta_id: u32, max_amount: i64,
+    ) -> i64 {
+        provide { marrow.SimHost(s) } {
+            marrow.WorldWrite.port_transfer(src_dim, sx, sy, sz, sface, dst_dim, dx, dy, dz, dface, domain, resource_hash, meta_id, max_amount)
+        }
+    }
+    fn player_effect(player_entity_id: u64, effect_hash: u64, duration_ticks: i32, amplifier: u8, ambient: bool, show_particles: bool) -> bool {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.player_effect(player_entity_id, effect_hash, duration_ticks, amplifier, ambient, show_particles) }
+    }
+    fn port_sync_state(dim: i32, x: i32, y: i32, z: i32, face: u8, domain: u64, resource_hash: u64, meta_id: u32, amount: i64) -> bool {
+        let deny: bool = std.sync.Shared.with_mutex<EvctFaultCfg, bool>(cfg, |mut c: EvctFaultCfg| -> bool { c.deny_port_sync })
+        if deny {
+            return false
+        }
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_sync_state(dim, x, y, z, face, domain, resource_hash, meta_id, amount) }
+    }
+    fn close_screen(player_id: u32) -> bool {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.close_screen(player_id) }
+    }
+    fn set_damage_out(amount: f32) {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.set_damage_out(amount) }
+    }
+    fn chunk_force(dim: i32, cx: i32, cz: i32, force: bool) -> bool {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.chunk_force(dim, cx, cz, force) }
+    }
+    fn component_intern(meta_id: u32, payload: [u8]) -> bool {
+        let deny: bool = std.sync.Shared.with_mutex<EvctFaultCfg, bool>(cfg, |mut c: EvctFaultCfg| -> bool {
+            c.events.push(EVCT_EV_INTERN | meta_id.to_u64())
+            c.deny_intern
+        })
+        if deny {
+            return false
+        }
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.component_intern(meta_id, payload) }
+    }
+    fn player_add_xp(player_id: u32, delta_points: i32) -> i32 {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.player_add_xp(player_id, delta_points) }
+    }
+    fn player_teleport(player_id: u32, dim: i32, pos: marrow.Vec3d, yaw: f32, pitch: f32) -> bool {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.player_teleport(player_id, dim, pos, yaw, pitch) }
+    }
+    fn player_set_move(player_id: u32, flags: u32, fly_speed: f32, walk_mult: f32, step_h: f32, vx: f32, vy: f32, vz: f32) -> bool {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.player_set_move(player_id, flags, fly_speed, walk_mult, step_h, vx, vy, vz) }
+    }
+    fn entity_despawn(id: ai.EntityId) -> bool {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.entity_despawn(id) }
+    }
+    fn redstone_set(dim: i32, x: i32, y: i32, z: i32, power: u8) {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.redstone_set(dim, x, y, z, power) }
+    }
+    fn entity_mount(rider: ai.EntityId, vehicle: ai.EntityId, seat: u32) -> bool {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.entity_mount(rider, vehicle, seat) }
+    }
+    fn entity_dismount(rider: ai.EntityId) -> bool {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.entity_dismount(rider) }
+    }
+    fn entity_set_pose(entity: ai.EntityId, x: f64, y: f64, z: f64, yaw: f32, pitch: f32) -> bool {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.entity_set_pose(entity, x, y, z, yaw, pitch) }
+    }
+    fn act(player_id: u32, a: marrow.Act) -> marrow.ActReply {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.act(player_id, a) }
+    }
+    fn entity_set_velocity(entity: ai.EntityId, vx: f32, vy: f32, vz: f32) -> bool {
+        provide { marrow.SimHost(s) } { marrow.WorldWrite.entity_set_velocity(entity, vx, vy, vz) }
+    }
+}
+
+priv fn evct_add_chest(
+    s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    x: i32,
+    y: i32,
+    z: i32,
+    face_mask: u8,
+    slots: u64,
+    slot_limit: i64,
+) {
+    marrow.sim_add_storage_port(s, 0i32, x, y, z, face_mask, resource.kind_mask_bit(.Item), slots, slot_limit)
+}
+
+priv fn evct_put_chest_slot(
+    s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    x: i32,
+    y: i32,
+    z: i32,
+    face: u8,
+    slot: u64,
+    key: resource.ResourceKey,
+    amount: i64,
+) {
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+        let i: u64 = 0u64
+        while i < st.storage_ports.len() {
+            if st.storage_ports[i].dim == 0i32
+                && st.storage_ports[i].x == x
+                && st.storage_ports[i].y == y
+                && st.storage_ports[i].z == z
+                && (st.storage_ports[i].face_mask & (1u8 << face)) != 0u8
+            {
+                assert resource.Inventory.insert_at(mut st.storage_ports[i].inv, slot, key, amount, false) == amount
+                return
+            }
+            i += 1u64
+        }
+        assert false
+    })
+}
+
+priv fn evct_chest_count(
+    s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    x: i32,
+    y: i32,
+    z: i32,
+    face: u8,
+    key: resource.ResourceKey,
+) -> i64 {
+    provide { marrow.SimHost(s) } {
+        let sum: i64 = 0i64
+        let sl: u16 = 0u16
+        while sl < EHK_VANILLA_SCAN_SLOTS {
+            let sh: marrow.StackHandle = marrow.WorldRead.port_slot_get(0i32, x, y, z, face, sl)
+            if !marrow.stack_handle_is_empty(sh) && sh.key.bits == key.bits {
+                sum += sh.amount
+            }
+            sl += 1u16
+        }
+        sum
+    }
+}
+
+priv fn evct_chest_total(
+    s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    x: i32,
+    y: i32,
+    z: i32,
+    face: u8,
+) -> i64 {
+    provide { marrow.SimHost(s) } {
+        let sum: i64 = 0i64
+        let sl: u16 = 0u16
+        while sl < EHK_VANILLA_SCAN_SLOTS {
+            let sh: marrow.StackHandle = marrow.WorldRead.port_slot_get(0i32, x, y, z, face, sl)
+            if !marrow.stack_handle_is_empty(sh) {
+                sum += sh.amount
+            }
+            sl += 1u16
+        }
+        sum
+    }
+}
+
+priv fn evct_pending_total(h_box: u64) -> i64 {
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let sum: i64 = 0i64
+            let i: u64 = 0u64
+            while i < bv.pending_reclaim.len() {
+                sum += bv.pending_reclaim[i].amount
+                i += 1u64
+            }
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+            sum
+        },
+        _ => -1i64,
+    }
+}
+
+test "evct_01_conduit_chest_to_alloy_smelter_to_chest_and_discovery" {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+
+    let sand: resource.ResourceKey = eio_canonical_item_key("minecraft", "sand")
+    let clear_glass: resource.ResourceKey = eio_canonical_item_key("enderio", "clear_glass")
+    let water: resource.ResourceKey = eio_canonical_fluid_key("minecraft", "water")
+
+    // Double chest at (0, 64, 0): 2 sand in slot 0, 1 sand in slot 30 (second half of double chest).
+    evct_add_chest(s, 0i32, 64i32, 0i32, prim.FACE_ALL_MASK, 54u64, 64i64)
+    evct_put_chest_slot(s, 0i32, 64i32, 0i32, FACE_EAST, 0u64, sand, 2i64)
+    evct_put_chest_slot(s, 0i32, 64i32, 0i32, FACE_EAST, 30u64, sand, 1i64)
+    // Empty output chest at (4, 64, 0).
+    evct_add_chest(s, 4i32, 64i32, 0i32, prim.FACE_ALL_MASK, 27u64, 64i64)
+    // Fluid-only storage port above conduit (1, 65, 0): item conduit must NOT connect to it.
+    marrow.sim_add_storage_port(s, 0i32, 1i32, 65i32, 0i32, prim.FACE_ALL_MASK, resource.kind_mask_bit(.Fluid), 1u64, 1000i64)
+    evct_put_chest_slot(s, 1i32, 65i32, 0i32, FACE_DOWN, 0u64, water, 500i64)
+
+    let live: EioLiveState = EioLiveState.new()
+    assert eio_place_conduit_at(mut live.state, 0i32, 1i32, 64i32, 0i32, content.id_hash_full("enderio:item_conduit")).handled
+    let .Some(ai_idx) = eio_place_machine_at(
+        mut live.state, 0i32, 2i32, 64i32, 0i32,
+        content.id_hash_full("enderio:alloy_smelter"),
+        CapacitorSlot.from_kind(.Octadic),
+    ) else { assert false; return }
+    MachinePool.set_face_io(mut live.state.world.machines, ai_idx, FACE_WEST, .Pull)
+    MachinePool.set_face_io(mut live.state.world.machines, ai_idx, FACE_EAST, .Push)
+    let ecap: i64 = live.state.world.machines.energy_cap[ai_idx]
+    assert MachinePool.insert_energy(mut live.state.world.machines, ai_idx, ecap, false) == ecap
+    assert eio_place_conduit_at(mut live.state, 0i32, 3i32, 64i32, 0i32, content.id_hash_full("enderio:item_conduit")).handled
+
+    // Isolated machine at (20, 64, 0) to confirm `ehk_port_stage_prio` stays 0 with no neighbor.
+    let .Some(_) = eio_place_machine_at(
+        mut live.state, 0i32, 20i32, 64i32, 0i32,
+        content.id_hash_full("enderio:alloy_smelter"),
+        CapacitorSlot.from_kind(.Basic),
+    ) else { assert false; return }
+
+    epbt_save_and_load(s, mut live)
+    let h_box: u64 = hv2_read_box_handle(s)
+
+    // Verify item conduit visual `end_masks` auto-connect to both populated and empty vanilla chests,
+    // and ignore air and fluid-only ports.
+    let want_we: u8 = prim.FACE_BIT_WEST | prim.FACE_BIT_EAST
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let .Some(b1) = ConduitWorld.bundle_at(bv.live.state.conduits, 0i32, graph.pack_pos(1i32, 64i32, 0i32)) else { assert false; return }
+            let .Some(b3) = ConduitWorld.bundle_at(bv.live.state.conduits, 0i32, graph.pack_pos(3i32, 64i32, 0i32)) else { assert false; return }
+            assert b1.end_masks[COND_ITEM.to_u64()] == want_we
+            assert b3.end_masks[COND_ITEM.to_u64()] == want_we
+            // `ehk_port_stage_prio` returns 0 when neither PortBus nor vanilla port is present.
+            let k_iso: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 20i32, 64i32, 0i32, FACE_EAST, marrow.PORT_DOMAIN_ITEM)
+            let .Some(iso_du) = ehk_port_find(bv, k_iso) else { assert false; return }
+            let iso_prio: u8 = provide { marrow.SimHost(s) } { ehk_port_stage_prio(bv, bv.port_eps[iso_du]) }
+            assert iso_prio == 0u8
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    // Tick until all 3 sand smelt into 3 clear_glass and arrive in chest (4, 64, 0).
+    let t: u32 = 0u32
+    while t < 200u32 && evct_chest_count(s, 4i32, 64i32, 0i32, FACE_WEST, clear_glass) < 3i64 {
+        provide { marrow.SimHost(s) } {
+            let _: u64 = on_server_tick()
+        }
+        t += 1u32
+    }
+    assert evct_chest_count(s, 0i32, 64i32, 0i32, FACE_EAST, sand) == 0i64
+    assert evct_chest_count(s, 4i32, 64i32, 0i32, FACE_WEST, clear_glass) == 3i64
+    assert evct_chest_total(s, 4i32, 64i32, 0i32, FACE_WEST) == 3i64
+    assert evct_pending_total(h_box) == 0i64
+
+    // Extra idle ticks must not echo-pull clear_glass back out of chest (4, 64, 0).
+    provide { marrow.SimHost(s) } {
+        let _: u64 = on_server_tick()
+        let _: u64 = on_server_tick()
+    }
+    assert evct_chest_count(s, 4i32, 64i32, 0i32, FACE_WEST, clear_glass) == 3i64
+
+    provide { marrow.SimHost(s) } { on_shutdown() }
+}
+
+test "evct_02_machine_auto_push_pull_sided_furnace_and_portbus_precedence" {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+
+    let cobble: resource.ResourceKey = eio_canonical_item_key("minecraft", "cobblestone")
+    let sand: resource.ResourceKey = eio_canonical_item_key("minecraft", "sand")
+    let silicon: resource.ResourceKey = eio_canonical_item_key("enderio", "silicon")
+
+    // SagMill at (0, 64, 0): WEST=Pull (double chest slot 53), EAST=Push, NORTH=Default (passive).
+    evct_add_chest(s, -1i32, 64i32, 0i32, prim.FACE_ALL_MASK, 54u64, 64i64)
+    evct_put_chest_slot(s, -1i32, 64i32, 0i32, FACE_EAST, 53u64, cobble, 12i64)
+    evct_add_chest(s, 1i32, 64i32, 0i32, prim.FACE_ALL_MASK, 27u64, 64i64)
+    evct_add_chest(s, 0i32, 64i32, -1i32, prim.FACE_ALL_MASK, 27u64, 64i64)
+    evct_put_chest_slot(s, 0i32, 64i32, -1i32, FACE_SOUTH, 0u64, silicon, 5i64)
+
+    // Sided furnace-like container at (10, 64, 0): UP = input, DOWN = output, sides absent.
+    evct_add_chest(s, 10i32, 64i32, 0i32, prim.FACE_BIT_UP, 1u64, 64i64)
+    evct_add_chest(s, 10i32, 64i32, 0i32, prim.FACE_BIT_DOWN, 1u64, 64i64)
+    evct_put_chest_slot(s, 10i32, 64i32, 0i32, FACE_DOWN, 0u64, silicon, 6i64)
+
+    // PortBus precedence at (21, 64, 0): extract-only PortBus endpoint shadows a vanilla chest.
+    let k_pb: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 21i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ITEM)
+    assert marrow.sim_port_register_full(s, k_pb, EVCT_SLOT_OTHER, marrow.PORT_ACCESS_EXTRACT, 0u64, 0u32, 0i64, 64i64, 0u32)
+    evct_add_chest(s, 21i32, 64i32, 0i32, prim.FACE_ALL_MASK, 27u64, 64i64)
+
+    let live: EioLiveState = EioLiveState.new()
+    let .Some(sag) = eio_place_machine_at(
+        mut live.state, 0i32, 0i32, 64i32, 0i32,
+        content.id_hash_full("enderio:sag_mill"),
+        CapacitorSlot.from_kind(.Basic),
+    ) else { assert false; return }
+    MachinePool.set_face_io(mut live.state.world.machines, sag, FACE_WEST, .Pull)
+    MachinePool.set_face_io(mut live.state.world.machines, sag, FACE_EAST, .Push)
+    assert resource.Inventory.insert_at(mut live.state.world.machines.out_inv, sag * MACHINE_OUT_STRIDE, sand, 9i64, false) == 9i64
+
+    // Machine above furnace pushes DOWN (into furnace's FACE_UP); machine below pulls UP (from FACE_DOWN);
+    // conduit on NORTH (10, 64, -1) must NOT connect to furnace's missing FACE_NORTH.
+    let .Some(top_m) = eio_place_machine_at(
+        mut live.state, 0i32, 10i32, 65i32, 0i32,
+        content.id_hash_full("enderio:alloy_smelter"),
+        CapacitorSlot.from_kind(.Basic),
+    ) else { assert false; return }
+    MachinePool.set_face_io(mut live.state.world.machines, top_m, FACE_DOWN, .Push)
+    assert resource.Inventory.insert_at(mut live.state.world.machines.out_inv, top_m * MACHINE_OUT_STRIDE, sand, 7i64, false) == 7i64
+
+    let .Some(bot_m) = eio_place_machine_at(
+        mut live.state, 0i32, 10i32, 63i32, 0i32,
+        content.id_hash_full("enderio:alloy_smelter"),
+        CapacitorSlot.from_kind(.Basic),
+    ) else { assert false; return }
+    MachinePool.set_face_io(mut live.state.world.machines, bot_m, FACE_UP, .Pull)
+
+    assert eio_place_conduit_at(mut live.state, 0i32, 10i32, 64i32, -1i32, content.id_hash_full("enderio:item_conduit")).handled
+
+    // Machine at (20, 64, 0) pushing EAST into (21, 64, 0) where PortBus is present (extract-only).
+    let .Some(pb_m) = eio_place_machine_at(
+        mut live.state, 0i32, 20i32, 64i32, 0i32,
+        content.id_hash_full("enderio:alloy_smelter"),
+        CapacitorSlot.from_kind(.Basic),
+    ) else { assert false; return }
+    MachinePool.set_face_io(mut live.state.world.machines, pb_m, FACE_EAST, .Push)
+    assert resource.Inventory.insert_at(mut live.state.world.machines.out_inv, pb_m * MACHINE_OUT_STRIDE, sand, 5i64, false) == 5i64
+
+    epbt_save_and_load(s, mut live)
+    provide { marrow.SimHost(s) } {
+        let _: u64 = on_server_tick()
+    }
+
+    assert evct_chest_count(s, -1i32, 64i32, 0i32, FACE_EAST, cobble) == 0i64
+    assert evct_chest_count(s, 1i32, 64i32, 0i32, FACE_WEST, sand) == 9i64
+    // Default NORTH face did not pull from passive chest.
+    assert evct_chest_count(s, 0i32, 64i32, -1i32, FACE_SOUTH, silicon) == 5i64
+
+    // Sided furnace: UP received 7 sand, DOWN lost 6 silicon, NORTH conduit stayed disconnected.
+    assert evct_chest_count(s, 10i32, 64i32, 0i32, FACE_UP, sand) == 7i64
+    assert evct_chest_count(s, 10i32, 64i32, 0i32, FACE_DOWN, silicon) == 0i64
+
+    // Shadowed vanilla chest at (21, 64, 0) received nothing because PortBus `nb.present == true`.
+    assert evct_chest_total(s, 21i32, 64i32, 0i32, FACE_WEST) == 0i64
+
+    let snap: EioLiveState = epbt_snapshot_state(s)
+    let .Some(si) = eio_machine_index_at(snap.state, 0i32, 0i32, 64i32, 0i32) else { assert false; return }
+    assert MachinePool.get_input(snap.state.world.machines, si, 0u64).key.bits == cobble.bits
+    assert MachinePool.get_input(snap.state.world.machines, si, 0u64).amount == 12i64
+    assert MachinePool.count_output(snap.state.world.machines, si, sand) == 0i64
+
+    let .Some(bi) = eio_machine_index_at(snap.state, 0i32, 10i32, 63i32, 0i32) else { assert false; return }
+    assert MachinePool.get_input(snap.state.world.machines, bi, 0u64).key.bits == silicon.bits
+    assert MachinePool.get_input(snap.state.world.machines, bi, 0u64).amount == 6i64
+
+    let .Some(bn) = ConduitWorld.bundle_at(snap.state.conduits, 0i32, graph.pack_pos(10i32, 64i32, -1i32)) else { assert false; return }
+    assert bn.end_masks[COND_ITEM.to_u64()] == 0u8
+
+    let .Some(pi) = eio_machine_index_at(snap.state, 0i32, 20i32, 64i32, 0i32) else { assert false; return }
+    assert MachinePool.count_output(snap.state.world.machines, pi, sand) == 5i64
+
+    provide { marrow.SimHost(s) } { on_shutdown() }
+}
+
+test "evct_03_farming_station_to_chest_meta_and_max_stack" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = ecr_new_sim()
+    defer marrow.sim_close(move sim)
+    let cfg: std.sync.Shared<std.sync.Mutex<EvctFaultCfg>> = std.sync.Shared.new_mutex<EvctFaultCfg>(evct_fault_new())
+    defer std.sync.Shared.release_mutex(move cfg)
+
+    let h_box: u64 = hv2_read_box_handle(sim)
+    let h_wheat: u64 = content.id_hash_full("minecraft:wheat")
+    let h_axe: u64 = content.id_hash_full("enderio:dark_steel_axe")
+    let h_pearl: u64 = content.id_hash_full("minecraft:ender_pearl")
+    let h_bad: u64 = content.id_hash_full("minecraft:apple")
+
+    let k_wheat: resource.ResourceKey = eio_canonical_item_key("minecraft", "wheat")
+    let k_pearl: resource.ResourceKey = eio_canonical_item_key("minecraft", "ender_pearl")
+    let k_axe_base: resource.ResourceKey = eio_canonical_item_key("enderio", "dark_steel_axe")
+
+    assert hv2_place(sim, 4i32, 64i32, 0i32, "enderio:farming_station")
+    evct_add_chest(sim, 5i32, 64i32, 0i32, prim.FACE_ALL_MASK, 27u64, 64i64)
+
+    let axe_meta: u32 = 0u32
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let .Some(am) = eio_intern_energy_meta(mut bv.live.host.components, 7_500i64) else { assert false; return }
+            axe_meta = am
+            bv.ext.farms[0u64].outputs[0u64] = storage.SlotStack.new(h_axe, 1i32, 1i32, am)
+            bv.ext.farms[0u64].outputs[1u64] = storage.SlotStack.new(h_wheat, 10i32, 64i32, 0u32)
+            bv.ext.farms[0u64].outputs[2u64] = storage.SlotStack.new(h_pearl, 10i32, 4i32, 0u32)
+            bv.ext.farms[0u64].outputs[3u64] = storage.SlotStack.new(h_bad, 3i32, 64i32, EHK_META_ID_INVALID)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    provide { marrow.SimHost(sim) } {
+        provide { EvctFaultWorldWrite(sim, cfg) } {
+            let _: u64 = on_server_tick()
+        }
+    }
+
+    let k_axe: resource.ResourceKey = resource.key_with_meta(k_axe_base, axe_meta)
+    assert evct_chest_count(sim, 5i32, 64i32, 0i32, FACE_WEST, k_axe) == 1i64
+    assert evct_chest_count(sim, 5i32, 64i32, 0i32, FACE_WEST, k_wheat) == 10i64
+    // `max_stack = 4` caps the single-transfer insert at 4 and keeps `max_stack = 4` on the remainder.
+    assert evct_chest_count(sim, 5i32, 64i32, 0i32, FACE_WEST, k_pearl) == 4i64
+    assert evct_chest_total(sim, 5i32, 64i32, 0i32, FACE_WEST) == 15i64
+    assert marrow.sim_has_interned_component(sim, axe_meta)
+
+    // `component_intern` for the stateful axe must precede its `storage_transfer` commit.
+    let .Some(i_intern) = evct_find_event(cfg, EVCT_EV_INTERN) else { assert false; return }
+    let .Some(i_xfer) = evct_find_event(cfg, EVCT_EV_TRANSFER_COMMIT) else { assert false; return }
+    assert i_intern < i_xfer
+
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert storage.SlotStack.is_empty(bv.ext.farms[0u64].outputs[0u64])
+            assert storage.SlotStack.is_empty(bv.ext.farms[0u64].outputs[1u64])
+            let rem_p: storage.SlotStack = bv.ext.farms[0u64].outputs[2u64]
+            assert rem_p.count == 6i32 && rem_p.max_stack == 4i32
+            let rem_bad: storage.SlotStack = bv.ext.farms[0u64].outputs[3u64]
+            assert rem_bad.count == 3i32 && rem_bad.meta_id == EHK_META_ID_INVALID
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    provide { marrow.SimHost(sim) } { on_shutdown() }
+}
+
+test "evct_04_stoneworks_factory_to_chest_and_staged_backlog" {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    marrow.sim_set_active_mod_slot(s, EVCT_SLOT_EIO)
+
+    let h: StoneworksHashes = stoneworks_hashes()
+    let k_cobble: resource.ResourceKey = stoneworks_item_port_key(h.cobblestone)
+    let k_glass: resource.ResourceKey = stoneworks_item_port_key(h.glass)
+
+    let sw: StoneworksFactory = StoneworksFactory.new()
+    sw.auto_eject_mask = prim.FACE_BIT_EAST
+    sw.out_hash[0u64] = h.cobblestone
+    sw.out_count[0u64] = 10i64
+    sw.out_hash[1u64] = h.glass
+    sw.out_count[1u64] = 6i64
+
+    // Register own PortBus ports and pre-stage 5 cobblestone backlog on FACE_NONE.
+    provide { marrow.SimHost(s) } {
+        assert stoneworks_register_ports(sw, 0i32, 0i32, 64i32, 0i32) == 2u64
+        assert marrow.WorldWrite.port_insert(0i32, 0i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ITEM, k_cobble.bits, 0u32, 5i64, false) == 5i64
+    }
+    // 2-slot chest at (1, 64, 0) with slot limit 12; pre-seed slot 1 with 1 glass so slot 0 caps
+    // at 12 cobble (5 staged + 7 internal) while slot 1 merges the 6 glass (total 7).
+    evct_add_chest(s, 1i32, 64i32, 0i32, prim.FACE_ALL_MASK, 2u64, 12i64)
+    evct_put_chest_slot(s, 1i32, 64i32, 0i32, FACE_WEST, 1u64, k_glass, 1i64)
+
+    let (_, moved): (i64, i64) = provide { marrow.SimHost(s) } {
+        step_stoneworks_portbus(mut sw, 0i32, 0i32, 64i32, 0i32)
+    }
+    // 7 cobble + 6 glass went to chest; remaining 3 cobble staged onto own FACE_NONE port in Phase 3.
+    assert moved == 16i64
+    assert evct_chest_count(s, 1i32, 64i32, 0i32, FACE_WEST, k_cobble) == 12i64
+    assert evct_chest_count(s, 1i32, 64i32, 0i32, FACE_WEST, k_glass) == 7i64
+    let k_self: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 0i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ITEM)
+    let .Some(sv_after) = marrow.sim_port_get(s, k_self) else { assert false; return }
+    assert sv_after.amount == 3i64 && sv_after.resource_hash == k_cobble.bits
+    assert sw.out_count[0u64] == 0i64 && sw.out_count[1u64] == 0i64
+    assert sw.extracted_cobble_equiv == 16i64
+
+    // Full chest: another step moves 0 and keeps all 3 staged cobblestone intact.
+    let (_, moved2): (i64, i64) = provide { marrow.SimHost(s) } {
+        step_stoneworks_portbus(mut sw, 0i32, 0i32, 64i32, 0i32)
+    }
+    assert moved2 == 0i64
+    assert evct_chest_count(s, 1i32, 64i32, 0i32, FACE_WEST, k_cobble) == 12i64
+    let .Some(sv_after2) = marrow.sim_port_get(s, k_self) else { assert false; return }
+    assert sv_after2.amount == 3i64
+}
+
+test "evct_05_conduit_filters_channels_stateful_meta_and_invalid_skip" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = ecr_new_sim()
+    defer marrow.sim_close(move sim)
+    let cfg: std.sync.Shared<std.sync.Mutex<EvctFaultCfg>> = std.sync.Shared.new_mutex<EvctFaultCfg>(evct_fault_new())
+    defer std.sync.Shared.release_mutex(move cfg)
+
+    let h_box: u64 = hv2_read_box_handle(sim)
+    let sand: resource.ResourceKey = eio_canonical_item_key("minecraft", "sand")
+    let cobble: resource.ResourceKey = eio_canonical_item_key("minecraft", "cobblestone")
+    let axe_base: resource.ResourceKey = eio_canonical_item_key("enderio", "dark_steel_axe")
+    let bad_packed: resource.ResourceKey = resource.key_new(.Item, 103u32, EHK_META_ID_INVALID)
+    let bad_sand: resource.ResourceKey = resource.key_with_meta(sand, EHK_META_ID_INVALID)
+
+    // Source chest at (0, 64, 0), filtered LimitedItem(sand, 5) chest at (2, 64, 0),
+    // wrong-channel chest at (1, 64, -1), stateful-item relay at (10..12, 64, 0).
+    evct_add_chest(sim, 0i32, 64i32, 0i32, prim.FACE_ALL_MASK, 27u64, 64i64)
+    evct_put_chest_slot(sim, 0i32, 64i32, 0i32, FACE_EAST, 0u64, bad_packed, 2i64)
+    evct_put_chest_slot(sim, 0i32, 64i32, 0i32, FACE_EAST, 1u64, bad_sand, 3i64)
+    evct_put_chest_slot(sim, 0i32, 64i32, 0i32, FACE_EAST, 2u64, cobble, 8i64)
+    evct_put_chest_slot(sim, 0i32, 64i32, 0i32, FACE_EAST, 3u64, sand, 10i64)
+    evct_add_chest(sim, 2i32, 64i32, 0i32, prim.FACE_ALL_MASK, 27u64, 64i64)
+    evct_add_chest(sim, 1i32, 64i32, -1i32, prim.FACE_ALL_MASK, 27u64, 64i64)
+
+    evct_add_chest(sim, 10i32, 64i32, 0i32, prim.FACE_ALL_MASK, 27u64, 64i64)
+    evct_add_chest(sim, 12i32, 64i32, 0i32, prim.FACE_ALL_MASK, 27u64, 64i64)
+
+    assert hv2_place(sim, 1i32, 64i32, 0i32, "enderio:item_conduit")
+    assert hv2_place(sim, 11i32, 64i32, 0i32, "enderio:item_conduit")
+
+    let axe_meta: u32 = 0u32
+    let jvm_meta: u32 = 42u32
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            // Verify live-style `aux_val` slot resolution: `META_ID_INVALID` skipped, top-nibble-0
+            // raw xxh64 stays plain `meta_id = 0`, and stateful raw xxh64 packs `extract_key`.
+            let raw_top0: u64 = 0x0ABC_DEF0_1234_5678u64
+            let sh_inv: marrow.StackHandle = marrow.StackHandle {
+                key: resource.key_from_bits(raw_top0), amount: 1i64, aux_val: EHK_META_ID_INVALID.to_u64(),
+            }
+            assert ehk_vanilla_resolve_slot(bv.live.state.raw_item_hashes, bv.live.host.components, sh_inv) is .None
+            assert ehk_vanilla_slot_is_item_or_invalid(bv.live.state.raw_item_hashes, sh_inv)
+            let sh_plain: marrow.StackHandle = marrow.StackHandle {
+                key: resource.key_from_bits(raw_top0), amount: 4i64, aux_val: 0u64,
+            }
+            let .Some(rp) = ehk_vanilla_resolve_slot(bv.live.state.raw_item_hashes, bv.live.host.components, sh_plain) else { assert false; return }
+            assert rp.meta_id == 0u32 && rp.extract_key.bits == raw_top0 && rp.wire_hash == raw_top0
+            let sh_state: marrow.StackHandle = marrow.StackHandle {
+                key: resource.key_from_bits(raw_top0), amount: 1i64, aux_val: 77u64,
+            }
+            let .Some(rs) = ehk_vanilla_resolve_slot(bv.live.state.raw_item_hashes, bv.live.host.components, sh_state) else { assert false; return }
+            assert rs.meta_id == 77u32 && resource.key_meta_hash(rs.extract_key) == 77u32 && rs.extract_key.bits != raw_top0
+
+            // Conduit 1: WEST extract (ch 1), EAST insert LimitedItem(sand, 5) (ch 1), NORTH insert (ch 2).
+            let .Some(b1) = ConduitWorld.bundle_index_at(bv.live.state.conduits, 0i32, graph.pack_pos(1i32, 64i32, 0i32)) else { assert false; return }
+            let fl: ConduitFilter = ConduitFilter.limited()
+            assert ConduitFilter.add_limited(mut fl, sand, 5i64)
+            let fl_id: u32 = ConduitWorld.add_conduit_filter(mut bv.live.state.conduits, move fl)
+            assert ConduitWorld.set_endpoint(mut bv.live.state.conduits, b1, endpoint_new(b1, FACE_WEST, COND_ITEM, EP_MODE_OUT, 1u8, 0i16, 0u8, 15u8, 0u32))
+            assert ConduitWorld.set_endpoint(mut bv.live.state.conduits, b1, endpoint_new(b1, FACE_EAST, COND_ITEM, EP_MODE_IN, 1u8, 0i16, 0u8, 15u8, 0u32))
+            assert ConduitWorld.set_endpoint_conduit_filter(mut bv.live.state.conduits, b1, FACE_EAST, COND_ITEM, fl_id)
+            assert ConduitWorld.set_endpoint(mut bv.live.state.conduits, b1, endpoint_new(b1, FACE_NORTH, COND_ITEM, EP_MODE_IN, 2u8, 0i16, 0u8, 15u8, 0u32))
+
+            // Conduit 2: stateful `meta_id` relay (10 -> 11 -> 12).
+            let .Some(am) = eio_intern_energy_meta(mut bv.live.host.components, 9_900i64) else { assert false; return }
+            axe_meta = am
+            let .Some(b2) = ConduitWorld.bundle_index_at(bv.live.state.conduits, 0i32, graph.pack_pos(11i32, 64i32, 0i32)) else { assert false; return }
+            assert ConduitWorld.set_endpoint(mut bv.live.state.conduits, b2, endpoint_new(b2, FACE_WEST, COND_ITEM, EP_MODE_OUT, 0u8, 0i16, 0u8, 0u8, 0u32))
+            assert ConduitWorld.set_endpoint(mut bv.live.state.conduits, b2, endpoint_new(b2, FACE_EAST, COND_ITEM, EP_MODE_IN, 0u8, 0i16, 0u8, 0u8, 0u32))
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    let k_axe: resource.ResourceKey = resource.key_with_meta(axe_base, axe_meta)
+    let k_sand_jvm: resource.ResourceKey = resource.key_with_meta(sand, jvm_meta)
+    evct_put_chest_slot(sim, 10i32, 64i32, 0i32, FACE_EAST, 0u64, k_axe, 1i64)
+    evct_put_chest_slot(sim, 10i32, 64i32, 0i32, FACE_EAST, 1u64, k_sand_jvm, 2i64)
+
+    // Tick 1 with `deny_intern = true`: EIO-owned stateful axe stays in source chest (0 lost),
+    // while JVM-range meta_id (42) and filtered sand (capped at 5) transfer cleanly.
+    std.sync.Shared.with_mutex<EvctFaultCfg, ()>(cfg, |mut c: EvctFaultCfg| { c.deny_intern = true })
+    provide { marrow.SimHost(sim) } {
+        provide { EvctFaultWorldWrite(sim, cfg) } {
+            let _: u64 = on_server_tick()
+        }
+    }
+    assert evct_chest_count(sim, 0i32, 64i32, 0i32, FACE_EAST, bad_packed) == 2i64
+    assert evct_chest_count(sim, 0i32, 64i32, 0i32, FACE_EAST, bad_sand) == 3i64
+    assert evct_chest_count(sim, 0i32, 64i32, 0i32, FACE_EAST, cobble) == 8i64
+    assert evct_chest_count(sim, 0i32, 64i32, 0i32, FACE_EAST, sand) == 5i64
+    assert evct_chest_count(sim, 2i32, 64i32, 0i32, FACE_WEST, sand) == 5i64
+    assert evct_chest_total(sim, 1i32, 64i32, -1i32, FACE_SOUTH) == 0i64
+
+    assert evct_chest_count(sim, 10i32, 64i32, 0i32, FACE_EAST, k_axe) == 1i64
+    assert evct_chest_count(sim, 12i32, 64i32, 0i32, FACE_WEST, k_axe) == 0i64
+    assert evct_chest_count(sim, 12i32, 64i32, 0i32, FACE_WEST, k_sand_jvm) == 2i64
+
+    // Tick 2 with `deny_intern = false`: axe mirrors to host and transfers with `meta_id` intact;
+    // LimitedItem(sand, 5) stays strictly at 5.
+    std.sync.Shared.with_mutex<EvctFaultCfg, ()>(cfg, |mut c: EvctFaultCfg| { c.deny_intern = false })
+    provide { marrow.SimHost(sim) } {
+        provide { EvctFaultWorldWrite(sim, cfg) } {
+            let _: u64 = on_server_tick()
+        }
+    }
+    assert evct_chest_count(sim, 10i32, 64i32, 0i32, FACE_EAST, k_axe) == 0i64
+    assert evct_chest_count(sim, 12i32, 64i32, 0i32, FACE_WEST, k_axe) == 1i64
+    assert marrow.sim_has_interned_component(sim, axe_meta)
+    assert evct_chest_count(sim, 2i32, 64i32, 0i32, FACE_WEST, sand) == 5i64
+    assert evct_pending_total(h_box) == 0i64
+
+    provide { marrow.SimHost(sim) } { on_shutdown() }
+}
+
+test "evct_06_full_chest_partial_zero_moved_and_live_raw_key_conservation" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = ecr_new_sim()
+    defer marrow.sim_close(move sim)
+    let cfg: std.sync.Shared<std.sync.Mutex<EvctFaultCfg>> = std.sync.Shared.new_mutex<EvctFaultCfg>(evct_fault_new())
+    defer std.sync.Shared.release_mutex(move cfg)
+
+    let h_box: u64 = hv2_read_box_handle(sim)
+    let sand: resource.ResourceKey = eio_canonical_item_key("minecraft", "sand")
+    let cobble: resource.ResourceKey = eio_canonical_item_key("minecraft", "cobblestone")
+    let h_sand: u64 = content.id_hash_full("minecraft:sand")
+
+    // A. Machine push to full chest (0 -> 1) and faulted chest (4 -> 5), plus pull from (3 -> 4).
+    evct_add_chest(sim, 1i32, 64i32, 0i32, prim.FACE_ALL_MASK, 1u64, 64i64)
+    evct_put_chest_slot(sim, 1i32, 64i32, 0i32, FACE_WEST, 0u64, cobble, 64i64)
+    evct_add_chest(sim, 3i32, 64i32, 0i32, prim.FACE_ALL_MASK, 1u64, 64i64)
+    evct_put_chest_slot(sim, 3i32, 64i32, 0i32, FACE_EAST, 0u64, cobble, 10i64)
+    evct_add_chest(sim, 5i32, 64i32, 0i32, prim.FACE_ALL_MASK, 1u64, 64i64)
+
+    // B. External extract-only PortBus source (10) -> conduit (11) -> chest (12).
+    let k_ext: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 10i32, 64i32, 0i32, FACE_EAST, marrow.PORT_DOMAIN_ITEM)
+    assert marrow.sim_port_register_full(sim, k_ext, EVCT_SLOT_OTHER, marrow.PORT_ACCESS_EXTRACT, h_sand, 0u32, 10i64, 64i64, 0u32)
+    evct_add_chest(sim, 12i32, 64i32, 0i32, prim.FACE_ALL_MASK, 1u64, 64i64)
+
+    // C. Chest (20) -> conduit (21) -> chest (22) (tests rollback when BOTH dst and src insert fail!).
+    evct_add_chest(sim, 20i32, 64i32, 0i32, prim.FACE_ALL_MASK, 1u64, 64i64)
+    evct_put_chest_slot(sim, 20i32, 64i32, 0i32, FACE_EAST, 0u64, sand, 10i64)
+    evct_add_chest(sim, 22i32, 64i32, 0i32, prim.FACE_ALL_MASK, 1u64, 64i64)
+
+    // D. FarmingStation (30) -> chest (31).
+    assert hv2_place(sim, 30i32, 64i32, 0i32, "enderio:farming_station")
+    evct_add_chest(sim, 31i32, 64i32, 0i32, prim.FACE_ALL_MASK, 1u64, 64i64)
+
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let .Some(m0) = eio_place_machine_at(mut bv.live.state, 0i32, 0i32, 64i32, 0i32, content.id_hash_full("enderio:alloy_smelter"), CapacitorSlot.from_kind(.Basic)) else { assert false; return }
+            MachinePool.set_face_io(mut bv.live.state.world.machines, m0, FACE_EAST, .Push)
+            assert resource.Inventory.insert_at(mut bv.live.state.world.machines.out_inv, m0 * MACHINE_OUT_STRIDE, sand, 8i64, false) == 8i64
+
+            let .Some(m4) = eio_place_machine_at(mut bv.live.state, 0i32, 4i32, 64i32, 0i32, content.id_hash_full("enderio:alloy_smelter"), CapacitorSlot.from_kind(.Basic)) else { assert false; return }
+            MachinePool.set_face_io(mut bv.live.state.world.machines, m4, FACE_WEST, .Pull)
+            MachinePool.set_face_io(mut bv.live.state.world.machines, m4, FACE_EAST, .Push)
+            assert resource.Inventory.insert_at(mut bv.live.state.world.machines.out_inv, m4 * MACHINE_OUT_STRIDE, sand, 10i64, false) == 10i64
+
+            assert eio_place_conduit_at(mut bv.live.state, 0i32, 11i32, 64i32, 0i32, content.id_hash_full("enderio:item_conduit")).handled
+            let .Some(b11) = ConduitWorld.bundle_index_at(bv.live.state.conduits, 0i32, graph.pack_pos(11i32, 64i32, 0i32)) else { assert false; return }
+            assert ConduitWorld.set_endpoint(mut bv.live.state.conduits, b11, endpoint_new(b11, FACE_WEST, COND_ITEM, EP_MODE_OUT, 0u8, 0i16, 0u8, 0u8, 0u32))
+            assert ConduitWorld.set_endpoint(mut bv.live.state.conduits, b11, endpoint_new(b11, FACE_EAST, COND_ITEM, EP_MODE_IN, 0u8, 0i16, 0u8, 0u8, 0u32))
+
+            assert eio_place_conduit_at(mut bv.live.state, 0i32, 21i32, 64i32, 0i32, content.id_hash_full("enderio:item_conduit")).handled
+            let .Some(b21) = ConduitWorld.bundle_index_at(bv.live.state.conduits, 0i32, graph.pack_pos(21i32, 64i32, 0i32)) else { assert false; return }
+            assert ConduitWorld.set_endpoint(mut bv.live.state.conduits, b21, endpoint_new(b21, FACE_WEST, COND_ITEM, EP_MODE_OUT, 0u8, 0i16, 0u8, 0u8, 0u32))
+            assert ConduitWorld.set_endpoint(mut bv.live.state.conduits, b21, endpoint_new(b21, FACE_EAST, COND_ITEM, EP_MODE_IN, 0u8, 0i16, 0u8, 0u8, 0u32))
+
+            bv.ext.farms[0u64].outputs[0u64] = storage.SlotStack.new(h_sand, 9i32, 64i32, 0u32)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    let k_c11_w: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 11i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ITEM)
+    let k_c21_w: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 21i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ITEM)
+
+    // 1. Simulate full `server_cmd` ring: `insert_cap = 0`, `extract_cap = 0` on commit.
+    std.sync.Shared.with_mutex<EvctFaultCfg, ()>(cfg, |mut c: EvctFaultCfg| {
+        c.insert_cap = 0i64
+        c.extract_cap = 0i64
+    })
+    provide { marrow.SimHost(sim) } {
+        provide { EvctFaultWorldWrite(sim, cfg) } {
+            let _: u64 = on_server_tick()
+        }
+    }
+    assert evct_chest_count(sim, 3i32, 64i32, 0i32, FACE_EAST, cobble) == 10i64
+    assert evct_chest_total(sim, 5i32, 64i32, 0i32, FACE_WEST) == 0i64
+    assert evct_chest_total(sim, 12i32, 64i32, 0i32, FACE_WEST) == 0i64
+    assert epbt_port_amount(sim, k_ext) + epbt_port_amount(sim, k_c11_w) == 10i64
+    assert evct_chest_count(sim, 20i32, 64i32, 0i32, FACE_EAST, sand) == 10i64
+    assert evct_chest_total(sim, 22i32, 64i32, 0i32, FACE_WEST) == 0i64
+    assert evct_chest_total(sim, 31i32, 64i32, 0i32, FACE_WEST) == 0i64
+
+    // 2. Partial commit: `insert_cap = 0` while `extract_cap = 3` (forces rollback failure on C!).
+    std.sync.Shared.with_mutex<EvctFaultCfg, ()>(cfg, |mut c: EvctFaultCfg| {
+        c.insert_cap = 0i64
+        c.extract_cap = 3i64
+    })
+    provide { marrow.SimHost(sim) } {
+        provide { EvctFaultWorldWrite(sim, cfg) } {
+            let _: u64 = on_server_tick()
+        }
+    }
+    assert evct_chest_count(sim, 3i32, 64i32, 0i32, FACE_EAST, cobble) == 7i64
+    assert evct_chest_count(sim, 20i32, 64i32, 0i32, FACE_EAST, sand) + epbt_port_amount(sim, k_c21_w) + evct_chest_count(sim, 22i32, 64i32, 0i32, FACE_WEST, sand) == 10i64
+    assert epbt_port_amount(sim, k_ext) + epbt_port_amount(sim, k_c11_w) + evct_chest_count(sim, 12i32, 64i32, 0i32, FACE_WEST, sand) == 10i64
+
+    // 3. Partial commit: `insert_cap = 2`, `extract_cap = 1`.
+    std.sync.Shared.with_mutex<EvctFaultCfg, ()>(cfg, |mut c: EvctFaultCfg| {
+        c.insert_cap = 2i64
+        c.extract_cap = 1i64
+    })
+    provide { marrow.SimHost(sim) } {
+        provide { EvctFaultWorldWrite(sim, cfg) } {
+            let _: u64 = on_server_tick()
+        }
+    }
+    assert evct_chest_count(sim, 5i32, 64i32, 0i32, FACE_WEST, sand) == 2i64
+    assert evct_chest_count(sim, 3i32, 64i32, 0i32, FACE_EAST, cobble) == 6i64
+    assert evct_chest_count(sim, 31i32, 64i32, 0i32, FACE_WEST, sand) == 2i64
+    assert epbt_port_amount(sim, k_ext) + epbt_port_amount(sim, k_c11_w) + evct_chest_count(sim, 12i32, 64i32, 0i32, FACE_WEST, sand) == 10i64
+    assert evct_chest_count(sim, 20i32, 64i32, 0i32, FACE_EAST, sand) + epbt_port_amount(sim, k_c21_w) + evct_chest_count(sim, 22i32, 64i32, 0i32, FACE_WEST, sand) == 10i64
+
+    // Check exact machine and farm remainders after step 3.
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let .Some(m0) = eio_machine_index_at(bv.live.state, 0i32, 0i32, 64i32, 0i32) else { assert false; return }
+            let .Some(m4) = eio_machine_index_at(bv.live.state, 0i32, 4i32, 64i32, 0i32) else { assert false; return }
+            assert MachinePool.count_output(bv.live.state.world.machines, m0, sand) == 8i64
+            assert MachinePool.count_output(bv.live.state.world.machines, m4, sand) == 8i64
+            assert MachinePool.get_input(bv.live.state.world.machines, m4, 0u64).amount == 4i64
+            assert bv.ext.farms[0u64].outputs[0u64].count == 7i32
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    // 4. Clear faults and verify every single item drains cleanly with exact conservation.
+    std.sync.Shared.with_mutex<EvctFaultCfg, ()>(cfg, |mut c: EvctFaultCfg| {
+        c.insert_cap = -1i64
+        c.extract_cap = -1i64
+    })
+    let t: u32 = 0u32
+    while t < 6u32 {
+        provide { marrow.SimHost(sim) } {
+            provide { EvctFaultWorldWrite(sim, cfg) } {
+                let _: u64 = on_server_tick()
+            }
+        }
+        t += 1u32
+    }
+    assert evct_chest_count(sim, 1i32, 64i32, 0i32, FACE_WEST, cobble) == 64i64
+    assert evct_chest_count(sim, 3i32, 64i32, 0i32, FACE_EAST, cobble) == 0i64
+    assert evct_chest_count(sim, 5i32, 64i32, 0i32, FACE_WEST, sand) == 10i64
+    assert evct_chest_count(sim, 12i32, 64i32, 0i32, FACE_WEST, sand) == 10i64
+    assert evct_chest_count(sim, 22i32, 64i32, 0i32, FACE_WEST, sand) == 10i64
+    assert evct_chest_count(sim, 31i32, 64i32, 0i32, FACE_WEST, sand) == 9i64
+    assert epbt_port_amount(sim, k_ext) == 0i64
+    assert epbt_port_amount(sim, k_c11_w) == 0i64
+    assert epbt_port_amount(sim, k_c21_w) == 0i64
+    assert evct_pending_total(h_box) == 0i64
+
+    // 4b. Destination-only insert failure rolls extracted items straight back into source chest (20).
+    evct_put_chest_slot(sim, 20i32, 64i32, 0i32, FACE_EAST, 0u64, sand, 4i64)
+    std.sync.Shared.with_mutex<EvctFaultCfg, ()>(cfg, |mut c: EvctFaultCfg| {
+        c.insert_cap = 0i64
+        c.extract_cap = -1i64
+        c.filter_insert_x = true
+        c.target_x = 22i32
+    })
+    provide { marrow.SimHost(sim) } {
+        provide { EvctFaultWorldWrite(sim, cfg) } {
+            let _: u64 = on_server_tick()
+        }
+    }
+    assert evct_chest_count(sim, 20i32, 64i32, 0i32, FACE_EAST, sand) == 4i64
+    assert evct_chest_count(sim, 22i32, 64i32, 0i32, FACE_WEST, sand) == 10i64
+    assert epbt_port_amount(sim, k_c21_w) == 0i64
+    std.sync.Shared.with_mutex<EvctFaultCfg, ()>(cfg, |mut c: EvctFaultCfg| {
+        c.filter_insert_x = false
+        c.target_x = 0i32
+        c.insert_cap = -1i64
+    })
+
+    // 5. StoneworksFactory partial (2) and 0-moved conservation (including staged backlog).
+    let sh: StoneworksHashes = stoneworks_hashes()
+    let sw: StoneworksFactory = StoneworksFactory.new()
+    sw.auto_eject_mask = prim.FACE_BIT_EAST
+    sw.out_hash[0u64] = sh.cobblestone
+    sw.out_count[0u64] = 6i64
+    let k_sw_c: resource.ResourceKey = stoneworks_item_port_key(sh.cobblestone)
+    let k_sw_self: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 40i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ITEM)
+    evct_add_chest(sim, 41i32, 64i32, 0i32, prim.FACE_ALL_MASK, 1u64, 64i64)
+    provide { marrow.SimHost(sim) } {
+        assert stoneworks_register_ports(sw, 0i32, 40i32, 64i32, 0i32) == 2u64
+        assert marrow.WorldWrite.port_insert(0i32, 40i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ITEM, k_sw_c.bits, 0u32, 4i64, false) == 4i64
+    }
+    std.sync.Shared.with_mutex<EvctFaultCfg, ()>(cfg, |mut c: EvctFaultCfg| { c.insert_cap = 0i64 })
+    provide { marrow.SimHost(sim) } {
+        provide { EvctFaultWorldWrite(sim, cfg) } {
+            let _: (i64, i64) = step_stoneworks_portbus(mut sw, 0i32, 40i32, 64i32, 0i32)
+        }
+    }
+    assert evct_chest_count(sim, 41i32, 64i32, 0i32, FACE_WEST, k_sw_c) == 0i64
+    assert epbt_port_amount(sim, k_sw_self) + sw.out_count[0u64] == 10i64
+
+    std.sync.Shared.with_mutex<EvctFaultCfg, ()>(cfg, |mut c: EvctFaultCfg| { c.insert_cap = 2i64 })
+    provide { marrow.SimHost(sim) } {
+        provide { EvctFaultWorldWrite(sim, cfg) } {
+            let _: (i64, i64) = step_stoneworks_portbus(mut sw, 0i32, 40i32, 64i32, 0i32)
+        }
+    }
+    assert evct_chest_count(sim, 41i32, 64i32, 0i32, FACE_WEST, k_sw_c) == 2i64
+    assert epbt_port_amount(sim, k_sw_self) + sw.out_count[0u64] == 8i64
+
+    // 6. Live-style raw `xxh64` host: emits canonical raw 64-bit hash (for both top nibble >= 8
+    //    and top nibble 0..7) and refuses to fall back to a folded 28-bit key when the live host
+    //    rejects an unregistered raw hash.
+    let raw_hi: u64 = 0xF123_4567_89AB_CDEFu64
+    let raw_lo: u64 = 0x0123_4567_89AB_CDEFu64
+    let raw_unreg: u64 = 0x3123_4567_89AB_CDEFu64
+    let empty_map: Map<u64, u64> = Map.new<u64, u64>()
+    let empty_comp: component.ComponentInternTable = component.ComponentInternTable.new()
+    std.sync.Shared.with_mutex<EvctFaultCfg, ()>(cfg, |mut c: EvctFaultCfg| {
+        c.live_raw_mode = true
+        c.live_raw_reject_key = raw_unreg
+        c.live_raw_last_key = 0u64
+        c.live_raw_moved = 0i64
+    })
+    provide { marrow.SimHost(sim) } {
+        provide { EvctFaultWorldWrite(sim, cfg) } {
+            assert ehk_vanilla_port_insert_item(empty_map, empty_comp, 0i32, 50i32, 64i32, 0i32, FACE_WEST, raw_hi, 0u32, 3i64, 64i64, false) == 3i64
+            let k1: u64 = std.sync.Shared.with_mutex<EvctFaultCfg, u64>(cfg, |mut c: EvctFaultCfg| -> u64 { c.live_raw_last_key })
+            assert k1 == raw_hi
+
+            assert ehk_vanilla_port_insert_item(empty_map, empty_comp, 0i32, 50i32, 64i32, 0i32, FACE_WEST, raw_lo, 0u32, 2i64, 64i64, false) == 2i64
+            let k2: u64 = std.sync.Shared.with_mutex<EvctFaultCfg, u64>(cfg, |mut c: EvctFaultCfg| -> u64 { c.live_raw_last_key })
+            assert k2 == raw_lo
+
+            assert ehk_vanilla_port_insert_item(empty_map, empty_comp, 0i32, 50i32, 64i32, 0i32, FACE_WEST, raw_unreg, 0u32, 2i64, 64i64, false) == 0i64
+            let m3: i64 = std.sync.Shared.with_mutex<EvctFaultCfg, i64>(cfg, |mut c: EvctFaultCfg| -> i64 { c.live_raw_moved })
+            assert m3 == 5i64
+
+            // `FACE_NONE` and `META_ID_INVALID` are rejected cleanly.
+            assert ehk_vanilla_port_insert_item(empty_map, empty_comp, 0i32, 50i32, 64i32, 0i32, mesh.FACE_NONE, raw_hi, 0u32, 1i64, 64i64, false) == 0i64
+            assert ehk_vanilla_port_insert_item(empty_map, empty_comp, 0i32, 50i32, 64i32, 0i32, FACE_WEST, raw_hi, EHK_META_ID_INVALID, 1i64, 64i64, false) == 0i64
+            assert ehk_vanilla_port_extract_item(0i32, 50i32, 64i32, 0i32, FACE_WEST, resource.key_from_bits(raw_hi), 7u32, 1i64, false) == 0i64
+        }
+    }
+
+    provide { marrow.SimHost(sim) } { on_shutdown() }
+}
+
+test "evct_07_non_item_ports_and_live_folded_fail_closed" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = ecr_new_sim()
+    defer marrow.sim_close(move sim)
+    let cfg: std.sync.Shared<std.sync.Mutex<EvctFaultCfg>> = std.sync.Shared.new_mutex<EvctFaultCfg>(evct_fault_new())
+    defer std.sync.Shared.release_mutex(move cfg)
+
+    let h_box: u64 = hv2_read_box_handle(sim)
+    let h_cond: u64 = content.id_hash_full("enderio:conductive_alloy_ingot")
+    let h_ener: u64 = content.id_hash_full("enderio:energetic_alloy_ingot")
+    let h_reds: u64 = content.id_hash_full("enderio:redstone_alloy_ingot")
+    let h_axe: u64 = content.id_hash_full("enderio:dark_steel_axe")
+    // Confirm real canonical hashes land on `.Fluid` (1), `.Chemical` (2), and `.Energy` (3) nibbles.
+    assert resource.key_kind_raw(resource.key_from_bits(h_cond)) == resource.kind_to_u8(.Fluid)
+    assert resource.key_kind_raw(resource.key_from_bits(h_ener)) == resource.kind_to_u8(.Chemical)
+    assert resource.key_kind_raw(resource.key_from_bits(h_reds)) == resource.kind_to_u8(.Energy)
+
+    let k_cond: resource.ResourceKey = eio_canonical_item_key("enderio", "conductive_alloy_ingot")
+    let k_ener: resource.ResourceKey = eio_canonical_item_key("enderio", "energetic_alloy_ingot")
+    let k_reds: resource.ResourceKey = eio_canonical_item_key("enderio", "redstone_alloy_ingot")
+
+    // Non-item-only SimStoragePorts:
+    // (1, 64, 0) empty Fluid, (5, 64, 0) empty Chemical, (9, 64, 0) empty Energy,
+    // (13, 64, 0) Fluid with raw-hash-looking slot 0 and empty slot 1,
+    // (21, 64, 0) empty Fluid next to FarmingStation (20, 64, 0),
+    // (32, 64, 0) empty Fluid next to item conduit (31, 64, 0) fed by chest (30, 64, 0).
+    marrow.sim_add_storage_port(sim, 0i32, 1i32, 64i32, 0i32, prim.FACE_ALL_MASK, resource.kind_mask_bit(.Fluid), 2u64, 1000i64)
+    marrow.sim_add_storage_port(sim, 0i32, 5i32, 64i32, 0i32, prim.FACE_ALL_MASK, resource.kind_mask_bit(.Chemical), 2u64, 1000i64)
+    marrow.sim_add_storage_port(sim, 0i32, 9i32, 64i32, 0i32, prim.FACE_ALL_MASK, resource.kind_mask_bit(.Energy), 2u64, 1000i64)
+    marrow.sim_add_storage_port(sim, 0i32, 13i32, 64i32, 0i32, prim.FACE_ALL_MASK, resource.kind_mask_bit(.Fluid), 2u64, 1000i64)
+    let raw_fluid_s0: resource.ResourceKey = resource.key_from_bits(0x1AAA_BBBB_CCCC_DDDDu64)
+    evct_put_chest_slot(sim, 13i32, 64i32, 0i32, FACE_WEST, 0u64, raw_fluid_s0, 10i64)
+
+    assert hv2_place(sim, 20i32, 64i32, 0i32, "enderio:farming_station")
+    marrow.sim_add_storage_port(sim, 0i32, 21i32, 64i32, 0i32, prim.FACE_ALL_MASK, resource.kind_mask_bit(.Fluid), 2u64, 1000i64)
+
+    evct_add_chest(sim, 30i32, 64i32, 0i32, prim.FACE_ALL_MASK, 2u64, 64i64)
+    evct_put_chest_slot(sim, 30i32, 64i32, 0i32, FACE_EAST, 0u64, k_cond, 4i64)
+    assert hv2_place(sim, 31i32, 64i32, 0i32, "enderio:item_conduit")
+    marrow.sim_add_storage_port(sim, 0i32, 32i32, 64i32, 0i32, prim.FACE_ALL_MASK, resource.kind_mask_bit(.Fluid), 2u64, 1000i64)
+
+    let axe_meta: u32 = 0u32
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let .Some(am) = eio_intern_energy_meta(mut bv.live.host.components, 3_000i64) else { assert false; return }
+            axe_meta = am
+
+            let .Some(m0) = eio_place_machine_at(mut bv.live.state, 0i32, 0i32, 64i32, 0i32, content.id_hash_full("enderio:alloy_smelter"), CapacitorSlot.from_kind(.Basic)) else { assert false; return }
+            MachinePool.set_face_io(mut bv.live.state.world.machines, m0, FACE_EAST, .Push)
+            assert resource.Inventory.insert_at(mut bv.live.state.world.machines.out_inv, m0 * MACHINE_OUT_STRIDE, k_cond, 4i64, false) == 4i64
+
+            let .Some(m4) = eio_place_machine_at(mut bv.live.state, 0i32, 4i32, 64i32, 0i32, content.id_hash_full("enderio:alloy_smelter"), CapacitorSlot.from_kind(.Basic)) else { assert false; return }
+            MachinePool.set_face_io(mut bv.live.state.world.machines, m4, FACE_EAST, .Push)
+            assert resource.Inventory.insert_at(mut bv.live.state.world.machines.out_inv, m4 * MACHINE_OUT_STRIDE, k_ener, 4i64, false) == 4i64
+
+            let .Some(m8) = eio_place_machine_at(mut bv.live.state, 0i32, 8i32, 64i32, 0i32, content.id_hash_full("enderio:alloy_smelter"), CapacitorSlot.from_kind(.Basic)) else { assert false; return }
+            MachinePool.set_face_io(mut bv.live.state.world.machines, m8, FACE_EAST, .Push)
+            assert resource.Inventory.insert_at(mut bv.live.state.world.machines.out_inv, m8 * MACHINE_OUT_STRIDE, k_reds, 4i64, false) == 4i64
+
+            let .Some(m12) = eio_place_machine_at(mut bv.live.state, 0i32, 12i32, 64i32, 0i32, content.id_hash_full("enderio:alloy_smelter"), CapacitorSlot.from_kind(.Basic)) else { assert false; return }
+            MachinePool.set_face_io(mut bv.live.state.world.machines, m12, FACE_EAST, .Push)
+            assert resource.Inventory.insert_at(mut bv.live.state.world.machines.out_inv, m12 * MACHINE_OUT_STRIDE, k_cond, 4i64, false) == 4i64
+
+            bv.ext.farms[0u64].outputs[0u64] = storage.SlotStack.new(h_cond, 4i32, 64i32, 0u32)
+
+            // Explicitly configure conduit (31) EAST as EP_MODE_IN facing the fluid-only port.
+            let .Some(b31) = ConduitWorld.bundle_index_at(bv.live.state.conduits, 0i32, graph.pack_pos(31i32, 64i32, 0i32)) else { assert false; return }
+            assert ConduitWorld.set_endpoint(mut bv.live.state.conduits, b31, endpoint_new(b31, FACE_WEST, COND_ITEM, EP_MODE_OUT, 0u8, 0i16, 0u8, 0u8, 0u32))
+            assert ConduitWorld.set_endpoint(mut bv.live.state.conduits, b31, endpoint_new(b31, FACE_EAST, COND_ITEM, EP_MODE_IN, 0u8, 0i16, 0u8, 0u8, 0u32))
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    provide { marrow.SimHost(sim) } {
+        let _: u64 = on_server_tick()
+    }
+    assert evct_chest_total(sim, 1i32, 64i32, 0i32, FACE_WEST) == 0i64
+    assert evct_chest_total(sim, 5i32, 64i32, 0i32, FACE_WEST) == 0i64
+    assert evct_chest_total(sim, 9i32, 64i32, 0i32, FACE_WEST) == 0i64
+    assert evct_chest_total(sim, 13i32, 64i32, 0i32, FACE_WEST) == 10i64
+    assert evct_chest_total(sim, 21i32, 64i32, 0i32, FACE_WEST) == 0i64
+    assert evct_chest_total(sim, 32i32, 64i32, 0i32, FACE_WEST) == 0i64
+    assert evct_chest_count(sim, 30i32, 64i32, 0i32, FACE_EAST, k_cond) == 4i64
+
+    // Live-style non-item port with populated raw-hash slot 0 (at x=13) and empty non-item slot 1:
+    // raw probe succeeds, `.Item` probe returns 0 -> all plain item inserts must fail closed.
+    let raw_hi: u64 = 0xF123_4567_89AB_CDEFu64
+    let packed_only: resource.ResourceKey = resource.key_new(.Item, 103u32, 0u32)
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.ext.farms[0u64].outputs[0u64].count == 4i32
+            let .Some(m0) = eio_machine_index_at(bv.live.state, 0i32, 0i32, 64i32, 0i32) else { assert false; return }
+            let .Some(m4) = eio_machine_index_at(bv.live.state, 0i32, 4i32, 64i32, 0i32) else { assert false; return }
+            let .Some(m8) = eio_machine_index_at(bv.live.state, 0i32, 8i32, 64i32, 0i32) else { assert false; return }
+            let .Some(m12) = eio_machine_index_at(bv.live.state, 0i32, 12i32, 64i32, 0i32) else { assert false; return }
+            assert MachinePool.count_output(bv.live.state.world.machines, m0, k_cond) == 4i64
+            assert MachinePool.count_output(bv.live.state.world.machines, m4, k_ener) == 4i64
+            assert MachinePool.count_output(bv.live.state.world.machines, m8, k_reds) == 4i64
+            assert MachinePool.count_output(bv.live.state.world.machines, m12, k_cond) == 4i64
+
+            std.sync.Shared.with_mutex<EvctFaultCfg, ()>(cfg, |mut c: EvctFaultCfg| {
+                c.live_raw_mode = true
+                c.live_raw_non_item = true
+                c.commit_calls = 0u32
+                c.events.clear()
+            })
+            provide { marrow.SimHost(sim) } {
+                provide { EvctFaultWorldWrite(sim, cfg) } {
+                    assert ehk_vanilla_port_insert_item(bv.live.state.raw_item_hashes, bv.live.host.components, 0i32, 13i32, 64i32, 0i32, FACE_WEST, raw_hi, 0u32, 2i64, 64i64, false) == 0i64
+                    assert ehk_vanilla_port_insert_item(bv.live.state.raw_item_hashes, bv.live.host.components, 0i32, 13i32, 64i32, 0i32, FACE_WEST, h_cond, 0u32, 2i64, 64i64, false) == 0i64
+                    assert ehk_vanilla_port_insert_item(bv.live.state.raw_item_hashes, bv.live.host.components, 0i32, 13i32, 64i32, 0i32, FACE_WEST, h_ener, 0u32, 2i64, 64i64, false) == 0i64
+                    assert ehk_vanilla_port_insert_item(bv.live.state.raw_item_hashes, bv.live.host.components, 0i32, 13i32, 64i32, 0i32, FACE_WEST, h_reds, 0u32, 2i64, 64i64, false) == 0i64
+                }
+            }
+
+            // Live-style item port: folded-only plain and stateful inserts must fail closed
+            // (0 moved, 0 component_intern, 0 commits) while canonical raw plain inserts succeed.
+            std.sync.Shared.with_mutex<EvctFaultCfg, ()>(cfg, |mut c: EvctFaultCfg| {
+                c.live_raw_non_item = false
+                c.commit_calls = 0u32
+                c.live_raw_moved = 0i64
+                c.events.clear()
+            })
+            provide { marrow.SimHost(sim) } {
+                provide { EvctFaultWorldWrite(sim, cfg) } {
+                    assert ehk_vanilla_port_insert_item(bv.live.state.raw_item_hashes, bv.live.host.components, 0i32, 50i32, 64i32, 0i32, FACE_WEST, packed_only.bits, 0u32, 3i64, 64i64, false) == 0i64
+                    assert ehk_vanilla_port_insert_plain(bv.live.state.raw_item_hashes, 0i32, 50i32, 64i32, 0i32, FACE_WEST, 0u64, packed_only.bits, 3i64, 64i64, false) == 0i64
+                    assert ehk_vanilla_port_insert_item(bv.live.state.raw_item_hashes, bv.live.host.components, 0i32, 50i32, 64i32, 0i32, FACE_WEST, h_axe, axe_meta, 1i64, 1i64, true) == 0i64
+                    assert ehk_vanilla_port_insert_item(bv.live.state.raw_item_hashes, bv.live.host.components, 0i32, 50i32, 64i32, 0i32, FACE_WEST, h_axe, axe_meta, 1i64, 1i64, false) == 0i64
+                    assert ehk_vanilla_port_insert_item(bv.live.state.raw_item_hashes, bv.live.host.components, 0i32, 50i32, 64i32, 0i32, FACE_WEST, h_cond, 42u32, 1i64, 64i64, false) == 0i64
+                    assert evct_find_event(cfg, EVCT_EV_INTERN) is .None
+                    let commits_before: u32 = std.sync.Shared.with_mutex<EvctFaultCfg, u32>(cfg, |mut c: EvctFaultCfg| -> u32 { c.commit_calls })
+                    assert commits_before == 0u32
+
+                    assert ehk_vanilla_port_insert_item(bv.live.state.raw_item_hashes, bv.live.host.components, 0i32, 50i32, 64i32, 0i32, FACE_WEST, k_cond.bits, 0u32, 2i64, 64i64, false) == 2i64
+                    let sent_k: u64 = std.sync.Shared.with_mutex<EvctFaultCfg, u64>(cfg, |mut c: EvctFaultCfg| -> u64 { c.live_raw_last_key })
+                    assert sent_k == h_cond
+                }
+            }
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    provide { marrow.SimHost(sim) } { on_shutdown() }
+}
+
+test "evct_08_stoneworks_staged_validation_and_rollback_overflow" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = ecr_new_sim()
+    defer marrow.sim_close(move sim)
+    let cfg: std.sync.Shared<std.sync.Mutex<EvctFaultCfg>> = std.sync.Shared.new_mutex<EvctFaultCfg>(evct_fault_new())
+    defer std.sync.Shared.release_mutex(move cfg)
+
+    let h_box: u64 = hv2_read_box_handle(sim)
+    let sh: StoneworksHashes = stoneworks_hashes()
+    let k_cobble: resource.ResourceKey = stoneworks_item_port_key(sh.cobblestone)
+
+    // 1. Invalid staged `sv.resource_hash` values are all rejected (0 moved, untouched on `sv`).
+    let bad_keys: [u64; 4] = [
+        resource.key_new(.Item, 103u32, EHK_META_ID_INVALID).bits,
+        resource.key_new(.Fluid, 1u32, 0u32).bits,
+        resource.key_new(.Item, 103u32, 42u32).bits,
+        resource.key_with_meta(k_cobble, 42u32).bits,
+    ]
+    let bi: u64 = 0u64
+    while bi < 4u64 {
+        let bx: i32 = (bi.to_i32()) * 4i32
+        let sw_b: StoneworksFactory = StoneworksFactory.new()
+        sw_b.auto_eject_mask = prim.FACE_BIT_EAST
+        let k_sv: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, bx, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ITEM)
+        assert marrow.sim_port_register_full(sim, k_sv, HV2_SLOT_EIO, marrow.PORT_ACCESS_BOTH, bad_keys[bi], 0u32, 3i64, 64i64, 0u32)
+        evct_add_chest(sim, bx + 1i32, 64i32, 0i32, prim.FACE_ALL_MASK, 4u64, 64i64)
+        provide { marrow.SimHost(sim) } {
+            let _: (i64, i64) = step_stoneworks_portbus(mut sw_b, 0i32, bx, 64i32, 0i32)
+        }
+        assert evct_chest_total(sim, bx + 1i32, 64i32, 0i32, FACE_WEST) == 0i64
+        assert epbt_port_amount(sim, k_sv) == 3i64
+        bi += 1u64
+    }
+
+    // 2. Live-style host rejects staged unknown packed-only key on StoneworksFactory.
+    let k_unk: resource.ResourceKey = resource.key_new(.Item, 103u32, 0u32)
+    let sw_u: StoneworksFactory = StoneworksFactory.new()
+    sw_u.auto_eject_mask = prim.FACE_BIT_EAST
+    let k_sv_u: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 20i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ITEM)
+    assert marrow.sim_port_register_full(sim, k_sv_u, HV2_SLOT_EIO, marrow.PORT_ACCESS_BOTH, k_unk.bits, 0u32, 5i64, 64i64, 0u32)
+    std.sync.Shared.with_mutex<EvctFaultCfg, ()>(cfg, |mut c: EvctFaultCfg| {
+        c.live_raw_mode = true
+        c.live_raw_moved = 0i64
+    })
+    provide { marrow.SimHost(sim) } {
+        provide { EvctFaultWorldWrite(sim, cfg) } {
+            let _: (i64, i64) = step_stoneworks_portbus(mut sw_u, 0i32, 20i32, 64i32, 0i32)
+        }
+    }
+    assert epbt_port_amount(sim, k_sv_u) == 5i64
+    assert std.sync.Shared.with_mutex<EvctFaultCfg, i64>(cfg, |mut c: EvctFaultCfg| -> i64 { c.live_raw_moved }) == 0i64
+    std.sync.Shared.with_mutex<EvctFaultCfg, ()>(cfg, |mut c: EvctFaultCfg| { c.live_raw_mode = false })
+
+    // 3. Standalone wrapper refuses extracting from an extract-only `sv`.
+    let sw_ro: StoneworksFactory = StoneworksFactory.new()
+    sw_ro.auto_eject_mask = prim.FACE_BIT_EAST
+    let k_sv_ro: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 30i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ITEM)
+    assert marrow.sim_port_register_full(sim, k_sv_ro, EVCT_SLOT_OTHER, marrow.PORT_ACCESS_EXTRACT, k_cobble.bits, 0u32, 7i64, 64i64, 0u32)
+    evct_add_chest(sim, 31i32, 64i32, 0i32, prim.FACE_ALL_MASK, 2u64, 64i64)
+    provide { marrow.SimHost(sim) } {
+        let _: (i64, i64) = step_stoneworks_portbus(mut sw_ro, 0i32, 30i32, 64i32, 0i32)
+    }
+    assert epbt_port_amount(sim, k_sv_ro) == 7i64
+    assert evct_chest_total(sim, 31i32, 64i32, 0i32, FACE_WEST) == 0i64
+
+    // 4. Live-box `ehk_step_stoneworks_portbus_at` pushes rollback overflow into `pending_reclaim`
+    //    when `sv` is extract-only/unowned, `sw` output buffer is full, and commit returns 0.
+    let k_sv_ov: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 40i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ITEM)
+    assert marrow.sim_port_register_full(sim, k_sv_ov, EVCT_SLOT_OTHER, marrow.PORT_ACCESS_EXTRACT, k_cobble.bits, 0u32, 6i64, 64i64, 0u32)
+    assert hv2_place(sim, 40i32, 64i32, 0i32, "enderio:stoneworks_factory")
+    evct_add_chest(sim, 41i32, 64i32, 0i32, prim.FACE_ALL_MASK, 2u64, 64i64)
+    std.sync.Shared.with_mutex<EvctFaultCfg, ()>(cfg, |mut c: EvctFaultCfg| { c.insert_cap = 0i64 })
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            bv.stoneworks[0u64].auto_eject_mask = prim.FACE_BIT_EAST
+            let oi: u64 = 0u64
+            while oi < STONEWORKS_OUTPUT_SLOTS {
+                bv.stoneworks[0u64].out_hash[oi] = sh.glass
+                bv.stoneworks[0u64].out_count[oi] = 64i64
+                oi += 1u64
+            }
+            let dp: world_pool.DimPos = world_pool.DimPos.new(0i32, 40i32, 64i32, 0i32)
+            provide { marrow.SimHost(sim) } {
+                provide { EvctFaultWorldWrite(sim, cfg) } {
+                    let _: (i64, i64) = ehk_step_stoneworks_portbus_at(mut bv, 0u64, dp)
+                }
+            }
+            let pend: i64 = 0i64
+            let pi: u64 = 0u64
+            while pi < bv.pending_reclaim.len() {
+                if bv.pending_reclaim[pi].resource_hash == k_cobble.bits {
+                    pend += bv.pending_reclaim[pi].amount
+                }
+                pi += 1u64
+            }
+            assert epbt_port_amount(sim, k_sv_ov) + pend == 6i64
+            assert pend == 6i64
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    // 5. Standalone wrapper falls back to `drop_item` when `port_insert`, `port_sync_state`,
+    //    `storage_transfer` commit all fail and `sw` is completely full.
+    hv2_clear_drops(sim)
+    let sw_dr: StoneworksFactory = StoneworksFactory.new()
+    sw_dr.auto_eject_mask = prim.FACE_BIT_EAST
+    let di: u64 = 0u64
+    while di < STONEWORKS_OUTPUT_SLOTS {
+        sw_dr.out_hash[di] = sh.glass
+        sw_dr.out_count[di] = 64i64
+        di += 1u64
+    }
+    let k_sv_dr: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 50i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ITEM)
+    assert marrow.sim_port_register_full(sim, k_sv_dr, HV2_SLOT_EIO, marrow.PORT_ACCESS_BOTH, k_cobble.bits, 0u32, 5i64, 64i64, 0u32)
+    evct_add_chest(sim, 51i32, 64i32, 0i32, prim.FACE_ALL_MASK, 2u64, 64i64)
+    std.sync.Shared.with_mutex<EvctFaultCfg, ()>(cfg, |mut c: EvctFaultCfg| {
+        c.insert_cap = 0i64
+        c.deny_port_insert = true
+        c.deny_port_sync = true
+    })
+    provide { marrow.SimHost(sim) } {
+        provide { EvctFaultWorldWrite(sim, cfg) } {
+            let _: (i64, i64) = step_stoneworks_portbus(mut sw_dr, 0i32, 50i32, 64i32, 0i32)
+        }
+    }
+    assert epbt_port_amount(sim, k_sv_dr) == 0i64
+    assert ecr_find_drop_amount(sim, k_cobble.bits) == 5i64
+
+    provide { marrow.SimHost(sim) } { on_shutdown() }
+}
+
+test "evct_09_stateful_rollback_mirror_extract_limited_and_echo_gen" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = ecr_new_sim()
+    defer marrow.sim_close(move sim)
+    let cfg: std.sync.Shared<std.sync.Mutex<EvctFaultCfg>> = std.sync.Shared.new_mutex<EvctFaultCfg>(evct_fault_new())
+    defer std.sync.Shared.release_mutex(move cfg)
+
+    let h_box: u64 = hv2_read_box_handle(sim)
+    let sand: resource.ResourceKey = eio_canonical_item_key("minecraft", "sand")
+    let cobble: resource.ResourceKey = eio_canonical_item_key("minecraft", "cobblestone")
+    let h_axe: u64 = content.id_hash_full("enderio:dark_steel_axe")
+    let axe_base: resource.ResourceKey = eio_canonical_item_key("enderio", "dark_steel_axe")
+
+    // 1. Extract-side `LimitedItem(sand, 3)` must NOT cap against destination count (already 5),
+    //    while still blocking non-matching `cobblestone`.
+    evct_add_chest(sim, 0i32, 64i32, 0i32, prim.FACE_ALL_MASK, 4u64, 64i64)
+    evct_put_chest_slot(sim, 0i32, 64i32, 0i32, FACE_EAST, 0u64, sand, 10i64)
+    evct_put_chest_slot(sim, 0i32, 64i32, 0i32, FACE_EAST, 1u64, cobble, 4i64)
+    evct_add_chest(sim, 2i32, 64i32, 0i32, prim.FACE_ALL_MASK, 4u64, 64i64)
+    evct_put_chest_slot(sim, 2i32, 64i32, 0i32, FACE_WEST, 0u64, sand, 5i64)
+    assert hv2_place(sim, 1i32, 64i32, 0i32, "enderio:item_conduit")
+
+    // 2. Stateful rollback target chest at (10, 64, 0) and conduit endpoint at (11, 64, 0).
+    evct_add_chest(sim, 10i32, 64i32, 0i32, prim.FACE_ALL_MASK, 4u64, 64i64)
+    assert hv2_place(sim, 11i32, 64i32, 0i32, "enderio:item_conduit")
+    let k_c11_w: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 11i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ITEM)
+
+    // 3. Auto-connected (bidirectional) conduit (21) between chest (20) and chest (22) to verify
+    //    `last_pull_nb_gen` updates when `net_taken > 0` even if `put == 0`.
+    evct_add_chest(sim, 20i32, 64i32, 0i32, prim.FACE_ALL_MASK, 2u64, 64i64)
+    evct_put_chest_slot(sim, 20i32, 64i32, 0i32, FACE_EAST, 0u64, sand, 6i64)
+    evct_add_chest(sim, 22i32, 64i32, 0i32, prim.FACE_ALL_MASK, 2u64, 64i64)
+    assert hv2_place(sim, 21i32, 64i32, 0i32, "enderio:item_conduit")
+
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            // Cleanup check: `id28 < 65_536` with `low32 >= 65_536` (not in `components`) stays raw.
+            assert ehk_vanilla_key_is_raw(bv.live.state.raw_item_hashes, bv.live.host.components, 0x0000_0001_8000_1234u64, 0u32)
+            assert !ehk_vanilla_key_is_raw(bv.live.state.raw_item_hashes, bv.live.host.components, 0x0000_0001_0000_002Au64, 0u32)
+
+            let .Some(b1) = ConduitWorld.bundle_index_at(bv.live.state.conduits, 0i32, graph.pack_pos(1i32, 64i32, 0i32)) else { assert false; return }
+            let fl: ConduitFilter = ConduitFilter.limited()
+            assert ConduitFilter.add_limited(mut fl, sand, 3i64)
+            let fl_id: u32 = ConduitWorld.add_conduit_filter(mut bv.live.state.conduits, move fl)
+            assert ConduitWorld.set_endpoint(mut bv.live.state.conduits, b1, endpoint_new(b1, FACE_WEST, COND_ITEM, EP_MODE_OUT, 0u8, 0i16, 0u8, 15u8, 0u32))
+            assert ConduitWorld.set_endpoint_conduit_filter(mut bv.live.state.conduits, b1, FACE_WEST, COND_ITEM, fl_id)
+            assert ConduitWorld.set_endpoint(mut bv.live.state.conduits, b1, endpoint_new(b1, FACE_EAST, COND_ITEM, EP_MODE_IN, 0u8, 0i16, 0u8, 15u8, 0u32))
+
+            // Stateful rollback gate checks on `ehk_vanilla_port_return_or_stash`.
+            let .Some(am) = eio_intern_energy_meta(mut bv.live.host.components, 5_500i64) else { assert false; return }
+            let k_axe: resource.ResourceKey = resource.key_with_meta(axe_base, am)
+            let k_axe_wrong: resource.ResourceKey = resource.key_with_meta(axe_base, 99u32)
+            let snp: world_pool.DimPos = world_pool.DimPos.new(0i32, 10i32, 64i32, 0i32)
+
+            // 2a. `deny_intern = true` -> must NOT call `storage_transfer`, stashes on `k_c11_w`.
+            std.sync.Shared.with_mutex<EvctFaultCfg, ()>(cfg, |mut c: EvctFaultCfg| {
+                c.deny_intern = true
+                c.commit_calls = 0u32
+                c.events.clear()
+            })
+            let r_deny: i64 = provide { marrow.SimHost(sim) } {
+                provide { EvctFaultWorldWrite(sim, cfg) } {
+                    ehk_vanilla_port_return_or_stash(mut bv, k_c11_w, snp, FACE_EAST, k_axe, h_axe, am, 1i64)
+                }
+            }
+            assert r_deny == 0i64
+            assert std.sync.Shared.with_mutex<EvctFaultCfg, u32>(cfg, |mut c: EvctFaultCfg| -> u32 { c.commit_calls }) == 0u32
+            assert epbt_port_amount(sim, k_c11_w) == 1i64
+
+            // 2b. Mismatched / unpacked `extract_key` -> refused and stashed on `k_c11_w`.
+            std.sync.Shared.with_mutex<EvctFaultCfg, ()>(cfg, |mut c: EvctFaultCfg| {
+                c.deny_intern = false
+                c.commit_calls = 0u32
+                c.events.clear()
+            })
+            let r_mis: i64 = provide { marrow.SimHost(sim) } {
+                provide { EvctFaultWorldWrite(sim, cfg) } {
+                    ehk_vanilla_port_return_or_stash(mut bv, k_c11_w, snp, FACE_EAST, k_axe_wrong, h_axe, am, 1i64)
+                }
+            }
+            let r_raw: i64 = provide { marrow.SimHost(sim) } {
+                provide { EvctFaultWorldWrite(sim, cfg) } {
+                    ehk_vanilla_port_return_or_stash(mut bv, k_c11_w, snp, FACE_EAST, resource.key_from_bits(h_axe), h_axe, am, 1i64)
+                }
+            }
+            assert r_mis == 0i64 && r_raw == 0i64
+            assert std.sync.Shared.with_mutex<EvctFaultCfg, u32>(cfg, |mut c: EvctFaultCfg| -> u32 { c.commit_calls }) == 0u32
+            assert epbt_port_amount(sim, k_c11_w) == 3i64
+
+            // 2c. Valid packed `extract_key` with `deny_intern = false` -> mirrors before `storage_transfer`.
+            let r_ok: i64 = provide { marrow.SimHost(sim) } {
+                provide { EvctFaultWorldWrite(sim, cfg) } {
+                    ehk_vanilla_port_return_or_stash(mut bv, k_c11_w, snp, FACE_EAST, k_axe, h_axe, am, 1i64)
+                }
+            }
+            assert r_ok == 1i64
+            assert evct_chest_count(sim, 10i32, 64i32, 0i32, FACE_EAST, k_axe) == 1i64
+            let .Some(ii) = evct_find_event(cfg, EVCT_EV_INTERN) else { assert false; return }
+            let .Some(ix) = evct_find_event(cfg, EVCT_EV_TRANSFER_COMMIT) else { assert false; return }
+            assert ii < ix
+
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    // Tick once with inserts blocked only at x=20/22? Block all inserts first to test `last_pull_nb_gen`
+    // on conduit (21) when `net_taken > 0` and `put == 0`.
+    std.sync.Shared.with_mutex<EvctFaultCfg, ()>(cfg, |mut c: EvctFaultCfg| {
+        c.insert_cap = 0i64
+        c.extract_cap = 4i64
+    })
+    provide { marrow.SimHost(sim) } {
+        provide { EvctFaultWorldWrite(sim, cfg) } {
+            let _: u64 = on_server_tick()
+        }
+    }
+    let k_c21_w: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 21i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ITEM)
+    assert evct_chest_count(sim, 20i32, 64i32, 0i32, FACE_EAST, sand) == 2i64
+    assert epbt_port_amount(sim, k_c21_w) == 4i64
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let .Some(du21) = ehk_port_find(bv, k_c21_w) else { assert false; return }
+            assert bv.port_rt[du21].last_pull_nb_gen != 0u64
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    // Clear faults and tick twice: extract-side `LimitedItem(sand, 3)` drains all 10 sand into
+    // chest (2) (total 15, NOT capped at 3), while all 4 cobble remain in chest (0).
+    std.sync.Shared.with_mutex<EvctFaultCfg, ()>(cfg, |mut c: EvctFaultCfg| {
+        c.insert_cap = -1i64
+        c.extract_cap = -1i64
+    })
+    provide { marrow.SimHost(sim) } {
+        let _: u64 = on_server_tick()
+        let _: u64 = on_server_tick()
+    }
+    assert evct_chest_count(sim, 0i32, 64i32, 0i32, FACE_EAST, sand) == 0i64
+    assert evct_chest_count(sim, 0i32, 64i32, 0i32, FACE_EAST, cobble) == 4i64
+    assert evct_chest_count(sim, 2i32, 64i32, 0i32, FACE_WEST, sand) == 15i64
+
+    provide { marrow.SimHost(sim) } { on_shutdown() }
+}

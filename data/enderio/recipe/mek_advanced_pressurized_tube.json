@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "building",
+  "key": {
+    "B": "enderio:conduit_binder",
+    "I": "mekanism:advanced_pressurized_tube"
+  },
+  "pattern": [
+    "BBB",
+    "III",
+    "BBB"
+  ],
+  "result": {
+    "count": 3,
+    "id": "enderio:pressurized_chemical_conduit"
+  }
+}

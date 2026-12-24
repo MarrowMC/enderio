@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "building",
+  "key": {
+    "C": "enderio:pressurized_chemical_conduit",
+    "U": "mekanism:alloy_reinforced"
+  },
+  "pattern": [
+    "CCC",
+    "CUC",
+    "CCC"
+  ],
+  "result": {
+    "count": 8,
+    "id": "enderio:ender_chemical_conduit"
+  }
+}

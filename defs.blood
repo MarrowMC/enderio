@@ -8,17 +8,22 @@ namespace enderio
 pub const EIO_MOD_ID: str = "enderio"
 
 // ---------------------------------------------------------------------------
-// Creative tab IDs
+// Creative tab sort orders and canonical paths (item links resolve by id_hash)
 // ---------------------------------------------------------------------------
 
-/// Creative tab ID for Ender IO materials, alloys, capacitors, and grains.
+/// Creative tab sort order for Ender IO materials, alloys, capacitors, and grains (`enderio:main`).
 pub const TAB_EIO_MAIN: u32 = 1u32
-/// Creative tab ID for Ender IO machines, capacitor banks, solar cells, and obelisks.
+/// Creative tab sort order for Ender IO machines, capacitor banks, solar cells, and obelisks (`enderio:machines`).
 pub const TAB_EIO_MACHINES: u32 = 2u32
-/// Creative tab ID for Ender IO conduits, facades, speed upgrades, and filters.
+/// Creative tab sort order for Ender IO conduits, facades, speed upgrades, and filters (`enderio:conduits`).
 pub const TAB_EIO_CONDUITS: u32 = 3u32
-/// Creative tab ID for Ender IO tools, staves, soul vials, and Dark Steel gear.
+/// Creative tab sort order for Ender IO tools, staves, soul vials, and Dark Steel gear (`enderio:gear`).
 pub const TAB_EIO_GEAR: u32 = 4u32
+
+priv const ED_TAB_MAIN: str = "main"
+priv const ED_TAB_MACHINES: str = "machines"
+priv const ED_TAB_CONDUITS: str = "conduits"
+priv const ED_TAB_GEAR: str = "gear"
 
 // ---------------------------------------------------------------------------
 // Canonical block IDs (extending `ids.blood` without overlap)
@@ -668,8 +673,7 @@ priv fn ed_plain_item(
     category: u8,
     energy_cap: u64,
     flags: u32,
-    block_id: u32,
-    tab_id: u32
+    block_id: u32
 ) -> content.ItemDef {
     content.ItemDef {
         id_hash: 0u64
@@ -694,7 +698,7 @@ priv fn ed_plain_item(
         flags: flags
         block_id: block_id
         model_id: if block_id != 0u32 { block_id } else { ED_ITEM_MODEL_BASE + id }
-        tab_id: tab_id
+        tab_id: content.CREATIVE_TAB_UNASSIGNED
     }
 }
 
@@ -736,7 +740,7 @@ priv fn ed_gear_item(
         flags: flags
         block_id: 0u32
         model_id: ED_ITEM_MODEL_BASE + id
-        tab_id: TAB_EIO_GEAR
+        tab_id: content.CREATIVE_TAB_UNASSIGNED
     }
 }
 
@@ -804,20 +808,39 @@ priv fn ed_add_fluid_block(
     content.ContentPackBuilder.add_block(mut b, EIO_MOD_ID, path, def)
 }
 
+priv fn ed_add_item_in_tab(
+    mut b: content.ContentPackBuilder,
+    path: str,
+    def: content.ItemDef,
+    tab_path: str
+) {
+    content.ContentPackBuilder.add_item_in_tab(mut b, EIO_MOD_ID, path, def, EIO_MOD_ID, tab_path)
+}
+
+priv fn ed_add_hidden_item(
+    mut b: content.ContentPackBuilder,
+    path: str,
+    def: content.ItemDef
+) {
+    let d: content.ItemDef = def
+    d.tab_id = content.CREATIVE_TAB_HIDDEN
+    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, path, d)
+}
+
 priv fn ed_add_block_and_item(
     mut b: content.ContentPackBuilder,
     path: str,
     def: content.BlockDef,
     rarity: u8,
     item_flags: u32,
-    tab_id: u32
+    tab_path: str
 ) {
     let bid: u32 = def.model_id
     content.ContentPackBuilder.add_block(mut b, EIO_MOD_ID, path, def)
     let bi: content.ItemDef = ed_plain_item(
-        bid, 64u16, 0u32, rarity, content.ITEM_BLOCK_ITEM, 0u64, item_flags, bid, tab_id
+        bid, 64u16, 0u32, rarity, content.ITEM_BLOCK_ITEM, 0u64, item_flags, bid
     )
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, path, bi)
+    ed_add_item_in_tab(mut b, path, bi, tab_path)
 }
 
 priv fn ed_add_machine(
@@ -841,7 +864,7 @@ priv fn ed_add_machine(
         state_bits,
         map_color
     )
-    ed_add_block_and_item(mut b, path, def, rarity, 0u32, TAB_EIO_MACHINES)
+    ed_add_block_and_item(mut b, path, def, rarity, 0u32, ED_TAB_MACHINES)
 }
 
 priv fn ed_add_obelisk(mut b: content.ContentPackBuilder, id: u32, path: str, map_color: u32) {
@@ -856,7 +879,7 @@ priv fn ed_add_obelisk(mut b: content.ContentPackBuilder, id: u32, path: str, ma
         content.STATE_FACING | content.STATE_LIT,
         map_color
     )
-    ed_add_block_and_item(mut b, path, def, content.RARITY_UNCOMMON, 0u32, TAB_EIO_MACHINES)
+    ed_add_block_and_item(mut b, path, def, content.RARITY_UNCOMMON, 0u32, ED_TAB_MACHINES)
 }
 
 priv fn ed_add_glass(
@@ -881,7 +904,7 @@ priv fn ed_add_glass(
         0u16,
         map_color
     )
-    ed_add_block_and_item(mut b, path, def, content.RARITY_COMMON, 0u32, TAB_EIO_MAIN)
+    ed_add_block_and_item(mut b, path, def, content.RARITY_COMMON, 0u32, ED_TAB_MAIN)
 }
 
 priv fn ed_add_alloy_block(
@@ -911,14 +934,14 @@ priv fn ed_add_alloy_block(
     } else {
         0u32
     }
-    ed_add_block_and_item(mut b, path, def, rarity, iflags, TAB_EIO_MAIN)
+    ed_add_block_and_item(mut b, path, def, rarity, iflags, ED_TAB_MAIN)
 }
 
 priv fn ed_add_mat(mut b: content.ContentPackBuilder, id: u32, path: str, rarity: u8, flags: u32) {
     let def: content.ItemDef = ed_plain_item(
-        id, 64u16, 0u32, rarity, content.ITEM_PLAIN, 0u64, flags, 0u32, TAB_EIO_MAIN
+        id, 64u16, 0u32, rarity, content.ITEM_PLAIN, 0u64, flags, 0u32
     )
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, path, def)
+    ed_add_item_in_tab(mut b, path, def, ED_TAB_MAIN)
 }
 
 priv fn ed_add_conduit_item(
@@ -930,16 +953,16 @@ priv fn ed_add_conduit_item(
     category: u8
 ) {
     let def: content.ItemDef = ed_plain_item(
-        id, max_stack, 0u32, rarity, category, 0u64, 0u32, 0u32, TAB_EIO_CONDUITS
+        id, max_stack, 0u32, rarity, category, 0u64, 0u32, 0u32
     )
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, path, def)
+    ed_add_item_in_tab(mut b, path, def, ED_TAB_CONDUITS)
 }
 
 priv fn ed_add_bucket(mut b: content.ContentPackBuilder, id: u32, path: str, rarity: u8) {
     let def: content.ItemDef = ed_plain_item(
-        id, 1u16, 0u32, rarity, content.ITEM_BUCKET, 0u64, 0u32, 0u32, TAB_EIO_MAIN
+        id, 1u16, 0u32, rarity, content.ITEM_BUCKET, 0u64, 0u32, 0u32
     )
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, path, def)
+    ed_add_item_in_tab(mut b, path, def, ED_TAB_MAIN)
 }
 
 priv fn ed_add_sound_def(
@@ -968,7 +991,7 @@ priv fn ed_add_tab(
     mut b: content.ContentPackBuilder,
     path: str,
     title: str,
-    icon_item_id: u32,
+    icon_item_path: str,
     sort_order: u16
 ) {
     let def: content.CreativeTabDef = content.CreativeTabDef {
@@ -977,11 +1000,11 @@ priv fn ed_add_tab(
         name_len: 0u32
         title_off: 0u32
         title_len: 0u32
-        icon_item_id: icon_item_id
+        icon_item_id: content.CREATIVE_TAB_ICON_NONE
         sort_order: sort_order
         flags: 0u16
     }
-    content.ContentPackBuilder.add_creative_tab(mut b, EIO_MOD_ID, path, title, def)
+    content.ContentPackBuilder.add_creative_tab_with_icon(mut b, EIO_MOD_ID, path, title, def, EIO_MOD_ID, icon_item_path)
 }
 
 priv fn ed_loot_self(item_id: u32, explosion_decay: bool) -> content.LootTable {
@@ -1054,16 +1077,16 @@ pub fn register_enderio_blocks(mut b: content.ContentPackBuilder) {
 
     // 3 capacitor banks (`ids.blood` 101..=103).
     let cb_flags: u32 = content.BLK_REQUIRES_TOOL | content.BLK_OPAQUE | content.BLK_EMITS_REDSTONE
-    ed_add_block_and_item(mut b, "basic_capacitor_bank", ed_block_def(ID_CAPBANK_BASIC, 5.0f32, 10.0f32, 0u8, 2u8, content.RENDER_SOLID, cb_flags, content.STATE_TIER, 0x4A5258FFu32), content.RARITY_COMMON, 0u32, TAB_EIO_MACHINES)
-    ed_add_block_and_item(mut b, "advanced_capacitor_bank", ed_block_def(ID_CAPBANK_ACTIVATED, 5.0f32, 15.0f32, 2u8, 3u8, content.RENDER_SOLID, cb_flags, content.STATE_TIER, 0x586248FFu32), content.RARITY_UNCOMMON, 0u32, TAB_EIO_MACHINES)
-    ed_add_block_and_item(mut b, "vibrant_capacitor_bank", ed_block_def(ID_CAPBANK_VIBRANT, 6.0f32, 25.0f32, 4u8, 3u8, content.RENDER_SOLID, cb_flags, content.STATE_TIER, 0x4E7A3EFFu32), content.RARITY_RARE, 0u32, TAB_EIO_MACHINES)
+    ed_add_block_and_item(mut b, "basic_capacitor_bank", ed_block_def(ID_CAPBANK_BASIC, 5.0f32, 10.0f32, 0u8, 2u8, content.RENDER_SOLID, cb_flags, content.STATE_TIER, 0x4A5258FFu32), content.RARITY_COMMON, 0u32, ED_TAB_MACHINES)
+    ed_add_block_and_item(mut b, "advanced_capacitor_bank", ed_block_def(ID_CAPBANK_ACTIVATED, 5.0f32, 15.0f32, 2u8, 3u8, content.RENDER_SOLID, cb_flags, content.STATE_TIER, 0x586248FFu32), content.RARITY_UNCOMMON, 0u32, ED_TAB_MACHINES)
+    ed_add_block_and_item(mut b, "vibrant_capacitor_bank", ed_block_def(ID_CAPBANK_VIBRANT, 6.0f32, 25.0f32, 4u8, 3u8, content.RENDER_SOLID, cb_flags, content.STATE_TIER, 0x4E7A3EFFu32), content.RARITY_RARE, 0u32, ED_TAB_MACHINES)
 
     // 4 photovoltaic cells (`ids.blood` 201..=204).
     let pv_flags: u32 = content.BLK_REQUIRES_TOOL | content.BLK_SUB_BOX_SHAPE
-    ed_add_block_and_item(mut b, "simple_photovoltaic_cell", ed_block_def(ID_PV_SIMPLE, 2.0f32, 4.0f32, 0u8, 1u8, content.RENDER_SOLID, pv_flags, content.STATE_TIER, 0x2F3F5CFFu32), content.RARITY_COMMON, 0u32, TAB_EIO_MACHINES)
-    ed_add_block_and_item(mut b, "basic_photovoltaic_cell", ed_block_def(ID_PV_BASIC, 2.5f32, 5.0f32, 0u8, 2u8, content.RENDER_SOLID, pv_flags, content.STATE_TIER, 0x2B4A73FFu32), content.RARITY_COMMON, 0u32, TAB_EIO_MACHINES)
-    ed_add_block_and_item(mut b, "advanced_photovoltaic_cell", ed_block_def(ID_PV_ADVANCED, 3.0f32, 6.0f32, 0u8, 2u8, content.RENDER_SOLID, pv_flags, content.STATE_TIER, 0x245C7AFFu32), content.RARITY_UNCOMMON, 0u32, TAB_EIO_MACHINES)
-    ed_add_block_and_item(mut b, "vibrant_photovoltaic_cell", ed_block_def(ID_PV_VIBRANT, 3.5f32, 8.0f32, 0u8, 3u8, content.RENDER_SOLID, pv_flags, content.STATE_TIER, 0x2E7360FFu32), content.RARITY_RARE, 0u32, TAB_EIO_MACHINES)
+    ed_add_block_and_item(mut b, "simple_photovoltaic_cell", ed_block_def(ID_PV_SIMPLE, 2.0f32, 4.0f32, 0u8, 1u8, content.RENDER_SOLID, pv_flags, content.STATE_TIER, 0x2F3F5CFFu32), content.RARITY_COMMON, 0u32, ED_TAB_MACHINES)
+    ed_add_block_and_item(mut b, "basic_photovoltaic_cell", ed_block_def(ID_PV_BASIC, 2.5f32, 5.0f32, 0u8, 2u8, content.RENDER_SOLID, pv_flags, content.STATE_TIER, 0x2B4A73FFu32), content.RARITY_COMMON, 0u32, ED_TAB_MACHINES)
+    ed_add_block_and_item(mut b, "advanced_photovoltaic_cell", ed_block_def(ID_PV_ADVANCED, 3.0f32, 6.0f32, 0u8, 2u8, content.RENDER_SOLID, pv_flags, content.STATE_TIER, 0x245C7AFFu32), content.RARITY_UNCOMMON, 0u32, ED_TAB_MACHINES)
+    ed_add_block_and_item(mut b, "vibrant_photovoltaic_cell", ed_block_def(ID_PV_VIBRANT, 3.5f32, 8.0f32, 0u8, 3u8, content.RENDER_SOLID, pv_flags, content.STATE_TIER, 0x2E7360FFu32), content.RARITY_RARE, 0u32, ED_TAB_MACHINES)
 
     // Bundled conduit container block (no standalone `ITEM_BLOCK_ITEM`; placed via conduit items).
     let bundle_def: content.BlockDef = ed_block_def(
@@ -1081,8 +1104,8 @@ pub fn register_enderio_blocks(mut b: content.ContentPackBuilder) {
 
     // Impulse hopper, travel anchor, and dimensional transceiver.
     ed_add_machine(mut b, ID_BLOCK_IMPULSE_HOPPER, "impulse_hopper", content.RARITY_UNCOMMON, content.RENDER_SOLID, content.BLK_OPAQUE, fl_itp, 0x454D4BFFu32)
-    ed_add_block_and_item(mut b, "travel_anchor", ed_block_def(ID_BLOCK_TRAVEL_ANCHOR, 5.0f32, 12.0f32, 0u8, 2u8, content.RENDER_CUTOUT, content.BLK_REQUIRES_TOOL | content.BLK_TICKLESS, 0u16, 0x2A594EFFu32), content.RARITY_UNCOMMON, 0u32, TAB_EIO_MACHINES)
-    ed_add_block_and_item(mut b, "dimensional_transceiver", ed_block_def(ID_BLOCK_DIMENSIONAL_TRANSCEIVER, 6.0f32, 20.0f32, 6u8, 3u8, content.RENDER_CUTOUT, content.BLK_REQUIRES_TOOL, fl_it, 0x234D46FFu32), content.RARITY_RARE, 0u32, TAB_EIO_MACHINES)
+    ed_add_block_and_item(mut b, "travel_anchor", ed_block_def(ID_BLOCK_TRAVEL_ANCHOR, 5.0f32, 12.0f32, 0u8, 2u8, content.RENDER_CUTOUT, content.BLK_REQUIRES_TOOL | content.BLK_TICKLESS, 0u16, 0x2A594EFFu32), content.RARITY_UNCOMMON, 0u32, ED_TAB_MACHINES)
+    ed_add_block_and_item(mut b, "dimensional_transceiver", ed_block_def(ID_BLOCK_DIMENSIONAL_TRANSCEIVER, 6.0f32, 20.0f32, 6u8, 3u8, content.RENDER_CUTOUT, content.BLK_REQUIRES_TOOL, fl_it, 0x234D46FFu32), content.RARITY_RARE, 0u32, ED_TAB_MACHINES)
 
     // 6 fused quartz and clear glass variants.
     ed_add_glass(mut b, ID_BLOCK_FUSED_QUARTZ, "fused_quartz", ED_FUSED_QUARTZ_HARDNESS, EIO_FUSED_QUARTZ_BLAST_RES, 0u8, 0xC8D2D8FFu32)
@@ -1462,17 +1485,17 @@ pub fn register_enderio_items(mut b: content.ContentPackBuilder) {
     ed_add_conduit_item(mut b, ID_ITEM_EXTRACTION_SPEED_UPGRADE, "extraction_speed_upgrade", COND_MAX_SPEED_UPGRADES.to_u16(), content.RARITY_COMMON, content.ITEM_UPGRADE)
 
     // 4 installable capacitors (`ids.blood` 301..=304).
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "basic_capacitor", ed_plain_item(ID_CAP_BASIC, 64u16, 0u32, content.RARITY_COMMON, content.ITEM_UPGRADE, 0u64, 0u32, 0u32, TAB_EIO_MAIN))
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "double_layer_capacitor", ed_plain_item(ID_CAP_DOUBLE_LAYER, 64u16, 0u32, content.RARITY_UNCOMMON, content.ITEM_UPGRADE, 0u64, 0u32, 0u32, TAB_EIO_MAIN))
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "octadic_capacitor", ed_plain_item(ID_CAP_OCTADIC, 64u16, 0u32, content.RARITY_RARE, content.ITEM_UPGRADE, 0u64, 0u32, 0u32, TAB_EIO_MAIN))
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "loot_capacitor", ed_plain_item(ID_CAP_LOOT, 1u16, 0u32, content.RARITY_UNCOMMON, content.ITEM_UPGRADE, 0u64, content.ITEM_GLINT | content.ITEM_STACKABLE_META, 0u32, TAB_EIO_MAIN))
+    ed_add_item_in_tab(mut b, "basic_capacitor", ed_plain_item(ID_CAP_BASIC, 64u16, 0u32, content.RARITY_COMMON, content.ITEM_UPGRADE, 0u64, 0u32, 0u32), ED_TAB_MAIN)
+    ed_add_item_in_tab(mut b, "double_layer_capacitor", ed_plain_item(ID_CAP_DOUBLE_LAYER, 64u16, 0u32, content.RARITY_UNCOMMON, content.ITEM_UPGRADE, 0u64, 0u32, 0u32), ED_TAB_MAIN)
+    ed_add_item_in_tab(mut b, "octadic_capacitor", ed_plain_item(ID_CAP_OCTADIC, 64u16, 0u32, content.RARITY_RARE, content.ITEM_UPGRADE, 0u64, 0u32, 0u32), ED_TAB_MAIN)
+    ed_add_item_in_tab(mut b, "loot_capacitor", ed_plain_item(ID_CAP_LOOT, 1u16, 0u32, content.RARITY_UNCOMMON, content.ITEM_UPGRADE, 0u64, content.ITEM_GLINT | content.ITEM_STACKABLE_META, 0u32), ED_TAB_MAIN)
 
     // 4 grinding balls (`ids.blood` 401..=404; `ItemDef.durability = 0` keeps `stacksTo(64)`
     // in Minecraft 26.4.1 while SAG Mill wear is tracked by `GrindingBall` in `machine.blood`).
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "flint_grinding_ball", ed_plain_item(ID_BALL_FLINT, 64u16, 0u32, content.RARITY_COMMON, content.ITEM_UPGRADE, 0u64, 0u32, 0u32, TAB_EIO_MAIN))
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "dark_steel_grinding_ball", ed_plain_item(ID_BALL_DARK_STEEL, 64u16, 0u32, content.RARITY_UNCOMMON, content.ITEM_UPGRADE, 0u64, 0u32, 0u32, TAB_EIO_MAIN))
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "end_steel_grinding_ball", ed_plain_item(ID_BALL_END_STEEL, 64u16, 0u32, content.RARITY_RARE, content.ITEM_UPGRADE, 0u64, content.ITEM_FIREPROOF, 0u32, TAB_EIO_MAIN))
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "soularium_grinding_ball", ed_plain_item(ID_BALL_SOULARIUM, 64u16, 0u32, content.RARITY_UNCOMMON, content.ITEM_UPGRADE, 0u64, content.ITEM_FIREPROOF, 0u32, TAB_EIO_MAIN))
+    ed_add_item_in_tab(mut b, "flint_grinding_ball", ed_plain_item(ID_BALL_FLINT, 64u16, 0u32, content.RARITY_COMMON, content.ITEM_UPGRADE, 0u64, 0u32, 0u32), ED_TAB_MAIN)
+    ed_add_item_in_tab(mut b, "dark_steel_grinding_ball", ed_plain_item(ID_BALL_DARK_STEEL, 64u16, 0u32, content.RARITY_UNCOMMON, content.ITEM_UPGRADE, 0u64, 0u32, 0u32), ED_TAB_MAIN)
+    ed_add_item_in_tab(mut b, "end_steel_grinding_ball", ed_plain_item(ID_BALL_END_STEEL, 64u16, 0u32, content.RARITY_RARE, content.ITEM_UPGRADE, 0u64, content.ITEM_FIREPROOF, 0u32), ED_TAB_MAIN)
+    ed_add_item_in_tab(mut b, "soularium_grinding_ball", ed_plain_item(ID_BALL_SOULARIUM, 64u16, 0u32, content.RARITY_UNCOMMON, content.ITEM_UPGRADE, 0u64, content.ITEM_FIREPROOF, 0u32), ED_TAB_MAIN)
 
     // 5 conduit filters.
     ed_add_conduit_item(mut b, ID_ITEM_BASIC_ITEM_FILTER, "basic_item_filter", 64u16, content.RARITY_COMMON, content.ITEM_UPGRADE)
@@ -1526,14 +1549,14 @@ pub fn register_enderio_items(mut b: content.ContentPackBuilder) {
     ed_add_bucket(mut b, ID_ITEM_CLOUD_SEED_CONCENTRATED_BUCKET, "cloud_seed_concentrated_bucket", content.RARITY_UNCOMMON)
 
     // 2 soul vials (`ids.blood` 510..=511).
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "empty_soul_vial", ed_plain_item(ID_ITEM_SOUL_VIAL_EMPTY, 16u16, 0u32, content.RARITY_COMMON, content.ITEM_PLAIN, 0u64, 0u32, 0u32, TAB_EIO_GEAR))
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "filled_soul_vial", ed_plain_item(ID_ITEM_SOUL_VIAL_FILLED, 1u16, 0u32, content.RARITY_UNCOMMON, content.ITEM_PLAIN, 0u64, content.ITEM_GLINT | content.ITEM_STACKABLE_META, 0u32, TAB_EIO_GEAR))
+    ed_add_item_in_tab(mut b, "empty_soul_vial", ed_plain_item(ID_ITEM_SOUL_VIAL_EMPTY, 16u16, 0u32, content.RARITY_COMMON, content.ITEM_PLAIN, 0u64, 0u32, 0u32), ED_TAB_GEAR)
+    ed_add_item_in_tab(mut b, "filled_soul_vial", ed_plain_item(ID_ITEM_SOUL_VIAL_FILLED, 1u16, 0u32, content.RARITY_UNCOMMON, content.ITEM_PLAIN, 0u64, content.ITEM_GLINT | content.ITEM_STACKABLE_META, 0u32), ED_TAB_GEAR)
 
     // 4 utility tools and travel staves.
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "yeta_wrench", ed_plain_item(ID_ITEM_YETA_WRENCH, 1u16, 0u32, content.RARITY_COMMON, content.ITEM_TOOL, 0u64, 0u32, 0u32, TAB_EIO_GEAR))
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "conduit_probe", ed_plain_item(ID_ITEM_CONDUIT_PROBE, 1u16, 0u32, content.RARITY_UNCOMMON, content.ITEM_TOOL, 0u64, 0u32, 0u32, TAB_EIO_CONDUITS))
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "staff_of_travelling", ed_plain_item(ID_ITEM_STAFF_OF_TRAVELLING, 1u16, 0u32, content.RARITY_RARE, content.ITEM_TOOL, EIO_STAFF_ENERGY_CAP, 0u32, 0u32, TAB_EIO_GEAR))
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "staff_of_levity", ed_plain_item(ID_ITEM_STAFF_OF_LEVITY, 1u16, 0u32, content.RARITY_RARE, content.ITEM_TOOL, STAFF_OF_LEVITY_ENERGY_CAP.to_u64(), 0u32, 0u32, TAB_EIO_GEAR))
+    ed_add_item_in_tab(mut b, "yeta_wrench", ed_plain_item(ID_ITEM_YETA_WRENCH, 1u16, 0u32, content.RARITY_COMMON, content.ITEM_TOOL, 0u64, 0u32, 0u32), ED_TAB_GEAR)
+    ed_add_item_in_tab(mut b, "conduit_probe", ed_plain_item(ID_ITEM_CONDUIT_PROBE, 1u16, 0u32, content.RARITY_UNCOMMON, content.ITEM_TOOL, 0u64, 0u32, 0u32), ED_TAB_CONDUITS)
+    ed_add_item_in_tab(mut b, "staff_of_travelling", ed_plain_item(ID_ITEM_STAFF_OF_TRAVELLING, 1u16, 0u32, content.RARITY_RARE, content.ITEM_TOOL, EIO_STAFF_ENERGY_CAP, 0u32, 0u32), ED_TAB_GEAR)
+    ed_add_item_in_tab(mut b, "staff_of_levity", ed_plain_item(ID_ITEM_STAFF_OF_LEVITY, 1u16, 0u32, content.RARITY_RARE, content.ITEM_TOOL, STAFF_OF_LEVITY_ENERGY_CAP.to_u64(), 0u32, 0u32), ED_TAB_GEAR)
 
     // 4 Dark Steel armor pieces (total 20 armor, toughness 2.0 per piece).
     let ds_cap: u64 = EIO_DARK_STEEL_ENERGY_CAP
@@ -1541,17 +1564,17 @@ pub fn register_enderio_items(mut b: content.ContentPackBuilder) {
     let ds_tier: u8 = dark_steel_tier_harvest(.DarkSteel)
     let ds_atk: f32 = dark_steel_tier_attack_dmg(.DarkSteel)
     let ds_spd: f32 = dark_steel_tier_mining_speed(.DarkSteel)
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "dark_steel_helmet", ed_gear_item(ID_ITEM_DARK_STEEL_HELMET, 363u32, content.RARITY_UNCOMMON, content.ITEM_ARMOR, 0.0f32, 0.0f32, 0.0f32, 0u8, content.ARMOR_HEAD, 3.0f32, 2.0f32, ds_cap, content.ITEM_FIREPROOF))
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "dark_steel_chestplate", ed_gear_item(ID_ITEM_DARK_STEEL_CHESTPLATE, 528u32, content.RARITY_UNCOMMON, content.ITEM_ARMOR, 0.0f32, 0.0f32, 0.0f32, 0u8, content.ARMOR_CHEST, 8.0f32, 2.0f32, ds_cap, content.ITEM_FIREPROOF))
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "dark_steel_leggings", ed_gear_item(ID_ITEM_DARK_STEEL_LEGGINGS, 495u32, content.RARITY_UNCOMMON, content.ITEM_ARMOR, 0.0f32, 0.0f32, 0.0f32, 0u8, content.ARMOR_LEGS, 6.0f32, 2.0f32, ds_cap, content.ITEM_FIREPROOF))
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "dark_steel_boots", ed_gear_item(ID_ITEM_DARK_STEEL_BOOTS, 429u32, content.RARITY_UNCOMMON, content.ITEM_ARMOR, 0.0f32, 0.0f32, 0.0f32, 0u8, content.ARMOR_FEET, 3.0f32, 2.0f32, ds_cap, content.ITEM_FIREPROOF))
+    ed_add_item_in_tab(mut b, "dark_steel_helmet", ed_gear_item(ID_ITEM_DARK_STEEL_HELMET, 363u32, content.RARITY_UNCOMMON, content.ITEM_ARMOR, 0.0f32, 0.0f32, 0.0f32, 0u8, content.ARMOR_HEAD, 3.0f32, 2.0f32, ds_cap, content.ITEM_FIREPROOF), ED_TAB_GEAR)
+    ed_add_item_in_tab(mut b, "dark_steel_chestplate", ed_gear_item(ID_ITEM_DARK_STEEL_CHESTPLATE, 528u32, content.RARITY_UNCOMMON, content.ITEM_ARMOR, 0.0f32, 0.0f32, 0.0f32, 0u8, content.ARMOR_CHEST, 8.0f32, 2.0f32, ds_cap, content.ITEM_FIREPROOF), ED_TAB_GEAR)
+    ed_add_item_in_tab(mut b, "dark_steel_leggings", ed_gear_item(ID_ITEM_DARK_STEEL_LEGGINGS, 495u32, content.RARITY_UNCOMMON, content.ITEM_ARMOR, 0.0f32, 0.0f32, 0.0f32, 0u8, content.ARMOR_LEGS, 6.0f32, 2.0f32, ds_cap, content.ITEM_FIREPROOF), ED_TAB_GEAR)
+    ed_add_item_in_tab(mut b, "dark_steel_boots", ed_gear_item(ID_ITEM_DARK_STEEL_BOOTS, 429u32, content.RARITY_UNCOMMON, content.ITEM_ARMOR, 0.0f32, 0.0f32, 0.0f32, 0u8, content.ARMOR_FEET, 3.0f32, 2.0f32, ds_cap, content.ITEM_FIREPROOF), ED_TAB_GEAR)
 
     // 5 Dark Steel tools and weapons (stats sourced from `darksteel.blood`).
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "dark_steel_sword", ed_gear_item(ID_ITEM_DARK_STEEL_SWORD, ds_dur, content.RARITY_RARE, content.ITEM_WEAPON, ds_atk, -2.4f32, 1.5f32, ds_tier, content.ARMOR_NONE, 0.0f32, 0.0f32, ds_cap, content.ITEM_FIREPROOF))
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "dark_steel_pickaxe", ed_gear_item(ID_ITEM_DARK_STEEL_PICKAXE, ds_dur, content.RARITY_UNCOMMON, content.ITEM_TOOL, 5.0f32, -2.8f32, ds_spd, ds_tier, content.ARMOR_NONE, 0.0f32, 0.0f32, ds_cap, content.ITEM_FIREPROOF))
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "dark_steel_axe", ed_gear_item(ID_ITEM_DARK_STEEL_AXE, ds_dur, content.RARITY_UNCOMMON, content.ITEM_TOOL, 9.0f32, -3.0f32, ds_spd, ds_tier, content.ARMOR_NONE, 0.0f32, 0.0f32, ds_cap, content.ITEM_FIREPROOF))
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "dark_steel_shears", ed_gear_item(ID_ITEM_DARK_STEEL_SHEARS, ds_dur, content.RARITY_UNCOMMON, content.ITEM_TOOL, 1.0f32, -2.0f32, 5.0f32, ds_tier, content.ARMOR_NONE, 0.0f32, 0.0f32, ds_cap, content.ITEM_FIREPROOF))
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "dark_steel_bow", ed_gear_item(ID_ITEM_DARK_STEEL_BOW, ds_dur, content.RARITY_UNCOMMON, content.ITEM_BOW, 2.0f32, -1.0f32, 1.0f32, 0u8, content.ARMOR_NONE, 0.0f32, 0.0f32, ds_cap, content.ITEM_FIREPROOF))
+    ed_add_item_in_tab(mut b, "dark_steel_sword", ed_gear_item(ID_ITEM_DARK_STEEL_SWORD, ds_dur, content.RARITY_RARE, content.ITEM_WEAPON, ds_atk, -2.4f32, 1.5f32, ds_tier, content.ARMOR_NONE, 0.0f32, 0.0f32, ds_cap, content.ITEM_FIREPROOF), ED_TAB_GEAR)
+    ed_add_item_in_tab(mut b, "dark_steel_pickaxe", ed_gear_item(ID_ITEM_DARK_STEEL_PICKAXE, ds_dur, content.RARITY_UNCOMMON, content.ITEM_TOOL, 5.0f32, -2.8f32, ds_spd, ds_tier, content.ARMOR_NONE, 0.0f32, 0.0f32, ds_cap, content.ITEM_FIREPROOF), ED_TAB_GEAR)
+    ed_add_item_in_tab(mut b, "dark_steel_axe", ed_gear_item(ID_ITEM_DARK_STEEL_AXE, ds_dur, content.RARITY_UNCOMMON, content.ITEM_TOOL, 9.0f32, -3.0f32, ds_spd, ds_tier, content.ARMOR_NONE, 0.0f32, 0.0f32, ds_cap, content.ITEM_FIREPROOF), ED_TAB_GEAR)
+    ed_add_item_in_tab(mut b, "dark_steel_shears", ed_gear_item(ID_ITEM_DARK_STEEL_SHEARS, ds_dur, content.RARITY_UNCOMMON, content.ITEM_TOOL, 1.0f32, -2.0f32, 5.0f32, ds_tier, content.ARMOR_NONE, 0.0f32, 0.0f32, ds_cap, content.ITEM_FIREPROOF), ED_TAB_GEAR)
+    ed_add_item_in_tab(mut b, "dark_steel_bow", ed_gear_item(ID_ITEM_DARK_STEEL_BOW, ds_dur, content.RARITY_UNCOMMON, content.ITEM_BOW, 2.0f32, -1.0f32, 1.0f32, 0u8, content.ARMOR_NONE, 0.0f32, 0.0f32, ds_cap, content.ITEM_FIREPROOF), ED_TAB_GEAR)
 }
 
 priv fn ed_opt_fluid_block(link_blocks: bool, block_id: u32) -> u32 {
@@ -1594,11 +1617,11 @@ pub fn register_enderio_fluids_with_blocks(mut b: content.ContentPackBuilder) {
 /// `sounds.blood`), block-state properties (`EIO_STATE_PROP_COUNT`), and keybinds
 /// (`EIO_KEYBIND_COUNT`) into `b`.
 pub fn register_enderio_meta(mut b: content.ContentPackBuilder) {
-    // 4 creative tabs.
-    ed_add_tab(mut b, "main", "itemGroup.enderio.main", ID_ITEM_YETA_WRENCH, TAB_EIO_MAIN.to_u16())
-    ed_add_tab(mut b, "machines", "itemGroup.enderio.machines", ID_MACHINE_ALLOY_SMELTER, TAB_EIO_MACHINES.to_u16())
-    ed_add_tab(mut b, "conduits", "itemGroup.enderio.conduits", ID_ITEM_ENERGY_CONDUIT, TAB_EIO_CONDUITS.to_u16())
-    ed_add_tab(mut b, "gear", "itemGroup.enderio.gear", ID_ITEM_DARK_STEEL_SWORD, TAB_EIO_GEAR.to_u16())
+    // 4 creative tabs (icons linked by id_hash so sorting and multi-pack merges remap cleanly).
+    ed_add_tab(mut b, ED_TAB_MAIN, "itemGroup.enderio.main", "yeta_wrench", TAB_EIO_MAIN.to_u16())
+    ed_add_tab(mut b, ED_TAB_MACHINES, "itemGroup.enderio.machines", "alloy_smelter", TAB_EIO_MACHINES.to_u16())
+    ed_add_tab(mut b, ED_TAB_CONDUITS, "itemGroup.enderio.conduits", "energy_conduit", TAB_EIO_CONDUITS.to_u16())
+    ed_add_tab(mut b, ED_TAB_GEAR, "itemGroup.enderio.gear", "dark_steel_sword", TAB_EIO_GEAR.to_u16())
 
     // 5 clean-room synthesized sound events (matching `sound_name` in `sounds.blood`).
     ed_add_sound_def(mut b, "machine.sag_mill", "subtitles.enderio.machine.sag_mill", 0.6f32, 1.0f32, 1u32)
@@ -1749,18 +1772,18 @@ pub fn register_extended_eio_blocks(mut b: content.ContentPackBuilder) {
         ID_BLOCK_REINFORCED_OBSIDIAN, 50.0f32, 1_200.0f32, 0u8, 3u8,
         content.RENDER_SOLID, content.BLK_REQUIRES_TOOL | content.BLK_OPAQUE | content.BLK_TICKLESS, 0u16, 0x1E1A26FFu32,
     )
-    ed_add_block_and_item(mut b, "reinforced_obsidian_block", reinf, content.RARITY_UNCOMMON, content.ITEM_FIREPROOF, TAB_EIO_MAIN)
+    ed_add_block_and_item(mut b, "reinforced_obsidian_block", reinf, content.RARITY_UNCOMMON, content.ITEM_FIREPROOF, ED_TAB_MAIN)
 
     let insul: content.BlockDef = ed_block_def(
         ID_BLOCK_INDUSTRIAL_INSULATION, 0.8f32, 1.5f32, 0u8, 0u8,
         content.RENDER_SOLID, content.BLK_OPAQUE | content.BLK_TICKLESS, 0u16, 0x6A6454FFu32,
     )
-    ed_add_block_and_item(mut b, "industrial_insulation", insul, content.RARITY_COMMON, 0u32, TAB_EIO_MAIN)
+    ed_add_block_and_item(mut b, "industrial_insulation", insul, content.RARITY_COMMON, 0u32, ED_TAB_MAIN)
 
     // Block-only: cold_fire and wall_enderman_head have no ITEM_BLOCK_ITEM.
     let cfire: content.BlockDef = ed_block_def(
         ID_BLOCK_COLD_FIRE, 0.0f32, 0.0f32, 15u8, 0u8,
-        content.RENDER_CUTOUT, content.BLK_REPLACEABLE | content.BLK_SUB_BOX_SHAPE, 0u16, 0x4896E8FFu32,
+        content.RENDER_CUTOUT, content.BLK_REPLACEABLE | content.BLK_SUB_BOX_SHAPE | content.BLK_NO_COLLISION, 0u16, 0x4896E8FFu32,
     )
     content.ContentPackBuilder.add_block(mut b, EIO_MOD_ID, "cold_fire", cfire)
     let empty_boxes: [content.QuarterBox; 0] = []
@@ -1770,7 +1793,7 @@ pub fn register_extended_eio_blocks(mut b: content.ContentPackBuilder) {
         ID_ITEM_ENDERMAN_HEAD, 1.0f32, 1.0f32, 0u8, 0u8,
         content.RENDER_CUTOUT, content.BLK_SUB_BOX_SHAPE | content.BLK_TICKLESS, fl_f, 0x1A1A1EFFu32,
     )
-    ed_add_block_and_item(mut b, "enderman_head", ehead, content.RARITY_UNCOMMON, 0u32, TAB_EIO_MAIN)
+    ed_add_block_and_item(mut b, "enderman_head", ehead, content.RARITY_UNCOMMON, 0u32, ED_TAB_MAIN)
 
     let wehead: content.BlockDef = ed_block_def(
         ID_BLOCK_WALL_ENDERMAN_HEAD, 1.0f32, 1.0f32, 0u8, 0u8,
@@ -1785,54 +1808,54 @@ pub fn register_extended_eio_blocks(mut b: content.ContentPackBuilder) {
         ID_BLOCK_DARK_STEEL_LADDER, 1.2f32, 6.0f32, 0u8, 1u8,
         content.RENDER_CUTOUT, wl_sub_tick, fl_f | content.STATE_WATERLOGGED, 0x2F3238FFu32,
     )
-    ed_add_block_and_item(mut b, "dark_steel_ladder", ds_ladder, content.RARITY_COMMON, 0u32, TAB_EIO_MAIN)
+    ed_add_block_and_item(mut b, "dark_steel_ladder", ds_ladder, content.RARITY_COMMON, 0u32, ED_TAB_MAIN)
 
     let ds_bars: content.BlockDef = ed_block_def(
         ID_BLOCK_DARK_STEEL_BARS, 5.0f32, 12.0f32, 0u8, 2u8,
         content.RENDER_CUTOUT, wl_tool_sub_tick, content.STATE_WATERLOGGED, 0x2B2E34FFu32,
     )
-    ed_add_block_and_item(mut b, "dark_steel_bars", ds_bars, content.RARITY_COMMON, 0u32, TAB_EIO_MAIN)
+    ed_add_block_and_item(mut b, "dark_steel_bars", ds_bars, content.RARITY_COMMON, 0u32, ED_TAB_MAIN)
 
     let ds_door: content.BlockDef = ed_block_def(
         ID_BLOCK_DARK_STEEL_DOOR, 5.0f32, 12.0f32, 0u8, 2u8,
         content.RENDER_CUTOUT, content.BLK_REQUIRES_TOOL | content.BLK_SUB_BOX_SHAPE | content.BLK_TICKLESS,
         fl_fp | content.STATE_OPEN, 0x2D3036FFu32,
     )
-    ed_add_block_and_item(mut b, "dark_steel_door", ds_door, content.RARITY_COMMON, 0u32, TAB_EIO_MAIN)
+    ed_add_block_and_item(mut b, "dark_steel_door", ds_door, content.RARITY_COMMON, 0u32, ED_TAB_MAIN)
 
     let ds_trap: content.BlockDef = ed_block_def(
         ID_BLOCK_DARK_STEEL_TRAPDOOR, 5.0f32, 12.0f32, 0u8, 2u8,
         content.RENDER_CUTOUT, wl_tool_sub_tick,
         fl_fp | content.STATE_OPEN | content.STATE_WATERLOGGED, 0x2D3036FFu32,
     )
-    ed_add_block_and_item(mut b, "dark_steel_trapdoor", ds_trap, content.RARITY_COMMON, 0u32, TAB_EIO_MAIN)
+    ed_add_block_and_item(mut b, "dark_steel_trapdoor", ds_trap, content.RARITY_COMMON, 0u32, ED_TAB_MAIN)
 
     let es_bars: content.BlockDef = ed_block_def(
         ID_BLOCK_END_STEEL_BARS, 6.0f32, 20.0f32, 0u8, 3u8,
         content.RENDER_CUTOUT, wl_tool_sub_tick, content.STATE_WATERLOGGED, 0x8A845EFFu32,
     )
-    ed_add_block_and_item(mut b, "end_steel_bars", es_bars, content.RARITY_UNCOMMON, content.ITEM_FIREPROOF, TAB_EIO_MAIN)
+    ed_add_block_and_item(mut b, "end_steel_bars", es_bars, content.RARITY_UNCOMMON, content.ITEM_FIREPROOF, ED_TAB_MAIN)
 
     let s_chain: content.BlockDef = ed_block_def(
         ID_BLOCK_SOUL_CHAIN, 5.0f32, 6.0f32, 0u8, 1u8,
         content.RENDER_CUTOUT, content.BLK_REQUIRES_TOOL | content.BLK_SUB_BOX_SHAPE | content.BLK_TICKLESS,
         content.STATE_AXIS, 0x524030FFu32,
     )
-    ed_add_block_and_item(mut b, "soul_chain", s_chain, content.RARITY_COMMON, content.ITEM_FIREPROOF, TAB_EIO_MAIN)
+    ed_add_block_and_item(mut b, "soul_chain", s_chain, content.RARITY_COMMON, content.ITEM_FIREPROOF, ED_TAB_MAIN)
 
     let ds_plate: content.BlockDef = ed_block_def(
         ID_BLOCK_DARK_STEEL_PRESSURE_PLATE, 1.5f32, 6.0f32, 0u8, 1u8,
         content.RENDER_SOLID, content.BLK_REQUIRES_TOOL | content.BLK_SUB_BOX_SHAPE | content.BLK_TICKLESS,
         content.STATE_POWERED, 0x30333AFFu32,
     )
-    ed_add_block_and_item(mut b, "dark_steel_pressure_plate", ds_plate, content.RARITY_COMMON, 0u32, TAB_EIO_MAIN)
+    ed_add_block_and_item(mut b, "dark_steel_pressure_plate", ds_plate, content.RARITY_COMMON, 0u32, ED_TAB_MAIN)
 
     let sr_plate: content.BlockDef = ed_block_def(
         ID_BLOCK_SOULARIUM_PRESSURE_PLATE, 1.5f32, 6.0f32, 0u8, 1u8,
         content.RENDER_SOLID, content.BLK_REQUIRES_TOOL | content.BLK_SUB_BOX_SHAPE | content.BLK_TICKLESS,
         content.STATE_POWERED, 0x564332FFu32,
     )
-    ed_add_block_and_item(mut b, "soularium_pressure_plate", sr_plate, content.RARITY_COMMON, content.ITEM_FIREPROOF, TAB_EIO_MAIN)
+    ed_add_block_and_item(mut b, "soularium_pressure_plate", sr_plate, content.RARITY_COMMON, content.ITEM_FIREPROOF, ED_TAB_MAIN)
 
     // Link custom `TBL_STATE_PROP` entries for extended multipart/door/fire blocks (5 here; 17 more in helpers below).
     let p_up: u64 = eio_id("up")
@@ -1873,7 +1896,10 @@ priv fn ed_register_canonical_121_blocks(mut b: content.ContentPackBuilder) {
         content.BLK_SUB_BOX_SHAPE | content.BLK_WATERLOGGABLE | content.BLK_EMITS_REDSTONE,
         0u16, 0x5A5E63FFu32,
     )
-    ed_add_block_and_item(mut b, "conduit", bundle_def, content.RARITY_COMMON, 0u32, TAB_EIO_CONDUITS)
+    // Keep the untyped 1.21.1 carrier item ("<MISSING> Conduit") registered for compatibility,
+    // but hide it from creative tabs in favor of the 17 typed conduit items.
+    content.ContentPackBuilder.add_block(mut b, EIO_MOD_ID, "conduit", bundle_def)
+    ed_add_hidden_item(mut b, "conduit", ed_plain_item(ID_BLOCK_CONDUIT, 64u16, 0u32, content.RARITY_COMMON, content.ITEM_BLOCK_ITEM, 0u64, 0u32, ID_BLOCK_CONDUIT))
     let core: [content.QuarterBox; 1] = conduit_bundle_core_quarter_box()
     let _: u32 = ed_register_msh2_all_channels(mut b, "conduit", content.MSH2_STATE_DEFAULT, core)
     let mask: u16 = 0u16
@@ -1890,9 +1916,9 @@ priv fn ed_register_canonical_121_blocks(mut b: content.ContentPackBuilder) {
 
     let pv_flags: u32 = content.BLK_REQUIRES_TOOL | content.BLK_SUB_BOX_SHAPE
     let pv_boxes: [content.QuarterBox; 1] = photovoltaic_quarter_boxes()
-    ed_add_block_and_item(mut b, "energetic_photovoltaic_module", ed_block_def(ID_PV_ENERGETIC, 2.5f32, 5.0f32, 0u8, 2u8, content.RENDER_SOLID, pv_flags, 0u16, 0x2B4A73FFu32), content.RARITY_COMMON, 0u32, TAB_EIO_MACHINES)
-    ed_add_block_and_item(mut b, "pulsating_photovoltaic_module", ed_block_def(ID_PV_PULSATING, 3.0f32, 6.0f32, 0u8, 2u8, content.RENDER_SOLID, pv_flags, 0u16, 0x245C7AFFu32), content.RARITY_UNCOMMON, 0u32, TAB_EIO_MACHINES)
-    ed_add_block_and_item(mut b, "vibrant_photovoltaic_module", ed_block_def(ID_PV_VIBRANT_MODULE, 3.5f32, 8.0f32, 0u8, 3u8, content.RENDER_SOLID, pv_flags, 0u16, 0x2E7360FFu32), content.RARITY_RARE, 0u32, TAB_EIO_MACHINES)
+    ed_add_block_and_item(mut b, "energetic_photovoltaic_module", ed_block_def(ID_PV_ENERGETIC, 2.5f32, 5.0f32, 0u8, 2u8, content.RENDER_SOLID, pv_flags, 0u16, 0x2B4A73FFu32), content.RARITY_COMMON, 0u32, ED_TAB_MACHINES)
+    ed_add_block_and_item(mut b, "pulsating_photovoltaic_module", ed_block_def(ID_PV_PULSATING, 3.0f32, 6.0f32, 0u8, 2u8, content.RENDER_SOLID, pv_flags, 0u16, 0x245C7AFFu32), content.RARITY_UNCOMMON, 0u32, ED_TAB_MACHINES)
+    ed_add_block_and_item(mut b, "vibrant_photovoltaic_module", ed_block_def(ID_PV_VIBRANT_MODULE, 3.5f32, 8.0f32, 0u8, 3u8, content.RENDER_SOLID, pv_flags, 0u16, 0x2E7360FFu32), content.RARITY_RARE, 0u32, ED_TAB_MACHINES)
 
     let p_facing: u64 = eio_id("facing")
     let p_lit: u64 = eio_id("lit")
@@ -1941,18 +1967,18 @@ priv fn ed_register_painted_blocks(mut b: content.ContentPackBuilder) {
     let sub: u32 = content.BLK_SUB_BOX_SHAPE | content.BLK_TICKLESS
     let sub_wl: u32 = sub | content.BLK_WATERLOGGABLE
     let fl_fop: u16 = content.STATE_FACING | content.STATE_OPEN | content.STATE_POWERED
-    ed_add_block_and_item(mut b, "painted_crafting_table", ed_block_def(ID_BLOCK_PAINTED_CRAFTING_TABLE, 2.5f32, 2.5f32, 0u8, 0u8, content.RENDER_SOLID, opq, 0u16, 0x8F6B44FFu32), content.RARITY_COMMON, 0u32, TAB_EIO_MAIN)
-    ed_add_block_and_item(mut b, "painted_fence", ed_block_def(ID_BLOCK_PAINTED_FENCE, 2.0f32, 3.0f32, 0u8, 0u8, content.RENDER_CUTOUT, sub_wl, content.STATE_WATERLOGGED, 0x8F6B44FFu32), content.RARITY_COMMON, 0u32, TAB_EIO_MAIN)
-    ed_add_block_and_item(mut b, "painted_fence_gate", ed_block_def(ID_BLOCK_PAINTED_FENCE_GATE, 2.0f32, 3.0f32, 0u8, 0u8, content.RENDER_CUTOUT, sub, fl_fop, 0x8F6B44FFu32), content.RARITY_COMMON, 0u32, TAB_EIO_MAIN)
-    ed_add_block_and_item(mut b, "painted_glowstone", ed_block_def(ID_BLOCK_PAINTED_GLOWSTONE, 0.3f32, 0.3f32, 15u8, 0u8, content.RENDER_SOLID, opq, 0u16, 0xF7E4A6FFu32), content.RARITY_COMMON, 0u32, TAB_EIO_MAIN)
-    ed_add_block_and_item(mut b, "painted_redstone_block", ed_block_def(ID_BLOCK_PAINTED_REDSTONE_BLOCK, 5.0f32, 6.0f32, 0u8, 1u8, content.RENDER_SOLID, opq | content.BLK_REQUIRES_TOOL | content.BLK_EMITS_REDSTONE, 0u16, 0xA82018FFu32), content.RARITY_COMMON, 0u32, TAB_EIO_MAIN)
-    ed_add_block_and_item(mut b, "painted_sand", ed_block_def(ID_BLOCK_PAINTED_SAND, 0.5f32, 0.5f32, 0u8, 0u8, content.RENDER_SOLID, opq, 0u16, 0xDBD3A0FFu32), content.RARITY_COMMON, 0u32, TAB_EIO_MAIN)
-    ed_add_block_and_item(mut b, "painted_slab", ed_block_def(ID_BLOCK_PAINTED_SLAB, 2.0f32, 3.0f32, 0u8, 0u8, content.RENDER_SOLID, sub_wl, content.STATE_WATERLOGGED, 0x8F6B44FFu32), content.RARITY_COMMON, 0u32, TAB_EIO_MAIN)
-    ed_add_block_and_item(mut b, "painted_stairs", ed_block_def(ID_BLOCK_PAINTED_STAIRS, 2.0f32, 3.0f32, 0u8, 0u8, content.RENDER_SOLID, sub_wl, content.STATE_FACING | content.STATE_WATERLOGGED, 0x8F6B44FFu32), content.RARITY_COMMON, 0u32, TAB_EIO_MAIN)
-    ed_add_block_and_item(mut b, "painted_trapdoor", ed_block_def(ID_BLOCK_PAINTED_TRAPDOOR, 3.0f32, 3.0f32, 0u8, 0u8, content.RENDER_CUTOUT, sub_wl, fl_fop | content.STATE_WATERLOGGED, 0x8F6B44FFu32), content.RARITY_COMMON, 0u32, TAB_EIO_MAIN)
-    ed_add_block_and_item(mut b, "painted_travel_anchor", ed_block_def(ID_BLOCK_PAINTED_TRAVEL_ANCHOR, 5.0f32, 12.0f32, 0u8, 2u8, content.RENDER_SOLID, opq | content.BLK_REQUIRES_TOOL, 0u16, 0x2A594EFFu32), content.RARITY_UNCOMMON, 0u32, TAB_EIO_MAIN)
-    ed_add_block_and_item(mut b, "painted_wall", ed_block_def(ID_BLOCK_PAINTED_WALL, 2.0f32, 6.0f32, 0u8, 1u8, content.RENDER_SOLID, sub_wl | content.BLK_REQUIRES_TOOL, content.STATE_WATERLOGGED, 0x7F7F7FFFu32), content.RARITY_COMMON, 0u32, TAB_EIO_MAIN)
-    ed_add_block_and_item(mut b, "painted_wooden_pressure_plate", ed_block_def(ID_BLOCK_PAINTED_WOODEN_PRESSURE_PLATE, 0.5f32, 0.5f32, 0u8, 0u8, content.RENDER_SOLID, sub | content.BLK_EMITS_REDSTONE, content.STATE_POWERED, 0x8F6B44FFu32), content.RARITY_COMMON, 0u32, TAB_EIO_MAIN)
+    ed_add_block_and_item(mut b, "painted_crafting_table", ed_block_def(ID_BLOCK_PAINTED_CRAFTING_TABLE, 2.5f32, 2.5f32, 0u8, 0u8, content.RENDER_SOLID, opq, 0u16, 0x8F6B44FFu32), content.RARITY_COMMON, 0u32, ED_TAB_MAIN)
+    ed_add_block_and_item(mut b, "painted_fence", ed_block_def(ID_BLOCK_PAINTED_FENCE, 2.0f32, 3.0f32, 0u8, 0u8, content.RENDER_CUTOUT, sub_wl, content.STATE_WATERLOGGED, 0x8F6B44FFu32), content.RARITY_COMMON, 0u32, ED_TAB_MAIN)
+    ed_add_block_and_item(mut b, "painted_fence_gate", ed_block_def(ID_BLOCK_PAINTED_FENCE_GATE, 2.0f32, 3.0f32, 0u8, 0u8, content.RENDER_CUTOUT, sub, fl_fop, 0x8F6B44FFu32), content.RARITY_COMMON, 0u32, ED_TAB_MAIN)
+    ed_add_block_and_item(mut b, "painted_glowstone", ed_block_def(ID_BLOCK_PAINTED_GLOWSTONE, 0.3f32, 0.3f32, 15u8, 0u8, content.RENDER_SOLID, opq, 0u16, 0xF7E4A6FFu32), content.RARITY_COMMON, 0u32, ED_TAB_MAIN)
+    ed_add_block_and_item(mut b, "painted_redstone_block", ed_block_def(ID_BLOCK_PAINTED_REDSTONE_BLOCK, 5.0f32, 6.0f32, 0u8, 1u8, content.RENDER_SOLID, opq | content.BLK_REQUIRES_TOOL | content.BLK_EMITS_REDSTONE, 0u16, 0xA82018FFu32), content.RARITY_COMMON, 0u32, ED_TAB_MAIN)
+    ed_add_block_and_item(mut b, "painted_sand", ed_block_def(ID_BLOCK_PAINTED_SAND, 0.5f32, 0.5f32, 0u8, 0u8, content.RENDER_SOLID, opq, 0u16, 0xDBD3A0FFu32), content.RARITY_COMMON, 0u32, ED_TAB_MAIN)
+    ed_add_block_and_item(mut b, "painted_slab", ed_block_def(ID_BLOCK_PAINTED_SLAB, 2.0f32, 3.0f32, 0u8, 0u8, content.RENDER_SOLID, sub_wl, content.STATE_WATERLOGGED, 0x8F6B44FFu32), content.RARITY_COMMON, 0u32, ED_TAB_MAIN)
+    ed_add_block_and_item(mut b, "painted_stairs", ed_block_def(ID_BLOCK_PAINTED_STAIRS, 2.0f32, 3.0f32, 0u8, 0u8, content.RENDER_SOLID, sub_wl, content.STATE_FACING | content.STATE_WATERLOGGED, 0x8F6B44FFu32), content.RARITY_COMMON, 0u32, ED_TAB_MAIN)
+    ed_add_block_and_item(mut b, "painted_trapdoor", ed_block_def(ID_BLOCK_PAINTED_TRAPDOOR, 3.0f32, 3.0f32, 0u8, 0u8, content.RENDER_CUTOUT, sub_wl, fl_fop | content.STATE_WATERLOGGED, 0x8F6B44FFu32), content.RARITY_COMMON, 0u32, ED_TAB_MAIN)
+    ed_add_block_and_item(mut b, "painted_travel_anchor", ed_block_def(ID_BLOCK_PAINTED_TRAVEL_ANCHOR, 5.0f32, 12.0f32, 0u8, 2u8, content.RENDER_SOLID, opq | content.BLK_REQUIRES_TOOL, 0u16, 0x2A594EFFu32), content.RARITY_UNCOMMON, 0u32, ED_TAB_MAIN)
+    ed_add_block_and_item(mut b, "painted_wall", ed_block_def(ID_BLOCK_PAINTED_WALL, 2.0f32, 6.0f32, 0u8, 1u8, content.RENDER_SOLID, sub_wl | content.BLK_REQUIRES_TOOL, content.STATE_WATERLOGGED, 0x7F7F7FFFu32), content.RARITY_COMMON, 0u32, ED_TAB_MAIN)
+    ed_add_block_and_item(mut b, "painted_wooden_pressure_plate", ed_block_def(ID_BLOCK_PAINTED_WOODEN_PRESSURE_PLATE, 0.5f32, 0.5f32, 0u8, 0u8, content.RENDER_SOLID, sub | content.BLK_EMITS_REDSTONE, content.STATE_POWERED, 0x8F6B44FFu32), content.RARITY_COMMON, 0u32, ED_TAB_MAIN)
 }
 
 priv fn ed_register_silent_pressure_plates(mut b: content.ContentPackBuilder) {
@@ -2005,7 +2031,7 @@ priv fn ed_register_silent_pressure_plates(mut b: content.ContentPackBuilder) {
             if is_weighted { 0u16 } else { content.STATE_POWERED },
             colors[i],
         )
-        ed_add_block_and_item(mut b, names[i], def, content.RARITY_COMMON, iflags, TAB_EIO_MAIN)
+        ed_add_block_and_item(mut b, names[i], def, content.RARITY_COMMON, iflags, ED_TAB_MAIN)
         if is_weighted {
             let _: bool = content.ContentPackBuilder.set_block_state_props(mut b, EIO_MOD_ID, names[i], power_only)
         }
@@ -2036,7 +2062,7 @@ priv fn ed_register_resetting_levers(mut b: content.ContentPackBuilder) {
                 content.STATE_FACING | content.STATE_POWERED,
                 0x6E6E6EFFu32,
             )
-            ed_add_block_and_item(mut b, path, def, content.RARITY_COMMON, 0u32, TAB_EIO_MAIN)
+            ed_add_block_and_item(mut b, path, def, content.RARITY_COMMON, 0u32, ED_TAB_MAIN)
             let _: bool = content.ContentPackBuilder.set_block_state_props(mut b, EIO_MOD_ID, path, lever_props)
             idx += 1u32
             si += 1u64
@@ -2243,9 +2269,10 @@ pub fn register_extended_eio_items(mut b: content.ContentPackBuilder) {
     ed_add_mat(mut b, ID_ITEM_PRESCIENT_CRYSTAL, "prescient_crystal", content.RARITY_RARE, content.ITEM_GLINT)
     ed_add_mat(mut b, ID_ITEM_FRANK_N_ZOMBIE, "frank_n_zombie", content.RARITY_UNCOMMON, content.ITEM_GLINT)
     ed_add_mat(mut b, ID_ITEM_SENTIENT_ENDER, "sentient_ender", content.RARITY_RARE, content.ITEM_GLINT)
-    content.ContentPackBuilder.add_item(
-        mut b, EIO_MOD_ID, "broken_spawner",
-        ed_plain_item(ID_ITEM_BROKEN_SPAWNER, 1u16, 0u32, content.RARITY_UNCOMMON, content.ITEM_PLAIN, 0u64, content.ITEM_STACKABLE_META, 0u32, TAB_EIO_MAIN),
+    ed_add_item_in_tab(
+        mut b, "broken_spawner",
+        ed_plain_item(ID_ITEM_BROKEN_SPAWNER, 1u16, 0u32, content.RARITY_UNCOMMON, content.ITEM_PLAIN, 0u64, content.ITEM_STACKABLE_META, 0u32),
+        ED_TAB_MAIN,
     )
 
     // 4 bimetal gears (`480..=483`).
@@ -2256,11 +2283,11 @@ pub fn register_extended_eio_items(mut b: content.ContentPackBuilder) {
 
     // 5 alloy grinding balls (`405..=409`; `ItemDef.durability = 0` keeps `stacksTo(64)` so
     // `count=24` crafting recipes load cleanly; SAG Mill wear lives in `GrindingBall`).
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "conductive_alloy_grinding_ball", ed_plain_item(ID_BALL_CONDUCTIVE_ALLOY, 64u16, 0u32, content.RARITY_COMMON, content.ITEM_UPGRADE, 0u64, 0u32, 0u32, TAB_EIO_MAIN))
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "energetic_alloy_grinding_ball", ed_plain_item(ID_BALL_ENERGETIC_ALLOY, 64u16, 0u32, content.RARITY_UNCOMMON, content.ITEM_UPGRADE, 0u64, 0u32, 0u32, TAB_EIO_MAIN))
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "vibrant_alloy_grinding_ball", ed_plain_item(ID_BALL_VIBRANT_ALLOY, 64u16, 0u32, content.RARITY_RARE, content.ITEM_UPGRADE, 0u64, 0u32, 0u32, TAB_EIO_MAIN))
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "redstone_alloy_grinding_ball", ed_plain_item(ID_BALL_REDSTONE_ALLOY, 64u16, 0u32, content.RARITY_COMMON, content.ITEM_UPGRADE, 0u64, 0u32, 0u32, TAB_EIO_MAIN))
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "pulsating_alloy_grinding_ball", ed_plain_item(ID_BALL_PULSATING_ALLOY, 64u16, 0u32, content.RARITY_UNCOMMON, content.ITEM_UPGRADE, 0u64, 0u32, 0u32, TAB_EIO_MAIN))
+    ed_add_item_in_tab(mut b, "conductive_alloy_grinding_ball", ed_plain_item(ID_BALL_CONDUCTIVE_ALLOY, 64u16, 0u32, content.RARITY_COMMON, content.ITEM_UPGRADE, 0u64, 0u32, 0u32), ED_TAB_MAIN)
+    ed_add_item_in_tab(mut b, "energetic_alloy_grinding_ball", ed_plain_item(ID_BALL_ENERGETIC_ALLOY, 64u16, 0u32, content.RARITY_UNCOMMON, content.ITEM_UPGRADE, 0u64, 0u32, 0u32), ED_TAB_MAIN)
+    ed_add_item_in_tab(mut b, "vibrant_alloy_grinding_ball", ed_plain_item(ID_BALL_VIBRANT_ALLOY, 64u16, 0u32, content.RARITY_RARE, content.ITEM_UPGRADE, 0u64, 0u32, 0u32), ED_TAB_MAIN)
+    ed_add_item_in_tab(mut b, "redstone_alloy_grinding_ball", ed_plain_item(ID_BALL_REDSTONE_ALLOY, 64u16, 0u32, content.RARITY_COMMON, content.ITEM_UPGRADE, 0u64, 0u32, 0u32), ED_TAB_MAIN)
+    ed_add_item_in_tab(mut b, "pulsating_alloy_grinding_ball", ed_plain_item(ID_BALL_PULSATING_ALLOY, 64u16, 0u32, content.RARITY_UNCOMMON, content.ITEM_UPGRADE, 0u64, 0u32, 0u32), ED_TAB_MAIN)
 
     // 15 conduit filters (`335..=349`).
     ed_add_conduit_item(mut b, ID_ITEM_LIMITED_ITEM_FILTER, "limited_item_filter", 1u16, content.RARITY_UNCOMMON, content.ITEM_UPGRADE)
@@ -2304,24 +2331,25 @@ pub fn register_extended_eio_items(mut b: content.ContentPackBuilder) {
     ed_add_mat(mut b, ID_ITEM_ANIMAL_TOKEN, "animal_token", content.RARITY_UNCOMMON, 0u32)
     ed_add_mat(mut b, ID_ITEM_MONSTER_TOKEN, "monster_token", content.RARITY_UNCOMMON, 0u32)
     ed_add_mat(mut b, ID_ITEM_PLAYER_TOKEN, "player_token", content.RARITY_RARE, 0u32)
-    let enderios: content.ItemDef = ed_plain_item(ID_ITEM_ENDERIOS, 16u16, 0u32, content.RARITY_COMMON, content.ITEM_FOOD, 0u64, 0u32, 0u32, TAB_EIO_MAIN)
+    let enderios: content.ItemDef = ed_plain_item(ID_ITEM_ENDERIOS, 16u16, 0u32, content.RARITY_COMMON, content.ITEM_FOOD, 0u64, 0u32, 0u32)
     enderios.nutrition = 10u16
     enderios.saturation = 0.8f32
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "enderios", enderios)
+    ed_add_item_in_tab(mut b, "enderios", enderios, ED_TAB_MAIN)
 
     // 8 utility tools, vials, and glider items (`544..=549`, `559..=560`).
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "void_vial", ed_plain_item(ID_ITEM_VOID_VIAL, 1u16, 0u32, content.RARITY_UNCOMMON, content.ITEM_TOOL, 0u64, content.ITEM_STACKABLE_META, 0u32, TAB_EIO_GEAR))
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "experience_rod", ed_plain_item(ID_ITEM_EXPERIENCE_ROD, 1u16, 0u32, content.RARITY_UNCOMMON, content.ITEM_TOOL, 0u64, 0u32, 0u32, TAB_EIO_GEAR))
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "coordinate_selector", ed_plain_item(ID_ITEM_COORDINATE_SELECTOR, 1u16, 0u32, content.RARITY_COMMON, content.ITEM_TOOL, 0u64, 0u32, 0u32, TAB_EIO_GEAR))
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "location_printout", ed_plain_item(ID_ITEM_LOCATION_PRINTOUT, 16u16, 0u32, content.RARITY_COMMON, content.ITEM_PLAIN, 0u64, content.ITEM_STACKABLE_META, 0u32, TAB_EIO_GEAR))
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "electromagnet", ed_plain_item(ID_ITEM_ELECTROMAGNET, 1u16, 0u32, content.RARITY_UNCOMMON, content.ITEM_TOOL, 100_000u64, 0u32, 0u32, TAB_EIO_GEAR))
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "cold_fire_igniter", ed_plain_item(ID_ITEM_COLD_FIRE_IGNITER, 1u16, 64u32, content.RARITY_COMMON, content.ITEM_TOOL, 0u64, 0u32, 0u32, TAB_EIO_GEAR))
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "glider", ed_plain_item(ID_ITEM_GLIDER, 1u16, 0u32, content.RARITY_UNCOMMON, content.ITEM_TOOL, 0u64, 0u32, 0u32, TAB_EIO_GEAR))
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "glider_wing", ed_plain_item(ID_ITEM_GLIDER_WING, 16u16, 0u32, content.RARITY_COMMON, content.ITEM_PLAIN, 0u64, 0u32, 0u32, TAB_EIO_GEAR))
+    ed_add_item_in_tab(mut b, "void_vial", ed_plain_item(ID_ITEM_VOID_VIAL, 1u16, 0u32, content.RARITY_UNCOMMON, content.ITEM_TOOL, 0u64, content.ITEM_STACKABLE_META, 0u32), ED_TAB_GEAR)
+    ed_add_item_in_tab(mut b, "experience_rod", ed_plain_item(ID_ITEM_EXPERIENCE_ROD, 1u16, 0u32, content.RARITY_UNCOMMON, content.ITEM_TOOL, 0u64, 0u32, 0u32), ED_TAB_GEAR)
+    ed_add_item_in_tab(mut b, "coordinate_selector", ed_plain_item(ID_ITEM_COORDINATE_SELECTOR, 1u16, 0u32, content.RARITY_COMMON, content.ITEM_TOOL, 0u64, 0u32, 0u32), ED_TAB_GEAR)
+    ed_add_item_in_tab(mut b, "location_printout", ed_plain_item(ID_ITEM_LOCATION_PRINTOUT, 16u16, 0u32, content.RARITY_COMMON, content.ITEM_PLAIN, 0u64, content.ITEM_STACKABLE_META, 0u32), ED_TAB_GEAR)
+    ed_add_item_in_tab(mut b, "electromagnet", ed_plain_item(ID_ITEM_ELECTROMAGNET, 1u16, 0u32, content.RARITY_UNCOMMON, content.ITEM_TOOL, 100_000u64, 0u32, 0u32), ED_TAB_GEAR)
+    ed_add_item_in_tab(mut b, "cold_fire_igniter", ed_plain_item(ID_ITEM_COLD_FIRE_IGNITER, 1u16, 64u32, content.RARITY_COMMON, content.ITEM_TOOL, 0u64, 0u32, 0u32), ED_TAB_GEAR)
+    ed_add_item_in_tab(mut b, "glider", ed_plain_item(ID_ITEM_GLIDER, 1u16, 0u32, content.RARITY_UNCOMMON, content.ITEM_TOOL, 0u64, 0u32, 0u32), ED_TAB_GEAR)
+    ed_add_item_in_tab(mut b, "glider_wing", ed_plain_item(ID_ITEM_GLIDER_WING, 16u16, 0u32, content.RARITY_COMMON, content.ITEM_PLAIN, 0u64, 0u32, 0u32), ED_TAB_GEAR)
 
     // 2 canonical 1.21.1 standalone items (`soul_vial`, `creative_tab_icon`).
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "soul_vial", ed_plain_item(ID_ITEM_SOUL_VIAL, 16u16, 0u32, content.RARITY_COMMON, content.ITEM_PLAIN, 0u64, content.ITEM_STACKABLE_META, 0u32, TAB_EIO_GEAR))
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "creative_tab_icon", ed_plain_item(ID_ITEM_CREATIVE_TAB_ICON, 64u16, 0u32, content.RARITY_COMMON, content.ITEM_PLAIN, 0u64, 0u32, 0u32, TAB_EIO_MAIN))
+    ed_add_item_in_tab(mut b, "soul_vial", ed_plain_item(ID_ITEM_SOUL_VIAL, 16u16, 0u32, content.RARITY_COMMON, content.ITEM_PLAIN, 0u64, content.ITEM_STACKABLE_META, 0u32), ED_TAB_GEAR)
+    // Upstream "Internal Item - Unobtainable"; keep registered but hidden from all creative tabs.
+    ed_add_hidden_item(mut b, "creative_tab_icon", ed_plain_item(ID_ITEM_CREATIVE_TAB_ICON, 64u16, 0u32, content.RARITY_COMMON, content.ITEM_PLAIN, 0u64, 0u32, 0u32))
 }
 
 /// Registers both extended blocks and extended standalone items into `b`.

@@ -552,7 +552,7 @@ test "hv2_all_items_combat_and_clot_mrc2_hydration" {
     )
     provide { marrow.SimHost(s) } {
         assert on_item_action() == DS_ACTION_SUCCESS
-        assert marrow.WorldRead.get_block(0i32, 3i32, 65i32, 3i32) == ID_BLOCK_COLD_FIRE
+        assert marrow.WorldRead.get_block(0i32, 3i32, 65i32, 3i32) == marrow.mod_block_state(ID_BLOCK_COLD_FIRE)
     }
 
     // CoordinateSelector captures (5, 70, 9) into MCP1.
@@ -1135,7 +1135,7 @@ test "hv2_residual_break_drop_preserves_nonzero_meta_id" {
 }
 
 test "hv2_manifest_combat_damage_mask_matches_eio_bmod_hooks" {
-    // Exact bitwise union of the 18 hooks declared in `mods/enderio/marrow.blood`.
+    // Exact bitwise union of the 19 hooks declared in `mods/enderio/marrow.blood`.
     let manifest_mask: u64 = wire.HOOK_INIT
         | wire.HOOK_SHUTDOWN
         | wire.HOOK_SERVER_TICK
@@ -1152,20 +1152,22 @@ test "hv2_manifest_combat_damage_mask_matches_eio_bmod_hooks" {
         | wire.HOOK_COMBAT_DAMAGE
         | wire.HOOK_ITEM_ACTION
         | wire.HOOK_HUD_2D
+        | wire.HOOK_INPUT
         | wire.HOOK_NET_C2S
         | wire.HOOK_NET_S2C
     assert EIO_BMOD_HOOKS_MASK == manifest_mask
     assert (EIO_BMOD_HOOKS_MASK & wire.HOOK_COMBAT_DAMAGE) == (1u64 << 34u64)
-    assert std.u64.popcount(EIO_BMOD_HOOKS_MASK) == 18u64
+    assert std.u64.popcount(EIO_BMOD_HOOKS_MASK) == 19u64
 
     let fns: Vec<str> = eio_bmod_hook_fns()
-    assert fns.len() == 18u64
-    let expected: [str; 18] = [
+    assert fns.len() == 19u64
+    let expected: [str; 19] = [
         "on_init",
         "on_shutdown",
         "on_client_tick",
         "on_server_tick",
         "on_hud_2d",
+        "on_input",
         "on_player_leave",
         "on_net_c2s",
         "on_net_s2c",
@@ -1181,7 +1183,7 @@ test "hv2_manifest_combat_damage_mask_matches_eio_bmod_hooks" {
         "on_item_action",
     ]
     let i: u64 = 0u64
-    while i < 18u64 {
+    while i < 19u64 {
         assert fns[i] == expected[i]
         i += 1u64
     }

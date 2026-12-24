@@ -171,6 +171,28 @@ pub fn eio_conduit_item_hash(cond_type: u8, tier: u8) -> u64 {
         }
     } else if cond_type == COND_REDSTONE && tier == COND_TIER_BASIC {
         content.id_hash_full("enderio:redstone_conduit")
+    } else if cond_type == COND_CHEMICAL {
+        if tier == COND_TIER_BASIC {
+            content.id_hash_full("enderio:chemical_conduit")
+        } else if tier == COND_TIER_ENHANCED {
+            content.id_hash_full("enderio:pressurized_chemical_conduit")
+        } else if tier == COND_TIER_ENDER {
+            content.id_hash_full("enderio:ender_chemical_conduit")
+        } else {
+            0u64
+        }
+    } else if cond_type == COND_HEAT && tier == COND_TIER_BASIC {
+        content.id_hash_full("enderio:heat_conduit")
+    } else if cond_type == COND_STORAGE {
+        if tier == COND_TIER_BASIC {
+            content.id_hash_full("enderio:me_conduit")
+        } else if tier == COND_TIER_ENHANCED {
+            content.id_hash_full("enderio:dense_me_conduit")
+        } else {
+            0u64
+        }
+    } else if cond_type == COND_EXTRA && tier == COND_TIER_BASIC {
+        content.id_hash_full("enderio:rs_conduit")
     } else {
         0u64
     }
@@ -1349,7 +1371,9 @@ pub fn eio_screen_id_for_block(block_hash: u64) -> Option<u8> {
         .Some(EIO_SCREEN_CONDUIT)
     } else if block_hash == content.id_hash_full("enderio:dimensional_transceiver") {
         .Some(EIO_SCREEN_TRANSCEIVER)
-    } else if block_hash == content.id_hash_full("enderio:travel_anchor") {
+    } else if block_hash == content.id_hash_full("enderio:travel_anchor")
+        || block_hash == content.id_hash_full("enderio:painted_travel_anchor")
+    {
         .Some(EIO_SCREEN_TRAVEL_ANCHOR)
     } else if block_hash == content.id_hash_full("enderio:impulse_hopper") {
         .Some(EIO_SCREEN_IMPULSE_HOPPER)
@@ -2085,8 +2109,10 @@ pub fn eio_place_conduit_at(
 /// - Up to `EIO_MAX_BUNDLE_CONDUITS` (`4`) distinct conduit types may share one block.
 /// - Matching 6-cardinal neighbors auto-connect while respecting dye channels and
 ///   Yeta Wrench disabled faces.
-/// - Duplicate conduit types of the same or lower tier are rejected cleanly with
-///   `handled = true, cancel_vanilla = true, consume_held = 0`.
+/// - Duplicate conduit types of the same or lower tier (and full bundles) return
+///   `EioInteractOutcome.none()` (`handled = false, cancel_vanilla = false`) so item
+///   placement can extend the conduit onto the adjacent clicked face instead of opening
+///   `ConduitScreen`.
 /// - Holding a strictly higher tier of an already-present conduit type upgrades it in
 ///   place, refreshes neighbor edge weights, and refunds the replaced lower-tier conduit
 ///   via `drop_item_key` and `drop_count = 1`.
@@ -2115,15 +2141,7 @@ pub fn eio_try_merge_conduit_at(
     if bundle_has_type(existing, cond_type) {
         let old_tier: u8 = bundle_get_tier(existing, cond_type)
         if tier <= old_tier {
-            return EioInteractOutcome {
-                handled: true,
-                cancel_vanilla: true,
-                consume_held: 0i32,
-                open_screen: false,
-                drop_item_key: 0u64,
-                drop_count: 0i32,
-                dirty_bundle: false,
-            }
+            return EioInteractOutcome.none()
         }
         bundle_set_tier(mut st.conduits.bundles[bu], cond_type, tier)
         let tu: u64 = cond_type.to_u64()
@@ -2145,15 +2163,7 @@ pub fn eio_try_merge_conduit_at(
     }
 
     if bundle_type_count(existing) >= EIO_MAX_BUNDLE_CONDUITS {
-        return EioInteractOutcome {
-            handled: true,
-            cancel_vanilla: true,
-            consume_held: 0i32,
-            open_screen: false,
-            drop_item_key: 0u64,
-            drop_count: 0i32,
-            dirty_bundle: false,
-        }
+        return EioInteractOutcome.none()
     }
 
     let .Some(merged_idx) = ConduitWorld.add_conduit(mut st.conduits, dim, pos, cond_type, tier) else {
@@ -2301,7 +2311,9 @@ priv fn elh_machine_kind_for_hash(block_hash: u64) -> Option<(MachineKind, u8)> 
         .Some((.SagMill, 0u8))
     } else if block_hash == content.id_hash_full("enderio:stirling_generator") {
         .Some((.StirlingGenerator, 0u8))
-    } else if block_hash == content.id_hash_full("enderio:slice_n_splice") {
+    } else if block_hash == content.id_hash_full("enderio:slice_n_splice")
+        || block_hash == content.id_hash_full("enderio:slice_and_splice")
+    {
         .Some((.SliceNSplice, 0u8))
     } else if block_hash == content.id_hash_full("enderio:soul_binder") {
         .Some((.SoulBinder, 0u8))
@@ -2327,11 +2339,17 @@ priv fn elh_machine_kind_for_hash(block_hash: u64) -> Option<(MachineKind, u8)> 
         .Some((.PaintingMachine, 0u8))
     } else if block_hash == content.id_hash_full("enderio:simple_photovoltaic_cell") {
         .Some((.PhotovoltaicCell, solar_tier_to_u8(.Simple)))
-    } else if block_hash == content.id_hash_full("enderio:basic_photovoltaic_cell") {
+    } else if block_hash == content.id_hash_full("enderio:basic_photovoltaic_cell")
+        || block_hash == content.id_hash_full("enderio:energetic_photovoltaic_module")
+    {
         .Some((.PhotovoltaicCell, solar_tier_to_u8(.Basic)))
-    } else if block_hash == content.id_hash_full("enderio:advanced_photovoltaic_cell") {
+    } else if block_hash == content.id_hash_full("enderio:advanced_photovoltaic_cell")
+        || block_hash == content.id_hash_full("enderio:pulsating_photovoltaic_module")
+    {
         .Some((.PhotovoltaicCell, solar_tier_to_u8(.Advanced)))
-    } else if block_hash == content.id_hash_full("enderio:vibrant_photovoltaic_cell") {
+    } else if block_hash == content.id_hash_full("enderio:vibrant_photovoltaic_cell")
+        || block_hash == content.id_hash_full("enderio:vibrant_photovoltaic_module")
+    {
         .Some((.PhotovoltaicCell, solar_tier_to_u8(.Vibrant)))
     } else {
         .None
@@ -3454,7 +3472,9 @@ pub fn eio_handle_block_place(
     if block_hash == content.id_hash_full("enderio:dimensional_transceiver") {
         return eio_place_transceiver_at(mut st, dim, x, y, z) is .Some(_)
     }
-    if block_hash == content.id_hash_full("enderio:travel_anchor") {
+    if block_hash == content.id_hash_full("enderio:travel_anchor")
+        || block_hash == content.id_hash_full("enderio:painted_travel_anchor")
+    {
         return eio_place_travel_anchor_at(mut st, dim, x, y, z, "", 0u64, 0u64, .Public) is .Some(_)
     }
     false
@@ -5604,6 +5624,9 @@ pub fn eio_live_drain_jei_channels(
     mut st: EnderIoModState,
     can_reach: bool,
 ) -> (u32, u32) needs { marrow.Net } {
+    if eio_live_active_screen_id(host).is_none() {
+        return (0u32, 0u32)
+    }
     let buf: [u8; 128] = [0u8; 128]
     let xfer_ok: u32 = 0u32
     let ch_xfer: u64 = marrow.channel_hash(EIO_JEI_RECIPE_TRANSFER_CHANNEL)

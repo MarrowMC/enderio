@@ -1467,15 +1467,12 @@ pub fn register_enderio_items(mut b: content.ContentPackBuilder) {
     content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "octadic_capacitor", ed_plain_item(ID_CAP_OCTADIC, 64u16, 0u32, content.RARITY_RARE, content.ITEM_UPGRADE, 0u64, 0u32, 0u32, TAB_EIO_MAIN))
     content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "loot_capacitor", ed_plain_item(ID_CAP_LOOT, 1u16, 0u32, content.RARITY_UNCOMMON, content.ITEM_UPGRADE, 0u64, content.ITEM_GLINT | content.ITEM_STACKABLE_META, 0u32, TAB_EIO_MAIN))
 
-    // 4 grinding balls (`ids.blood` 401..=404; durabilities sourced from `GrindingBall`).
-    let gb_flint: u32 = GrindingBall.flint().max_durability.to_u32()
-    let gb_dark: u32 = GrindingBall.dark_steel().max_durability.to_u32()
-    let gb_end: u32 = GrindingBall.end_steel().max_durability.to_u32()
-    let gb_soul: u32 = GrindingBall.soularium().max_durability.to_u32()
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "flint_grinding_ball", ed_plain_item(ID_BALL_FLINT, 64u16, gb_flint, content.RARITY_COMMON, content.ITEM_UPGRADE, 0u64, 0u32, 0u32, TAB_EIO_MAIN))
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "dark_steel_grinding_ball", ed_plain_item(ID_BALL_DARK_STEEL, 64u16, gb_dark, content.RARITY_UNCOMMON, content.ITEM_UPGRADE, 0u64, 0u32, 0u32, TAB_EIO_MAIN))
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "end_steel_grinding_ball", ed_plain_item(ID_BALL_END_STEEL, 64u16, gb_end, content.RARITY_RARE, content.ITEM_UPGRADE, 0u64, content.ITEM_FIREPROOF, 0u32, TAB_EIO_MAIN))
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "soularium_grinding_ball", ed_plain_item(ID_BALL_SOULARIUM, 64u16, gb_soul, content.RARITY_UNCOMMON, content.ITEM_UPGRADE, 0u64, content.ITEM_FIREPROOF, 0u32, TAB_EIO_MAIN))
+    // 4 grinding balls (`ids.blood` 401..=404; `ItemDef.durability = 0` keeps `stacksTo(64)`
+    // in Minecraft 26.4.1 while SAG Mill wear is tracked by `GrindingBall` in `machine.blood`).
+    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "flint_grinding_ball", ed_plain_item(ID_BALL_FLINT, 64u16, 0u32, content.RARITY_COMMON, content.ITEM_UPGRADE, 0u64, 0u32, 0u32, TAB_EIO_MAIN))
+    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "dark_steel_grinding_ball", ed_plain_item(ID_BALL_DARK_STEEL, 64u16, 0u32, content.RARITY_UNCOMMON, content.ITEM_UPGRADE, 0u64, 0u32, 0u32, TAB_EIO_MAIN))
+    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "end_steel_grinding_ball", ed_plain_item(ID_BALL_END_STEEL, 64u16, 0u32, content.RARITY_RARE, content.ITEM_UPGRADE, 0u64, content.ITEM_FIREPROOF, 0u32, TAB_EIO_MAIN))
+    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "soularium_grinding_ball", ed_plain_item(ID_BALL_SOULARIUM, 64u16, 0u32, content.RARITY_UNCOMMON, content.ITEM_UPGRADE, 0u64, content.ITEM_FIREPROOF, 0u32, TAB_EIO_MAIN))
 
     // 5 conduit filters.
     ed_add_conduit_item(mut b, ID_ITEM_BASIC_ITEM_FILTER, "basic_item_filter", 64u16, content.RARITY_COMMON, content.ITEM_UPGRADE)
@@ -1763,9 +1760,11 @@ pub fn register_extended_eio_blocks(mut b: content.ContentPackBuilder) {
     // Block-only: cold_fire and wall_enderman_head have no ITEM_BLOCK_ITEM.
     let cfire: content.BlockDef = ed_block_def(
         ID_BLOCK_COLD_FIRE, 0.0f32, 0.0f32, 15u8, 0u8,
-        content.RENDER_CUTOUT, 0u32, 0u16, 0x4896E8FFu32,
+        content.RENDER_CUTOUT, content.BLK_REPLACEABLE | content.BLK_SUB_BOX_SHAPE, 0u16, 0x4896E8FFu32,
     )
     content.ContentPackBuilder.add_block(mut b, EIO_MOD_ID, "cold_fire", cfire)
+    let empty_boxes: [content.QuarterBox; 0] = []
+    let _: bool = b.set_block_shape_msh2_channel(EIO_MOD_ID, "cold_fire", content.MSH2_STATE_DEFAULT, content.MSH2_CH_COLLISION, empty_boxes)
 
     let ehead: content.BlockDef = ed_block_def(
         ID_ITEM_ENDERMAN_HEAD, 1.0f32, 1.0f32, 0u8, 0u8,
@@ -2214,8 +2213,8 @@ priv fn ed_register_glass_variants(mut b: content.ContentPackBuilder) {
 
 /// Registers all `EIO_EXT_STANDALONE_ITEM_COUNT` extended standalone upstream Ender IO 8.2.12
 /// items (22 recipe-only intermediates matching `recipes_loot.blood` IDs `440..=477` excluding
-/// block-item `enderman_head`, 4 bimetal gears, 5 grinding balls with `grinding_ball.json`
-/// durabilities, 15 filters, 7 modded conduits, 16 materials/tokens/food, 8 utility
+/// block-item `enderman_head`, 4 bimetal gears, 5 stackable alloy grinding balls,
+/// 15 filters, 7 modded conduits, 16 materials/tokens/food, 8 utility
 /// tools/vials/glider items, and canonical `soul_vial` plus `creative_tab_icon`).
 pub fn register_extended_eio_items(mut b: content.ContentPackBuilder) {
     // 9 powders and conduit binder composite (`440..=448`).
@@ -2255,12 +2254,13 @@ pub fn register_extended_eio_items(mut b: content.ContentPackBuilder) {
     ed_add_mat(mut b, ID_ITEM_VIBRANT_GEAR, "vibrant_gear", content.RARITY_RARE, 0u32)
     ed_add_mat(mut b, ID_ITEM_DARK_BIMETAL_GEAR, "dark_bimetal_gear", content.RARITY_UNCOMMON, 0u32)
 
-    // 5 alloy grinding balls (`405..=409`, exact `data_maps/item/grinding_ball.json` durabilities).
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "conductive_alloy_grinding_ball", ed_plain_item(ID_BALL_CONDUCTIVE_ALLOY, 64u16, 40_000u32, content.RARITY_COMMON, content.ITEM_UPGRADE, 0u64, 0u32, 0u32, TAB_EIO_MAIN))
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "energetic_alloy_grinding_ball", ed_plain_item(ID_BALL_ENERGETIC_ALLOY, 64u16, 80_000u32, content.RARITY_UNCOMMON, content.ITEM_UPGRADE, 0u64, 0u32, 0u32, TAB_EIO_MAIN))
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "vibrant_alloy_grinding_ball", ed_plain_item(ID_BALL_VIBRANT_ALLOY, 64u16, 80_000u32, content.RARITY_RARE, content.ITEM_UPGRADE, 0u64, 0u32, 0u32, TAB_EIO_MAIN))
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "redstone_alloy_grinding_ball", ed_plain_item(ID_BALL_REDSTONE_ALLOY, 64u16, 30_000u32, content.RARITY_COMMON, content.ITEM_UPGRADE, 0u64, 0u32, 0u32, TAB_EIO_MAIN))
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "pulsating_alloy_grinding_ball", ed_plain_item(ID_BALL_PULSATING_ALLOY, 64u16, 100_000u32, content.RARITY_UNCOMMON, content.ITEM_UPGRADE, 0u64, 0u32, 0u32, TAB_EIO_MAIN))
+    // 5 alloy grinding balls (`405..=409`; `ItemDef.durability = 0` keeps `stacksTo(64)` so
+    // `count=24` crafting recipes load cleanly; SAG Mill wear lives in `GrindingBall`).
+    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "conductive_alloy_grinding_ball", ed_plain_item(ID_BALL_CONDUCTIVE_ALLOY, 64u16, 0u32, content.RARITY_COMMON, content.ITEM_UPGRADE, 0u64, 0u32, 0u32, TAB_EIO_MAIN))
+    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "energetic_alloy_grinding_ball", ed_plain_item(ID_BALL_ENERGETIC_ALLOY, 64u16, 0u32, content.RARITY_UNCOMMON, content.ITEM_UPGRADE, 0u64, 0u32, 0u32, TAB_EIO_MAIN))
+    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "vibrant_alloy_grinding_ball", ed_plain_item(ID_BALL_VIBRANT_ALLOY, 64u16, 0u32, content.RARITY_RARE, content.ITEM_UPGRADE, 0u64, 0u32, 0u32, TAB_EIO_MAIN))
+    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "redstone_alloy_grinding_ball", ed_plain_item(ID_BALL_REDSTONE_ALLOY, 64u16, 0u32, content.RARITY_COMMON, content.ITEM_UPGRADE, 0u64, 0u32, 0u32, TAB_EIO_MAIN))
+    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "pulsating_alloy_grinding_ball", ed_plain_item(ID_BALL_PULSATING_ALLOY, 64u16, 0u32, content.RARITY_UNCOMMON, content.ITEM_UPGRADE, 0u64, 0u32, 0u32, TAB_EIO_MAIN))
 
     // 15 conduit filters (`335..=349`).
     ed_add_conduit_item(mut b, ID_ITEM_LIMITED_ITEM_FILTER, "limited_item_filter", 1u16, content.RARITY_UNCOMMON, content.ITEM_UPGRADE)
@@ -2304,7 +2304,10 @@ pub fn register_extended_eio_items(mut b: content.ContentPackBuilder) {
     ed_add_mat(mut b, ID_ITEM_ANIMAL_TOKEN, "animal_token", content.RARITY_UNCOMMON, 0u32)
     ed_add_mat(mut b, ID_ITEM_MONSTER_TOKEN, "monster_token", content.RARITY_UNCOMMON, 0u32)
     ed_add_mat(mut b, ID_ITEM_PLAYER_TOKEN, "player_token", content.RARITY_RARE, 0u32)
-    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "enderios", ed_plain_item(ID_ITEM_ENDERIOS, 16u16, 0u32, content.RARITY_COMMON, content.ITEM_PLAIN, 0u64, 0u32, 0u32, TAB_EIO_MAIN))
+    let enderios: content.ItemDef = ed_plain_item(ID_ITEM_ENDERIOS, 16u16, 0u32, content.RARITY_COMMON, content.ITEM_FOOD, 0u64, 0u32, 0u32, TAB_EIO_MAIN)
+    enderios.nutrition = 10u16
+    enderios.saturation = 0.8f32
+    content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "enderios", enderios)
 
     // 8 utility tools, vials, and glider items (`544..=549`, `559..=560`).
     content.ContentPackBuilder.add_item(mut b, EIO_MOD_ID, "void_vial", ed_plain_item(ID_ITEM_VOID_VIAL, 1u16, 0u32, content.RARITY_UNCOMMON, content.ITEM_TOOL, 0u64, content.ITEM_STACKABLE_META, 0u32, TAB_EIO_GEAR))

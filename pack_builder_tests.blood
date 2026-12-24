@@ -1136,7 +1136,11 @@ test "epb_conduit_lang_overlay_covers_all_17_without_shadowing_upstream" {
         return
     }
     assert epb_t_is_valid_json_object(lang_raw)
-    let keys: [str; 17] = [
+    let keys: [str; 21] = [
+        "\"itemGroup.enderio.main\":\"Ender IO\"",
+        "\"itemGroup.enderio.machines\":\"Ender IO: Machines\"",
+        "\"itemGroup.enderio.conduits\":\"Ender IO: Conduits\"",
+        "\"itemGroup.enderio.gear\":\"Ender IO: Gear\"",
         "\"item.enderio.energy_conduit\":\"Energy Conduit\"",
         "\"item.enderio.enhanced_energy_conduit\":\"Energetic Energy Conduit\"",
         "\"item.enderio.ender_energy_conduit\":\"Vibrant Energy Conduit\"",
@@ -1156,7 +1160,7 @@ test "epb_conduit_lang_overlay_covers_all_17_without_shadowing_upstream" {
         "\"item.enderio.rs_conduit\":\"Refined Storage Conduit\"",
     ]
     let i: u64 = 0u64
-    while i < 17u64 {
+    while i < 21u64 {
         assert epb_t_contains(lang_raw, keys[i])
         i += 1u64
     }

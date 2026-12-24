@@ -254,7 +254,8 @@ test "erw_bundles_cache_dirty_gen_on_conn_facade_and_io_changes" {
         eio_submit_world_render(mut cache, st, atlas, frame)
     }
     assert r6.bundle_rebuilds == 0u32
-    assert r6.meshes_registered == 2u32
+    // p0 opaque + p0 cutout (IO overlay) + p1 opaque = 3 meshes.
+    assert r6.meshes_registered == 3u32
     assert EioRenderCache.bundle_dirty_gen(cache, 0i32, p0) == .Some(gen_before)
 
     // Frame 7: applying a facade on p0 bumps p0 dirty_gen to 5 (p1 untouched).
@@ -385,9 +386,9 @@ test "erw_painted_facades_route_to_opaque_cutout_and_translucent_buckets" {
         eio_submit_world_render(mut cache, st, atlas, frame)
     }
     assert r.bundles_visible == 3u32
-    // Opaque: p_o facade + p_c internals + p_t internals = 3.
-    assert r.opaque_instances == 3u32
-    assert r.cutout_instances == 1u32
+    // Opaque: p_o facade + p_c item conduit = 2; Cutout: p_c facade + p_t fluid conduit = 2.
+    assert r.opaque_instances == 2u32
+    assert r.cutout_instances == 2u32
     assert r.translucent_instances == 1u32
 
     let .Some(ei_o) = EioRenderCache.find_bundle_entry(cache, 0i32, p_o) else { assert false; return }
@@ -402,7 +403,8 @@ test "erw_painted_facades_route_to_opaque_cutout_and_translucent_buckets" {
     let .Some(ei_t) = EioRenderCache.find_bundle_entry(cache, 0i32, p_t) else { assert false; return }
     assert cache.bundles[ei_t].facade_bucket == EIO_FACADE_BUCKET_TRANSLUCENT
     assert cache.bundles[ei_t].translucent.quad_count == 6u32
-    assert cache.bundles[ei_t].opaque.quad_count == 6u32
+    assert cache.bundles[ei_t].cutout.quad_count == 6u32
+    assert cache.bundles[ei_t].opaque.quad_count == 0u32
 
     let .Some(cut_inst) = erw_t_find_first_tag(sim, EIO_RENDER_TAG_BUNDLE_CUTOUT) else { assert false; return }
     assert (cut_inst.meta[2] & EIO_RENDER_MESH_FLAG_CUTOUT) != 0u16
@@ -1153,7 +1155,7 @@ test "erw_atlas_manifest_parse_clot_load_and_distinct_strand_uvs" {
     let .Some(ei_e) = EioRenderCache.find_bundle_entry(cache, 0i32, pe) else { assert false; return }
     let .Some(ei_f) = EioRenderCache.find_bundle_entry(cache, 0i32, pf) else { assert false; return }
     let (eu0, _, eu1, ev1): (u16, u16, u16, u16) = erw_t_uv_bounds(cache.bundles[ei_e].opaque.v32)
-    let (fu0, _, fu1, _): (u16, u16, u16, u16) = erw_t_uv_bounds(cache.bundles[ei_f].opaque.v32)
+    let (fu0, _, fu1, _): (u16, u16, u16, u16) = erw_t_uv_bounds(cache.bundles[ei_f].cutout.v32)
     assert eu1 <= 16384u16 && ev1 <= 16384u16
     assert fu0 >= 16383u16 && fu1 <= 32768u16
     assert eu0 < fu0 && eu1 < fu1

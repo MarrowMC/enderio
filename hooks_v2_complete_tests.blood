@@ -958,10 +958,10 @@ test "hv2_portbus_exact_directions_and_lossless_reclaim_roundtrip" {
             let tank_in: i64 = bv.live.state.world.machines.fluid_amount[ti2]
             let .Some(rt_e) = marrow.sim_port_get(s, k_tank_e) else { assert false; return }
             let .Some(rt_w_after) = marrow.sim_port_get(s, k_tank_w) else { assert false; return }
-            // All 3 mB (243 units) are accounted for between internal tank and extract-only EAST staging.
+            // Without a neighbor on EAST, all 3 mB (243 units) stay visible inside the internal tank.
             assert rt_w_after.amount == 0i64
             assert tank_in * resource.FLUID_UNITS_PER_MB + rt_e.amount == 3i64 * resource.FLUID_UNITS_PER_MB
-            assert rt_e.amount == 3i64 * resource.FLUID_UNITS_PER_MB
+            assert tank_in == 3i64 && rt_e.amount == 0i64
             let .Some(xi2) = eio_machine_index_at(bv.live.state, 0i32, 8i32, 64i32, 0i32) else { assert false; return }
             let xp_in: i64 = bv.live.state.world.machines.xp_points[xi2]
             let k_xp_e: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 8i32, 64i32, 0i32, FACE_EAST, marrow.PORT_DOMAIN_FLUID)
@@ -981,9 +981,14 @@ test "hv2_portbus_exact_directions_and_lossless_reclaim_roundtrip" {
     let .Some(sink_v) = marrow.sim_port_get(s, k_chem_sink) else { assert false; return }
     assert sink_v.amount == 333i64 && sink_v.resource_hash == hydrogen.bits
 
-    // Tick again so the 5 pending cobble from EAST drain into SagMill, then save and confirm pending blob clears.
+    // Attach a passive puller neighbor on the tank's EAST face, then tick again so the 3 mB stages
+    // onto EAST and the 5 pending cobble drain into SagMill; save and confirm pending blob clears.
+    let k_tank_puller: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 5i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_FLUID)
+    assert marrow.sim_port_register_full(s, k_tank_puller, HV2_SLOT_RS2, marrow.PORT_ACCESS_EXTRACT, 0u64, 0u32, 0i64, 81_000i64, 0u32)
     provide { marrow.SimHost(s) } {
         let _: u64 = on_server_tick()
+        let .Some(rt_e_nb) = marrow.sim_port_get(s, k_tank_e) else { assert false; return }
+        assert rt_e_nb.amount == 3i64 * resource.FLUID_UNITS_PER_MB
         assert on_world_save()
         assert !ehk_pending_blob_exists()
     }

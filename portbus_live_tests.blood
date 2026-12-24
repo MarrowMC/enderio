@@ -823,6 +823,7 @@ test "epbt_hud_2d_pulls_and_writes_back_player_slot_and_carried" {
     marrow.sim_set_slot_action(s, "eio.alloy.slot_32", marrow.SlotAction.PickupAll)
     provide { marrow.SimHost(s) } {
         let _: (f32, f32) = on_hud_2d()
+        let _: u64 = on_server_tick()
         assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(pid, 0u16))
     }
     let cur: marrow.StackHandle = std.sync.Shared.with_mutex<marrow.SimState, marrow.StackHandle>(s, |mut st: marrow.SimState| -> marrow.StackHandle {

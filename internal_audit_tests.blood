@@ -1508,6 +1508,19 @@ priv fn eiat_interact_block(
     ok
 }
 
+priv fn eiat_move_player(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, x: f64, y: f64, z: f64) {
+    marrow.sim_set_camera_pose(sim, hv2_cam(0i32, x, y, z, 0.0f32, 0.0f32))
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
+        let i: u64 = 0u64
+        while i < st.players.len() {
+            if st.players[i].id == HV2_PID {
+                st.players[i].pos = marrow.Vec3d { x: x, y: y, z: z }
+            }
+            i += 1u64
+        }
+    })
+}
+
 priv fn eiat_active_screen_id(sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) -> Option<u8> {
     provide { marrow.SimHost(sim) } {
         match ehk_read_active_session() {
@@ -1529,9 +1542,9 @@ test "eiat_setblock_interact_hydrates_stoneworks_and_ext_without_duplicates" {
     assert !eiat_interact_block(sim, 2i32, 64i32, 0i32, "", "enderio:vat", 0u32)
 
     // 2. Out-of-reach right-click and sneaking on an unhydrated stoneworks_factory do not hydrate.
-    marrow.sim_set_camera_pose(sim, hv2_cam(0i32, 100.0f64, 64.0f64, 0.0f64, 0.0f32, 0.0f32))
+    eiat_move_player(sim, 100.0f64, 64.0f64, 0.0f64)
     assert !eiat_interact_block(sim, 2i32, 64i32, 0i32, STONEWORKS_FACTORY_BLOCK_ID, "", 0u32)
-    marrow.sim_set_camera_pose(sim, hv2_cam(0i32, 2.5f64, 64.0f64, 2.0f64, 0.0f32, 0.0f32))
+    eiat_move_player(sim, 2.5f64, 64.0f64, 2.0f64)
     assert !eiat_interact_block(sim, 2i32, 64i32, 0i32, STONEWORKS_FACTORY_BLOCK_ID, "", EHK_EV_FLAG_SNEAK)
 
     let h_box: u64 = hv2_read_box_handle(sim)
@@ -1575,7 +1588,7 @@ test "eiat_setblock_interact_hydrates_stoneworks_and_ext_without_duplicates" {
     assert eiat_active_screen_id(sim) == .Some(EIO_SCREEN_STONEWORKS_FACTORY)
 
     // 5. Wrench right-click on an unhydrated stoneworks_factory hydrates once and toggles enabled.
-    marrow.sim_set_camera_pose(sim, hv2_cam(0i32, 4.5f64, 64.0f64, 2.0f64, 0.0f32, 0.0f32))
+    eiat_move_player(sim, 4.5f64, 64.0f64, 2.0f64)
     assert eiat_interact_block(sim, 4i32, 64i32, 0i32, STONEWORKS_FACTORY_BLOCK_ID, "enderio:yeta_wrench", 0u32)
 
     match std.hot.try_box_claim<EhkLiveBox>(h_box) {
@@ -1616,12 +1629,12 @@ test "eiat_setblock_interact_hydrates_stoneworks_and_ext_without_duplicates" {
     let ei: u64 = 0u64
     while ei < 9u64 {
         let bx: i32 = 10i32 + ei.to_i32() * 2i32
-        marrow.sim_set_camera_pose(sim, hv2_cam(0i32, bx.to_f64() + 0.5f64, 64.0f64, 2.0f64, 0.0f32, 0.0f32))
+        eiat_move_player(sim, bx.to_f64() + 0.5f64, 64.0f64, 2.0f64)
         assert eiat_interact_block(sim, bx, 64i32, 0i32, ext_ids[ei], "", 0u32)
         assert eiat_active_screen_id(sim) == .Some(ext_screens[ei])
         ei += 1u64
     }
-    marrow.sim_set_camera_pose(sim, hv2_cam(0i32, 30.5f64, 64.0f64, 2.0f64, 0.0f32, 0.0f32))
+    eiat_move_player(sim, 30.5f64, 64.0f64, 2.0f64)
     assert !eiat_interact_block(sim, 30i32, 64i32, 0i32, "enderio:wireless_charger_antenna", "", 0u32)
 
     match std.hot.try_box_claim<EhkLiveBox>(h_box) {
@@ -1634,9 +1647,9 @@ test "eiat_setblock_interact_hydrates_stoneworks_and_ext_without_duplicates" {
         },
         _ => { assert false; return },
     }
-    marrow.sim_set_camera_pose(sim, hv2_cam(0i32, 10.5f64, 64.0f64, 2.0f64, 0.0f32, 0.0f32))
+    eiat_move_player(sim, 10.5f64, 64.0f64, 2.0f64)
     assert eiat_interact_block(sim, 10i32, 64i32, 0i32, "enderio:vat", "", 0u32)
-    marrow.sim_set_camera_pose(sim, hv2_cam(0i32, 26.5f64, 64.0f64, 2.0f64, 0.0f32, 0.0f32))
+    eiat_move_player(sim, 26.5f64, 64.0f64, 2.0f64)
     assert eiat_interact_block(sim, 26i32, 64i32, 0i32, "enderio:farming_station", "", 0u32)
 
     // 7. Hydrated state persists across save/load and cleans up cleanly on on_block_break.
@@ -2223,6 +2236,7 @@ test "eiat_live_factory_p0_key_bridge_cap_clamp_conduit_place_and_carried_refund
     marrow.sim_tap_key(sim, marrow.KEY_ESCAPE)
     provide { marrow.SimHost(sim) } { assert on_client_tick() }
     assert eiat_active_screen_id(sim).is_none()
+    provide { marrow.SimHost(sim) } { let _: u64 = on_server_tick() }
     let refunded_vibrant: i64 = 0i64
     provide { marrow.SimHost(sim) } {
         let sl: u16 = 0u16
@@ -2237,7 +2251,7 @@ test "eiat_live_factory_p0_key_bridge_cap_clamp_conduit_place_and_carried_refund
     assert refunded_vibrant == 3i64
 
     // 5. /setblock enderio:conduit_bundle hydrates on interact and transfers FE!
-    marrow.sim_set_camera_pose(sim, hv2_cam(0i32, 11.5f64, 64.0f64, 2.0f64, 0.0f32, 0.0f32))
+    eiat_move_player(sim, 11.5f64, 64.0f64, 2.0f64)
     assert eiat_interact_block(sim, 10i32, 64i32, 0i32, "enderio:stirling_generator", "", 0u32)
     assert eiat_interact_block(sim, 12i32, 64i32, 0i32, "enderio:alloy_smelter", "", 0u32)
     assert eiat_interact_block(sim, 11i32, 64i32, 0i32, "enderio:conduit_bundle", "", 0u32)
@@ -2337,4 +2351,422 @@ test "eiat_grinding_ball_and_mrc2_custom_output_hash_roundtrip" {
         assert storage.ContainerSession.get_slot(s_out, 6u16).item_hash == balls[bi]
         bi += 1u64
     }
+}
+
+test "eiat_264_wrench_dismantle_clears_block_creative_and_nonzero_screen_id" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_active_mod_slot(sim, HV2_SLOT_EIO)
+    let _: ai.EntityId = marrow.sim_add_player(sim, HV2_PID, 0i32, marrow.Vec3d { x: 1.5f64, y: 64.0f64, z: 2.0f64 })
+    marrow.sim_set_camera_pose(sim, hv2_cam(0i32, 1.5f64, 64.0f64, 2.0f64, 0.0f32, 0.0f32))
+    provide { marrow.SimHost(sim) } { on_init() }
+
+    let h_wrench: u64 = content.id_hash_full("enderio:yeta_wrench")
+    let h_alloy: u64 = content.id_hash_full("enderio:alloy_smelter")
+
+    // 1. Opening Alloy Smelter (EIO_SCREEN_ALLOY_SMELTER == 0) sends non-zero screen_id == 1 and cancels vanilla.
+    assert hv2_place(sim, 0i32, 64i32, 0i32, "enderio:alloy_smelter")
+    provide { marrow.SimHost(sim) } { marrow.WorldWrite.set_block(0i32, 0i32, 64i32, 0i32, 77u32) }
+    marrow.sim_set_event_cancelled(sim, false)
+    assert eiat_interact_block(sim, 0i32, 64i32, 0i32, "enderio:alloy_smelter", "", 0u32)
+    assert marrow.sim_event_cancelled(sim)
+    let opened_sid: u32 = std.sync.Shared.with_mutex<marrow.SimState, u32>(sim, |mut st: marrow.SimState| -> u32 {
+        st.gui_screen_id
+    })
+    assert opened_sid == EIO_SCREEN_ALLOY_SMELTER.to_u32() + 1u32
+
+    // 2. Survival Yeta Wrench sneak-right-click dismantles machine, drops it, clears block to 0, and cancels event.
+    hv2_clear_drops(sim)
+    marrow.sim_set_event_cancelled(sim, false)
+    marrow.sim_set_event_context(sim, hv2_ev(HV2_HOOK_ITEM, 0i32, 0i32, 64i32, 0i32, FACE_NORTH, HV2_PID, h_alloy, h_wrench, 0u32, EHK_EV_FLAG_SNEAK))
+    assert provide { marrow.SimHost(sim) } { on_item_action() == DS_ACTION_SUCCESS }
+    marrow.sim_set_event_context(sim, marrow.event_context_empty())
+    assert marrow.sim_event_cancelled(sim)
+    assert hv2_drop_count(sim) >= 1u64
+    assert provide { marrow.SimHost(sim) } { marrow.WorldRead.get_block(0i32, 0i32, 64i32, 0i32) == 0u32 }
+
+    // 3. Creative Yeta Wrench sneak-right-click clears block to 0 and skips drops.
+    assert hv2_place(sim, 1i32, 64i32, 0i32, "enderio:alloy_smelter")
+    provide { marrow.SimHost(sim) } { marrow.WorldWrite.set_block(0i32, 1i32, 64i32, 0i32, 78u32) }
+    hv2_clear_drops(sim)
+    marrow.sim_set_event_cancelled(sim, false)
+    marrow.sim_set_event_context(sim, hv2_ev(HV2_HOOK_ITEM, 0i32, 1i32, 64i32, 0i32, FACE_NORTH, HV2_PID, h_alloy, h_wrench, 0u32, EHK_EV_FLAG_SNEAK | EHK_EV_FLAG_CREATIVE))
+    assert provide { marrow.SimHost(sim) } { on_item_action() == DS_ACTION_SUCCESS }
+    marrow.sim_set_event_context(sim, marrow.event_context_empty())
+    assert marrow.sim_event_cancelled(sim)
+    assert hv2_drop_count(sim) == 0u64
+    assert provide { marrow.SimHost(sim) } { marrow.WorldRead.get_block(0i32, 1i32, 64i32, 0i32) == 0u32 }
+
+    // 4. Conduit bundle dismantle keeps block while a strand remains, clears to 0 when the last strand is removed.
+    assert hv2_place(sim, 2i32, 64i32, 0i32, "enderio:energy_conduit")
+    assert eiat_interact_block(sim, 2i32, 64i32, 0i32, "enderio:conduit", "enderio:item_conduit", 0u32)
+    provide { marrow.SimHost(sim) } { marrow.WorldWrite.set_block(0i32, 2i32, 64i32, 0i32, 79u32) }
+    hv2_clear_drops(sim)
+    marrow.sim_set_event_cancelled(sim, false)
+    marrow.sim_set_event_context(sim, hv2_ev(HV2_HOOK_ITEM, 0i32, 2i32, 64i32, 0i32, FACE_UP, HV2_PID, 0u64, h_wrench, 0u32, EHK_EV_FLAG_SNEAK))
+    assert provide { marrow.SimHost(sim) } { on_item_action() == DS_ACTION_SUCCESS }
+    assert marrow.sim_event_cancelled(sim)
+    assert hv2_drop_count(sim) == 1u64
+    assert provide { marrow.SimHost(sim) } { marrow.WorldRead.get_block(0i32, 2i32, 64i32, 0i32) == 79u32 }
+
+    marrow.sim_set_event_cancelled(sim, false)
+    marrow.sim_set_event_context(sim, hv2_ev(HV2_HOOK_ITEM, 0i32, 2i32, 64i32, 0i32, FACE_UP, HV2_PID, 0u64, h_wrench, 0u32, EHK_EV_FLAG_SNEAK))
+    assert provide { marrow.SimHost(sim) } { on_item_action() == DS_ACTION_SUCCESS }
+    marrow.sim_set_event_context(sim, marrow.event_context_empty())
+    assert marrow.sim_event_cancelled(sim)
+    assert hv2_drop_count(sim) == 2u64
+    assert provide { marrow.SimHost(sim) } { marrow.WorldRead.get_block(0i32, 2i32, 64i32, 0i32) == 0u32 }
+
+    // 5. Stoneworks & Creative Power wrench toggles in on_block_interact cancel vanilla.
+    assert hv2_place(sim, 3i32, 64i32, 0i32, STONEWORKS_FACTORY_BLOCK_ID)
+    marrow.sim_set_event_cancelled(sim, false)
+    assert eiat_interact_block(sim, 3i32, 64i32, 0i32, STONEWORKS_FACTORY_BLOCK_ID, "enderio:yeta_wrench", 0u32)
+    assert marrow.sim_event_cancelled(sim)
+    assert hv2_place(sim, 4i32, 64i32, 0i32, CREATIVE_POWER_BLOCK_ID)
+    marrow.sim_set_event_cancelled(sim, false)
+    assert eiat_interact_block(sim, 4i32, 64i32, 0i32, CREATIVE_POWER_BLOCK_ID, "enderio:yeta_wrench", 0u32)
+    assert marrow.sim_event_cancelled(sim)
+
+    provide { marrow.SimHost(sim) } { on_shutdown() }
+}
+
+test "eiat_264_world_load_absent_hydrates_mrc2_and_mcnt" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_active_mod_slot(sim, HV2_SLOT_EIO)
+
+    let comp: datapack.RecipeCompiler = datapack.RecipeCompiler.new(prim.MC_CODE_1_21_1)
+    let empty_u64: [u64; 0] = []
+    let empty_u8: [u8; 0] = []
+    let warns: Vec<str> = Vec.new<str>()
+    let j_rec: str = "{\"type\":\"enderio:sag_milling\",\"energy\":400,\"bonus\":\"none\",\"input\":{\"item\":\"minecraft:ender_pearl\"},\"outputs\":[{\"item\":{\"id\":\"enderio:powdered_ender_pearl\",\"count\":9}}]}"
+    assert datapack.RecipeCompiler.add_json(mut comp, "enderio:sag_milling/fresh_world_pearl", j_rec, empty_u64, empty_u8, mut warns)
+    let mrcp: Vec<u8> = datapack.RecipeCompiler.finish(move comp)
+    marrow.sim_set_clot_section(sim, pack.SECT_RECIPE_GRAPH.to_u8(), move mrcp)
+
+    let mcnt: Vec<u8> = build_enderio_extended_content_pack()
+    marrow.sim_set_clot_section(sim, pack.SECT_CONTENT_DEFS.to_u8(), move mcnt)
+
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        // Brand-new world has no save blob, so on_world_load returns false yet keeps a hydrated box.
+        assert !on_world_load()
+    }
+    let h_box: u64 = hv2_read_box_handle(sim)
+    assert h_box != 0u64
+    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert !bv.has_world
+            assert bv.world_status == EhkWorldStatus.Absent
+            assert bv.clot_recipes_loaded
+            assert bv.live.host.recipe_tables.sag_meta.len() == 1u64
+            let h_rs: u64 = content.id_hash_full("enderio:rs_conduit")
+            let .Some(k_rs) = eio_item_key_from_hash(h_rs) else {
+                let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+                assert false
+                return
+            }
+            assert eio_item_bits_to_host_hash(bv.live.state.raw_item_hashes, k_rs) == h_rs
+            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    provide { marrow.SimHost(sim) } { on_shutdown() }
+}
+
+test "eiat_264_extra_conduit_upgrade_drop_passthrough_and_aliases" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_active_mod_slot(sim, HV2_SLOT_EIO)
+    let _: ai.EntityId = marrow.sim_add_player(sim, HV2_PID, 0i32, marrow.Vec3d { x: 1.5f64, y: 64.0f64, z: 2.0f64 })
+    marrow.sim_set_camera_pose(sim, hv2_cam(0i32, 1.5f64, 64.0f64, 2.0f64, 0.0f32, 0.0f32))
+    provide { marrow.SimHost(sim) } { on_init() }
+
+    // Place basic chemical conduit, verify same-tier interact passes through without opening ConduitScreen.
+    assert hv2_place(sim, 0i32, 64i32, 0i32, "enderio:chemical_conduit")
+    marrow.sim_set_event_cancelled(sim, false)
+    assert !eiat_interact_block(sim, 0i32, 64i32, 0i32, "enderio:conduit", "enderio:chemical_conduit", 0u32)
+    assert !marrow.sim_event_cancelled(sim)
+    assert eiat_active_screen_id(sim).is_none()
+
+    // Upgrade chemical -> pressurized_chemical refunds 1 basic chemical conduit and updates tier in place.
+    hv2_clear_drops(sim)
+    marrow.sim_set_event_cancelled(sim, false)
+    assert eiat_interact_block(sim, 0i32, 64i32, 0i32, "enderio:conduit", "enderio:pressurized_chemical_conduit", 0u32)
+    assert marrow.sim_event_cancelled(sim)
+    assert hv2_drop_count(sim) == 1u64
+    let h_box: u64 = hv2_read_box_handle(sim)
+    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let .Some(b) = ConduitWorld.bundle_at(bv.live.state.conduits, 0i32, graph.pack_pos(0i32, 64i32, 0i32)) else {
+                let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+                assert false
+                return
+            }
+            assert bundle_get_tier(b, COND_CHEMICAL) == COND_TIER_ENHANCED
+            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    // Dismantle pressurized_chemical_conduit drops it (previously unmapped -> 0 drops).
+    hv2_clear_drops(sim)
+    provide { marrow.SimHost(sim) } { marrow.WorldWrite.set_block(0i32, 0i32, 64i32, 0i32, 55u32) }
+    marrow.sim_set_event_context(sim, hv2_ev(HV2_HOOK_ITEM, 0i32, 0i32, 64i32, 0i32, FACE_UP, HV2_PID, 0u64, content.id_hash_full("enderio:yeta_wrench"), 0u32, EHK_EV_FLAG_SNEAK))
+    assert provide { marrow.SimHost(sim) } { on_item_action() == DS_ACTION_SUCCESS }
+    marrow.sim_set_event_context(sim, marrow.event_context_empty())
+    assert hv2_drop_count(sim) == 1u64
+    assert provide { marrow.SimHost(sim) } { marrow.WorldRead.get_block(0i32, 0i32, 64i32, 0i32) == 0u32 }
+
+    // Canonical 1.21 block aliases resolve and place properly.
+    assert eio_screen_id_for_block(content.id_hash_full("enderio:slice_and_splice")) == .Some(EIO_SCREEN_SLICE_N_SPLICE)
+    assert eio_screen_id_for_block(content.id_hash_full("enderio:painted_travel_anchor")) == .Some(EIO_SCREEN_TRAVEL_ANCHOR)
+    assert hv2_place(sim, 1i32, 64i32, 0i32, "enderio:slice_and_splice")
+    assert hv2_place(sim, 2i32, 64i32, 0i32, "enderio:energetic_photovoltaic_module")
+    assert hv2_place(sim, 3i32, 64i32, 0i32, "enderio:pulsating_photovoltaic_module")
+    assert hv2_place(sim, 4i32, 64i32, 0i32, "enderio:vibrant_photovoltaic_module")
+    assert hv2_place(sim, 5i32, 64i32, 0i32, "enderio:painted_travel_anchor")
+
+    provide { marrow.SimHost(sim) } { on_shutdown() }
+}
+
+test "eiat_264_escape_submodals_key_e_refund_snapshot_q_drop_leave_jei_and_conduit_dual" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_active_mod_slot(sim, HV2_SLOT_EIO)
+    let _: ai.EntityId = marrow.sim_add_player(sim, HV2_PID, 0i32, marrow.Vec3d { x: 1.5f64, y: 64.0f64, z: 2.0f64 })
+    marrow.sim_set_camera_pose(sim, hv2_cam(0i32, 1.5f64, 64.0f64, 2.0f64, 0.0f32, 0.0f32))
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
+        st.viewport_w = 800i32
+        st.viewport_h = 480i32
+    })
+    provide { marrow.SimHost(sim) } { on_init() }
+
+    assert hv2_place(sim, 0i32, 64i32, 0i32, "enderio:energy_conduit")
+    assert hv2_place(sim, 1i32, 64i32, 0i32, "enderio:alloy_smelter")
+    let h_box: u64 = hv2_read_box_handle(sim)
+    let h_vibrant: u64 = content.id_hash_full("enderio:vibrant_alloy_ingot")
+
+    // 1. JEI recipe_transfer / ghost_set are NOT popped when no Ender IO screen is open.
+    let xpkt: net.JeiTransferC2sV2 = net.JeiTransferC2sV2 {
+        player_entity_id: HV2_PID.to_u64(), screen_id: 1u32, screen_rev: 1u32, recipe_id: 1u32,
+        category_hash: 1u64, mode: .CraftOne, allow_partial_ghost: false,
+    }
+    let xw: net.BitWriter = net.BitWriter.new()
+    net.encode_jei_transfer_c2s_v2(xpkt, mut xw)
+    let xraw: Vec<u8> = net.BitWriter.finish(move xw)
+    marrow.sim_push_packet(sim, marrow.channel_hash(EIO_JEI_RECIPE_TRANSFER_CHANNEL), HV2_PID, xraw.view_of())
+    assert provide { marrow.SimHost(sim) } { on_net_c2s() == 0u32 }
+    let inbox_left: u64 = std.sync.Shared.with_mutex<marrow.SimState, u64>(sim, |mut st: marrow.SimState| -> u64 {
+        let n: u64 = st.inbox.len()
+        st.inbox.clear()
+        n
+    })
+    assert inbox_left == 1u64
+
+    // 2. Opening an energy-only conduit auto-selects EIO_SDK_TAB_ENERGY, and dual channels round-trip.
+    assert eiat_interact_block(sim, 0i32, 64i32, 0i32, "enderio:conduit", "", 0u32)
+    provide { marrow.SimHost(sim) } { let _: (f32, f32) = on_hud_2d() }
+    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.gui_sdk.conduit_tab == EIO_SDK_TAB_ENERGY
+            bv.live.state.conduit_view.selected_face = FACE_NORTH
+            bv.live.state.conduit_view.insert_enabled = true
+            bv.live.state.conduit_view.extract_enabled = true
+            bv.live.state.conduit_view.insert_channel = 3u8
+            bv.live.state.conduit_view.extract_channel = 12u8
+            assert eio_gui_sdk_apply_action(mut bv.live.host, mut bv.live.state, mut bv.gui_sdk, mut bv.render_cache, 0i32, 0i32, 64i32, 0i32, .ConduitConfigChanged)
+            let .Some(bidx) = ConduitWorld.bundle_index_at(bv.live.state.conduits, 0i32, graph.pack_pos(0i32, 64i32, 0i32)) else {
+                let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+                assert false
+                return
+            }
+            let .Some(dual) = ConduitWorld.get_endpoint_dual(bv.live.state.conduits, bidx, FACE_NORTH, COND_ENERGY) else {
+                let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+                assert false
+                return
+            }
+            assert ep_dual_insert_channel(dual) == 3u8 && ep_dual_extract_channel(dual) == 12u8
+            // Switch to unconfigured face SOUTH -> next render zeroes conduit_view flags.
+            bv.live.state.conduit_view.selected_face = FACE_SOUTH
+            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    marrow.sim_advance_frame(sim)
+    provide { marrow.SimHost(sim) } { let _: (f32, f32) = on_hud_2d() }
+    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert !bv.live.state.conduit_view.insert_enabled && !bv.live.state.conduit_view.extract_enabled
+            assert bv.live.state.conduit_view.insert_channel == 0u8 && bv.live.state.conduit_view.extract_channel == 0u8
+            // Stage ConduitFilter modal + io_open + conduit_color_picker for Escape stepping.
+            assert eio_live_open_conduit_filter(mut bv.live.host, mut bv.live.state, HV2_PID.to_u64(), .BasicItem, 0i32, 0i32, 64i32, 0i32, .Some(EIO_SCREEN_CONDUIT))
+            bv.gui_sdk.io_open = true
+            bv.gui_sdk.conduit_color_picker = 1u8
+            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    // 3. Escape steps: color picker -> io_open -> ConduitFilter (restores Conduit, keeps host open) -> full close.
+    marrow.sim_advance_frame(sim)
+    marrow.sim_tap_key(sim, marrow.KEY_ESCAPE)
+    provide { marrow.SimHost(sim) } { on_input() }
+    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.gui_sdk.conduit_color_picker == 0u8 && bv.gui_sdk.io_open
+            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    marrow.sim_advance_frame(sim)
+    marrow.sim_tap_key(sim, marrow.KEY_ESCAPE)
+    provide { marrow.SimHost(sim) } { on_input() }
+    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert !bv.gui_sdk.io_open && bv.live.host.active_ext_kind == .Some(.ConduitFilter)
+            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    marrow.sim_advance_frame(sim)
+    marrow.sim_tap_key(sim, marrow.KEY_ESCAPE)
+    provide { marrow.SimHost(sim) } { on_input() }
+    assert eiat_active_screen_id(sim) == .Some(EIO_SCREEN_CONDUIT)
+    assert std.sync.Shared.with_mutex<marrow.SimState, bool>(sim, |mut st: marrow.SimState| -> bool { st.gui_screen_open })
+
+    // 4. KEY_E is ignored while text_input_focused, and closes + snapshots carried once unfocused.
+    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            bv.gui_sdk.text_input_focused = true
+            bv.live.host.base.container.carried = storage.SlotStack.new(h_vibrant, 5i32, 64i32, 0u32)
+            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    marrow.sim_advance_frame(sim)
+    marrow.sim_tap_key(sim, marrow.KEY_E)
+    provide { marrow.SimHost(sim) } { on_input() }
+    assert eiat_active_screen_id(sim) == .Some(EIO_SCREEN_CONDUIT)
+
+    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            bv.gui_sdk.text_input_focused = false
+            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    marrow.sim_advance_frame(sim)
+    marrow.sim_tap_key(sim, marrow.KEY_E)
+    provide { marrow.SimHost(sim) } { on_input() }
+    assert eiat_active_screen_id(sim).is_none()
+    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert storage.SlotStack.is_empty(bv.live.host.base.container.carried)
+            assert bv.pending_srv_refunds.len() == 1u64
+            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    // Reopen Alloy Smelter immediately (before on_server_tick) -> carried 5 vibrant alloy is NOT voided.
+    assert eiat_interact_block(sim, 1i32, 64i32, 0i32, "enderio:alloy_smelter", "", 0u32)
+    provide { marrow.SimHost(sim) } { let _: u64 = on_server_tick() }
+    let got_v: i64 = provide { marrow.SimHost(sim) } {
+        let sum: i64 = 0i64
+        let sl: u16 = 0u16
+        while sl < 36u16 {
+            let sh: marrow.StackHandle = marrow.WorldRead.player_slot_get(HV2_PID, sl)
+            if sh.key.bits == h_vibrant { sum += sh.amount }
+            sl += 1u16
+        }
+        sum
+    }
+    assert got_v == 5i64
+
+    // 5. Q drop queues res.dropped for WorldWrite.drop_item on on_server_tick.
+    hv2_clear_drops(sim)
+    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let h_coal: u64 = content.id_hash_full("minecraft:coal")
+            let _: bool = storage.ContainerSession.set_slot(mut bv.live.host.base.container, 1u16, storage.SlotStack.new(h_coal, 2i32, 64i32, 0u32))
+            assert eio_gui_sdk_apply_action(mut bv.live.host, mut bv.live.state, mut bv.gui_sdk, mut bv.render_cache, 0i32, 1i32, 64i32, 0i32, .SlotClick { slot_id: 1i32, action_kind: EIO_SDK_SLOT_DROP, param: 0u8 })
+            assert bv.gui_sdk.pending_drops.len() == 1u64
+            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    provide { marrow.SimHost(sim) } { let _: u64 = on_server_tick() }
+    assert hv2_drop_count(sim) == 1u64
+
+    // 6. ui.marrow_screen_open only dismisses on explicit "0" after seeing "1".
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
+        let _ = st.config.insert("ui.marrow_screen_open", "0")
+    })
+    provide { marrow.SimHost(sim) } { let _: bool = on_client_tick() }
+    assert eiat_active_screen_id(sim) == .Some(EIO_SCREEN_ALLOY_SMELTER)
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
+        let _ = st.config.insert("ui.marrow_screen_open", "1")
+    })
+    provide { marrow.SimHost(sim) } { let _: bool = on_client_tick() }
+    assert eiat_active_screen_id(sim) == .Some(EIO_SCREEN_ALLOY_SMELTER)
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
+        let _ = st.config.insert("ui.marrow_screen_open", "0")
+    })
+    provide { marrow.SimHost(sim) } { let _: bool = on_client_tick() }
+    assert eiat_active_screen_id(sim).is_none()
+
+    // 7. Live on_player_leave reads event_context().player_id and refunds carried.
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
+        let _ = st.config.insert("ui.marrow_screen_open", "")
+    })
+    assert eiat_interact_block(sim, 1i32, 64i32, 0i32, "enderio:alloy_smelter", "", 0u32)
+    match std.hot.try_box_claim<EhkLiveBox>(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            bv.live.host.base.container.carried = storage.SlotStack.new(h_vibrant, 2i32, 64i32, 0u32)
+            let _: Option<EhkLiveBox> = std.hot.try_box_put<EhkLiveBox>(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    marrow.sim_set_event_context(sim, hv2_ev(12u16, 0i32, 0i32, 0i32, 0i32, 0u8, HV2_PID, 0u64, 0u64, 0u32, 0u32))
+    assert provide { marrow.SimHost(sim) } { on_player_leave() }
+    marrow.sim_set_event_context(sim, marrow.event_context_empty())
+    assert eiat_active_screen_id(sim).is_none()
+    let got_v2: i64 = provide { marrow.SimHost(sim) } {
+        let sum: i64 = 0i64
+        let sl: u16 = 0u16
+        while sl < 36u16 {
+            let sh: marrow.StackHandle = marrow.WorldRead.player_slot_get(HV2_PID, sl)
+            if sh.key.bits == h_vibrant { sum += sh.amount }
+            sl += 1u16
+        }
+        sum
+    }
+    assert got_v2 == 7i64
+
+    // 8. ehk_give_stack_to_player merges partial stacks and ehk_take_cap_from_player cannot dupe across pending writes.
+    let h_cap: u64 = content.id_hash_full("enderio:basic_capacitor")
+    provide { marrow.SimHost(sim) } {
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 5u16, marrow.StackHandle { key: resource.key_from_bits(h_cap), amount: 1i64, aux_val: 0u64 })
+        let pend: Vec<(u32, u16, marrow.StackHandle)> = Vec.new<(u32, u16, marrow.StackHandle)>()
+        assert ehk_take_cap_from_player(mut pend, HV2_PID) == .Some(.Basic)
+        assert ehk_take_cap_from_player(mut pend, HV2_PID) is .None
+        assert ehk_give_stack_to_player(mut pend, HV2_PID, storage.SlotStack.new(h_vibrant, 3i32, 64i32, 0u32))
+        assert ehk_effective_player_slot_pending(pend.view_of(), HV2_PID, 0u16).amount == 10i64
+        assert ehk_give_stack_to_player(mut pend, HV2_PID, storage.SlotStack.new(h_vibrant, 4i32, 64i32, 0u32))
+        assert ehk_effective_player_slot_pending(pend.view_of(), HV2_PID, 0u16).amount == 14i64
+    }
+
+    provide { marrow.SimHost(sim) } { on_shutdown() }
 }

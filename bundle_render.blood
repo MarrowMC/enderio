@@ -1482,6 +1482,8 @@ pub fn eio_conduit_sprite_path(cond_type: u8, tier: u8, active: bool) -> str {
         "enderio:block/conduit/heat"
     } else if cond_type == COND_STORAGE {
         if t >= COND_TIER_ENHANCED { "enderio:block/conduit/dense_me" } else { "enderio:block/conduit/me" }
+    } else if cond_type == COND_EXTRA {
+        "enderio:block/conduit/rs"
     } else {
         "enderio:block/conduit_connector"
     }

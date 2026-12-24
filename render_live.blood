@@ -370,6 +370,11 @@ priv struct ErwResolvedTextures {
     pub item: [EioSpriteTexture; 4]
     pub redstone: EioSpriteTexture
     pub redstone_active: EioSpriteTexture
+    pub chemical: [EioSpriteTexture; 4]
+    pub heat: EioSpriteTexture
+    pub me: EioSpriteTexture
+    pub dense_me: EioSpriteTexture
+    pub rs: EioSpriteTexture
     pub connector: EioSpriteTexture
     pub io_pull: EioSpriteTexture
     pub io_push: EioSpriteTexture
@@ -398,6 +403,11 @@ priv fn erw_resolved_textures_default() -> ErwResolvedTextures {
         item: [d; 4],
         redstone: d,
         redstone_active: d,
+        chemical: [d; 4],
+        heat: d,
+        me: d,
+        dense_me: d,
+        rs: d,
         connector: d,
         io_pull: d,
         io_push: d,
@@ -563,12 +573,23 @@ priv fn erw_resolve_textures(
         erw_lookup_tex_nonempty(sprites, textures, eio_conduit_sprite_path(COND_ITEM, COND_TIER_ENDER, false)),
         erw_lookup_tex_nonempty(sprites, textures, eio_conduit_sprite_path(COND_ITEM, COND_TIER_MAX, false)),
     ]
+    let chemical: [EioSpriteTexture; 4] = [
+        erw_lookup_tex_nonempty(sprites, textures, eio_conduit_sprite_path(COND_CHEMICAL, COND_TIER_BASIC, false)),
+        erw_lookup_tex_nonempty(sprites, textures, eio_conduit_sprite_path(COND_CHEMICAL, COND_TIER_ENHANCED, false)),
+        erw_lookup_tex_nonempty(sprites, textures, eio_conduit_sprite_path(COND_CHEMICAL, COND_TIER_ENDER, false)),
+        erw_lookup_tex_nonempty(sprites, textures, eio_conduit_sprite_path(COND_CHEMICAL, COND_TIER_MAX, false)),
+    ]
     ErwResolvedTextures {
         energy: energy,
         fluid: fluid,
         item: item,
         redstone: erw_lookup_tex_nonempty(sprites, textures, eio_conduit_sprite_path(COND_REDSTONE, 0u8, false)),
         redstone_active: erw_lookup_tex_nonempty(sprites, textures, eio_conduit_sprite_path(COND_REDSTONE, 0u8, true)),
+        chemical: chemical,
+        heat: erw_lookup_tex_nonempty(sprites, textures, eio_conduit_sprite_path(COND_HEAT, 0u8, false)),
+        me: erw_lookup_tex_nonempty(sprites, textures, eio_conduit_sprite_path(COND_STORAGE, COND_TIER_BASIC, false)),
+        dense_me: erw_lookup_tex_nonempty(sprites, textures, eio_conduit_sprite_path(COND_STORAGE, COND_TIER_ENHANCED, false)),
+        rs: erw_lookup_tex_nonempty(sprites, textures, eio_conduit_sprite_path(COND_EXTRA, COND_TIER_BASIC, false)),
         connector: erw_lookup_tex_nonempty(sprites, textures, EIO_TEX_CONDUIT_CONNECTOR),
         io_pull: erw_lookup_tex_nonempty(sprites, textures, EIO_TEX_IO_PULL),
         io_push: erw_lookup_tex_nonempty(sprites, textures, EIO_TEX_IO_PUSH),
@@ -1324,10 +1345,15 @@ priv fn erw_hash_conduit_mesh_textures(seed: u64, rt: ErwResolvedTextures) -> u6
         h = erw_hash_sprite_texture(h, rt.energy[ti])
         h = erw_hash_sprite_texture(h, rt.fluid[ti])
         h = erw_hash_sprite_texture(h, rt.item[ti])
+        h = erw_hash_sprite_texture(h, rt.chemical[ti])
         ti += 1u64
     }
     h = erw_hash_sprite_texture(h, rt.redstone)
     h = erw_hash_sprite_texture(h, rt.redstone_active)
+    h = erw_hash_sprite_texture(h, rt.heat)
+    h = erw_hash_sprite_texture(h, rt.me)
+    h = erw_hash_sprite_texture(h, rt.dense_me)
+    h = erw_hash_sprite_texture(h, rt.rs)
     h = erw_hash_sprite_texture(h, rt.connector)
     h = erw_hash_sprite_texture(h, rt.io_pull)
     h = erw_hash_sprite_texture(h, rt.io_push)
@@ -1517,6 +1543,10 @@ priv fn erw_bytes_contains(hay: [u8], needle: [u8]) -> bool {
 priv fn erw_resolved_tex_contains(rt: ErwResolvedTextures, tex: EioSpriteTexture) -> bool {
     if rt.redstone == tex
         || rt.redstone_active == tex
+        || rt.heat == tex
+        || rt.me == tex
+        || rt.dense_me == tex
+        || rt.rs == tex
         || rt.connector == tex
         || rt.io_pull == tex
         || rt.io_push == tex
@@ -1539,7 +1569,7 @@ priv fn erw_resolved_tex_contains(rt: ErwResolvedTextures, tex: EioSpriteTexture
     }
     let i: u64 = 0u64
     while i < 4u64 {
-        if rt.energy[i] == tex || rt.fluid[i] == tex || rt.item[i] == tex {
+        if rt.energy[i] == tex || rt.fluid[i] == tex || rt.item[i] == tex || rt.chemical[i] == tex {
             return true
         }
         i += 1u64
@@ -3032,6 +3062,14 @@ priv fn erw_conduit_tex(
         atlas.resolved_tex.item[t]
     } else if cond_type == COND_REDSTONE {
         if redstone_active { atlas.resolved_tex.redstone_active } else { atlas.resolved_tex.redstone }
+    } else if cond_type == COND_CHEMICAL {
+        atlas.resolved_tex.chemical[t]
+    } else if cond_type == COND_HEAT {
+        atlas.resolved_tex.heat
+    } else if cond_type == COND_STORAGE {
+        if (tier & 3u8) >= COND_TIER_ENHANCED { atlas.resolved_tex.dense_me } else { atlas.resolved_tex.me }
+    } else if cond_type == COND_EXTRA {
+        atlas.resolved_tex.rs
     } else {
         EioSpriteTexture.default_atlas()
     }
@@ -3250,8 +3288,17 @@ priv fn erw_bundle_emit_shape_mask(
         if shape_tag_cond_type(part.tag) is .Some(ct) {
             if (mask & cond_type_bit(ct)) != 0u8 {
                 let tier: u8 = bundle_get_tier(bundle, ct)
-                let suv: mesh.SpriteUv = erw_conduit_base_uv(atlas.conduits.conduits, ct, tier)
+                let suv: mesh.SpriteUv = if ct >= COND_CHEMICAL {
+                    erw_lookup_uv(atlas.sprites.view_of(), eio_conduit_sprite_path(ct, tier, false), atlas.conduits.conduits.fallback)
+                } else {
+                    erw_conduit_base_uv(atlas.conduits.conduits, ct, tier)
+                }
                 let stex: EioSpriteTexture = erw_conduit_tex(atlas, ct, tier, false)
+                let part_bucket: u8 = if bucket == EIO_RENDER_BUCKET_OPAQUE && ct == COND_FLUID {
+                    EIO_RENDER_BUCKET_CUTOUT
+                } else {
+                    bucket
+                }
                 let cbox: EioConduitBox = EioConduitBox {
                     min_x: part.min_x,
                     min_y: part.min_y,
@@ -3271,7 +3318,7 @@ priv fn erw_bundle_emit_shape_mask(
                     mut entry,
                     mut primary_set,
                     mut active_extra,
-                    bucket,
+                    part_bucket,
                     stex,
                     cbox,
                     mesh.FaceUvs.uniform(part_uv),
@@ -3318,7 +3365,7 @@ priv fn erw_queue_bundle_mesh(
     }
     let id_q: [f32; 4] = [0.0f32, 0.0f32, 0.0f32, 1.0f32]
     let (rgba, flags, tag): (u32, u16, u16) = if bucket == EIO_RENDER_BUCKET_CUTOUT {
-        (fac_rgba, EIO_RENDER_MESH_FLAG_CUTOUT, EIO_RENDER_TAG_BUNDLE_CUTOUT)
+        (0xFFFF_FFFFu32, EIO_RENDER_MESH_FLAG_CUTOUT, EIO_RENDER_TAG_BUNDLE_CUTOUT)
     } else if bucket == EIO_RENDER_BUCKET_TRANSLUCENT {
         (fac_rgba, 0u16, EIO_RENDER_TAG_BUNDLE_TRANSLUCENT)
     } else if bucket == EIO_RENDER_BUCKET_YETA_GHOST {
@@ -3457,22 +3504,22 @@ priv fn erw_rebuild_bundle_entry(
                     } else if bx.mat_id == EIO_CONDUIT_MAT_IO_PULL {
                         let _: u32 = erw_bundle_emit_conduit_box(
                             mut cache.bundles[eidx], mut primary_set, mut active_extra,
-                            EIO_RENDER_BUCKET_OPAQUE, atlas.resolved_tex.io_pull, bx, mesh.FaceUvs.uniform(uvs.io_pull), false,
+                            EIO_RENDER_BUCKET_CUTOUT, atlas.resolved_tex.io_pull, bx, mesh.FaceUvs.uniform(uvs.io_pull), false,
                         )
                     } else if bx.mat_id == EIO_CONDUIT_MAT_IO_PUSH {
                         let _: u32 = erw_bundle_emit_conduit_box(
                             mut cache.bundles[eidx], mut primary_set, mut active_extra,
-                            EIO_RENDER_BUCKET_OPAQUE, atlas.resolved_tex.io_push, bx, mesh.FaceUvs.uniform(uvs.io_push), false,
+                            EIO_RENDER_BUCKET_CUTOUT, atlas.resolved_tex.io_push, bx, mesh.FaceUvs.uniform(uvs.io_push), false,
                         )
                     } else if bx.mat_id == EIO_CONDUIT_MAT_IO_BOTH {
                         let _: u32 = erw_bundle_emit_conduit_box(
                             mut cache.bundles[eidx], mut primary_set, mut active_extra,
-                            EIO_RENDER_BUCKET_OPAQUE, atlas.resolved_tex.io_both, bx, mesh.FaceUvs.uniform(uvs.io_both), false,
+                            EIO_RENDER_BUCKET_CUTOUT, atlas.resolved_tex.io_both, bx, mesh.FaceUvs.uniform(uvs.io_both), false,
                         )
                     } else if bx.mat_id == EIO_CONDUIT_MAT_IO_DISABLED {
                         let _: u32 = erw_bundle_emit_conduit_box(
                             mut cache.bundles[eidx], mut primary_set, mut active_extra,
-                            EIO_RENDER_BUCKET_OPAQUE, atlas.resolved_tex.io_disabled, bx, mesh.FaceUvs.uniform(uvs.io_disabled), false,
+                            EIO_RENDER_BUCKET_CUTOUT, atlas.resolved_tex.io_disabled, bx, mesh.FaceUvs.uniform(uvs.io_disabled), false,
                         )
                     }
                     ci += 1u32
@@ -3488,11 +3535,22 @@ priv fn erw_rebuild_bundle_entry(
                         let tb: EcmTexturedBox = scratch[ti.to_u64()]
                         let fuv: mesh.FaceUvs = ecm_box_face_uvs(tb, uvs, fallback_fuv)
                         let stex: EioSpriteTexture = erw_textured_box_tex(atlas, tb, redstone_active)
+                        let tm: u8 = tb.part.mat_id
+                        let tb_bucket: u8 = if tm == EIO_CONDUIT_MAT_FLUID
+                            || tm == EIO_CONDUIT_MAT_IO_PULL
+                            || tm == EIO_CONDUIT_MAT_IO_PUSH
+                            || tm == EIO_CONDUIT_MAT_IO_BOTH
+                            || tm == EIO_CONDUIT_MAT_IO_DISABLED
+                        {
+                            EIO_RENDER_BUCKET_CUTOUT
+                        } else {
+                            EIO_RENDER_BUCKET_OPAQUE
+                        }
                         let _: u32 = erw_bundle_emit_conduit_box(
                             mut cache.bundles[eidx],
                             mut primary_set,
                             mut active_extra,
-                            EIO_RENDER_BUCKET_OPAQUE,
+                            tb_bucket,
                             stex,
                             tb.part,
                             fuv,
@@ -4149,27 +4207,27 @@ priv fn erw_fluid_visual(fluid_key: u64) -> (bool, u32, u8, str) {
     } else if erw_fluid_matches(fid, ID_FLUID_LAVA) {
         (false, 0xFF6B1A00u32 | 0xFFu32, 200u8, "minecraft:block/lava_still")
     } else if erw_fluid_matches(fid, ID_FLUID_XP_JUICE) {
-        (false, 0x7FFF2A00u32 | ERW_TANK_ALPHA_LIQUID, 128u8, "enderio:block/fluid_xp_juice_still")
+        (false, 0x7FFF2A00u32 | ERW_TANK_ALPHA_LIQUID, 128u8, "enderio:block/xp_juice_still")
     } else if erw_fluid_matches(fid, ID_FLUID_NUTRIENT_DISTILLATION) {
-        (false, 0x4C5C1E00u32 | ERW_TANK_ALPHA_LIQUID, 0u8, "enderio:block/fluid_nutrient_distillation_still")
+        (false, 0x4C5C1E00u32 | ERW_TANK_ALPHA_LIQUID, 0u8, "enderio:block/nutrient_distillation_still")
     } else if erw_fluid_matches(fid, ID_FLUID_DEW_OF_THE_VOID) {
-        (false, 0x0F2B2800u32 | ERW_TANK_ALPHA_LIQUID, 48u8, "enderio:block/fluid_dew_of_the_void_still")
+        (false, 0x0F2B2800u32 | ERW_TANK_ALPHA_LIQUID, 48u8, "enderio:block/dew_of_the_void_still")
     } else if erw_fluid_matches(fid, ID_FLUID_VAPOR_OF_LEVITY) {
-        (true, 0x6E8E8B00u32 | ERW_TANK_ALPHA_GAS, 32u8, "enderio:block/fluid_vapor_of_levity_still")
+        (true, 0x6E8E8B00u32 | ERW_TANK_ALPHA_GAS, 32u8, "enderio:block/vapor_of_levity_still")
     } else if erw_fluid_matches(fid, ID_FLUID_HOOTCH) {
-        (false, 0xC49A3C00u32 | ERW_TANK_ALPHA_LIQUID, 0u8, "enderio:block/fluid_hootch_still")
+        (false, 0xC49A3C00u32 | ERW_TANK_ALPHA_LIQUID, 0u8, "enderio:block/hootch_still")
     } else if erw_fluid_matches(fid, ID_FLUID_ROCKET_FUEL) {
-        (false, 0x70633800u32 | ERW_TANK_ALPHA_LIQUID, 0u8, "enderio:block/fluid_rocket_fuel_still")
+        (false, 0x70633800u32 | ERW_TANK_ALPHA_LIQUID, 0u8, "enderio:block/rocket_fuel_still")
     } else if erw_fluid_matches(fid, ID_FLUID_FIRE_WATER) {
-        (false, 0xD4401800u32 | ERW_TANK_ALPHA_LIQUID, 96u8, "enderio:block/fluid_fire_water_still")
+        (false, 0xD4401800u32 | ERW_TANK_ALPHA_LIQUID, 96u8, "enderio:block/fire_water_still")
     } else if erw_fluid_matches(fid, ID_FLUID_LIQUID_SUNSHINE) {
-        (false, 0xFFE84A00u32 | ERW_TANK_ALPHA_LIQUID, 224u8, "enderio:block/fluid_liquid_sunshine_still")
+        (false, 0xFFE84A00u32 | ERW_TANK_ALPHA_LIQUID, 224u8, "enderio:block/liquid_sunshine_still")
     } else if erw_fluid_matches(fid, ID_FLUID_LIQUID_DARKNESS) {
-        (false, 0x16121E00u32 | ERW_TANK_ALPHA_LIQUID, 0u8, "enderio:block/fluid_liquid_darkness_still")
+        (false, 0x16121E00u32 | ERW_TANK_ALPHA_LIQUID, 0u8, "enderio:block/liquid_darkness_still")
     } else if erw_fluid_matches(fid, ID_FLUID_CLOUD_SEED) {
-        (false, 0x8FA8B800u32 | ERW_TANK_ALPHA_LIQUID, 0u8, "enderio:block/fluid_cloud_seed_still")
+        (false, 0x8FA8B800u32 | ERW_TANK_ALPHA_LIQUID, 0u8, "enderio:block/cloud_seed_still")
     } else if erw_fluid_matches(fid, ID_FLUID_CLOUD_SEED_CONCENTRATED) {
-        (false, 0x4A6B8200u32 | ERW_TANK_ALPHA_LIQUID, 0u8, "enderio:block/fluid_cloud_seed_concentrated_still")
+        (false, 0x4A6B8200u32 | ERW_TANK_ALPHA_LIQUID, 0u8, "enderio:block/cloud_seed_concentrated_still")
     } else {
         (false, 0x7AC5FF00u32 | ERW_TANK_ALPHA_LIQUID, 0u8, "minecraft:block/water_still")
     }

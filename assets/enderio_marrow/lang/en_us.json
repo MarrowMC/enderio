@@ -1,0 +1,23 @@
+{
+  "itemGroup.enderio.main": "Ender IO",
+  "itemGroup.enderio.machines": "Ender IO: Machines",
+  "itemGroup.enderio.conduits": "Ender IO: Conduits",
+  "itemGroup.enderio.gear": "Ender IO: Gear",
+  "item.enderio.energy_conduit": "Energy Conduit",
+  "item.enderio.enhanced_energy_conduit": "Energetic Energy Conduit",
+  "item.enderio.ender_energy_conduit": "Vibrant Energy Conduit",
+  "item.enderio.fluid_conduit": "Fluid Conduit",
+  "item.enderio.pressurized_fluid_conduit": "Energetic Fluid Conduit",
+  "item.enderio.ender_fluid_conduit": "Vibrant Fluid Conduit",
+  "item.enderio.item_conduit": "Item Conduit",
+  "item.enderio.enhanced_item_conduit": "Energetic Item Conduit",
+  "item.enderio.ender_item_conduit": "Vibrant Item Conduit",
+  "item.enderio.redstone_conduit": "Redstone Conduit",
+  "item.enderio.chemical_conduit": "Chemical Conduit",
+  "item.enderio.pressurized_chemical_conduit": "Pressurized Chemical Conduit",
+  "item.enderio.ender_chemical_conduit": "Ender Chemical Conduit",
+  "item.enderio.heat_conduit": "Heat Conduit",
+  "item.enderio.me_conduit": "ME Conduit",
+  "item.enderio.dense_me_conduit": "Dense ME Conduit",
+  "item.enderio.rs_conduit": "Refined Storage Conduit"
+}

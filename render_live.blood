@@ -1,14 +1,14 @@
 namespace enderio
 
-// Live world-render caching and `marrow.GpuV2` submission for Ender IO.
+// Live world-render caching and `marrow.Gpu` submission for Ender IO.
 //
 // Builds canonical 32-byte `mesh.Vertex32` geometry via `bundle_render.blood` and
 // `conduit_mesh.blood` emitters, caches per-bundle and per-member meshes behind
 // content/state fingerprints so steady-state frames perform zero rebuilds or
-// duplicate `GpuV2.mesh_upload_v32` uploads, unregisters dead/replaced handles
-// via `GpuV2.mesh_unregister`, culls by squared camera distance in
+// duplicate `Gpu.mesh_upload_v32` uploads, unregisters dead/replaced handles
+// via `Gpu.mesh_unregister`, culls by squared camera distance in
 // `f64`, and submits batched camera-relative `marrow.MeshInstance` and
-// `marrow.BeamSegment` records through `marrow.GpuV2`.
+// `marrow.BeamSegment` records through `marrow.Gpu`.
 //
 // All private items use the `erw_` / `ERW_` prefix. `mods/enderio` does not
 // depend on `gpu`, so the ABI flag bit values below mirror `packages/engine/gpu`.
@@ -359,7 +359,7 @@ priv struct ErwTextureAssetEntry {
 priv struct ErwTextureBinding {
     /// Backing texture identity mapped to `tex_id`.
     pub tex: EioSpriteTexture
-    /// Live 1-based `marrow.GpuV2` texture handle.
+    /// Live 1-based `marrow.Gpu` texture handle.
     pub tex_id: u32
 }
 
@@ -1590,7 +1590,7 @@ priv fn erw_cache_has_gpu_handles(cache: EioRenderCache) -> bool {
 pub fn eio_upload_atlas_textures_from_assets(
     atlas: EioRenderAtlas,
     mut cache: EioRenderCache,
-) -> u32 needs { marrow.Assets, marrow.GpuV2 } {
+) -> u32 needs { marrow.Assets, marrow.Gpu } {
     let uploaded: u32 = 0u32
     let count: u64 = EioRenderAtlas.texture_count(atlas)
     let i: u64 = 0u64
@@ -1648,7 +1648,7 @@ pub fn eio_upload_atlas_textures_from_assets(
     uploaded
 }
 
-/// Cached packed `32 B` `mesh.Vertex32` mesh paired with its content hash and `GpuV2` handle.
+/// Cached packed `32 B` `mesh.Vertex32` mesh paired with its content hash and `Gpu` handle.
 pub struct EioCachedMesh {
     /// Packed `32 B` little-endian vertices and `u32` CCW triangle indices.
     pub v32: mesh.Vertex32Builder
@@ -1656,7 +1656,7 @@ pub struct EioCachedMesh {
     pub quad_count: u32
     /// Deterministic non-zero `xxh64` digest of domain tag + `v32` bytes (`0` when empty).
     pub asset_hash: u64
-    /// Registered `marrow.GpuV2.mesh_upload_v32` handle (`0` when empty or unregistered).
+    /// Registered `marrow.Gpu.mesh_upload_v32` handle (`0` when empty or unregistered).
     pub mesh_id: u32
     /// Render bucket discriminant (`EIO_RENDER_BUCKET_*`).
     pub bucket: u8
@@ -1742,7 +1742,7 @@ pub struct EioKeyedMeshEntry {
     pub key: u64
     /// Monotonic generation incremented when rebuilt (`1` for immutable keyed variants).
     pub dirty_gen: u64
-    /// Cached packed `Vertex32` mesh and `GpuV2` handle.
+    /// Cached packed `Vertex32` mesh and `Gpu` handle.
     pub mesh: EioCachedMesh
     /// Optional second-texture sub-mesh (for example Enchanter book cover on a separate texture).
     priv aux_mesh: EioCachedMesh
@@ -1751,7 +1751,7 @@ pub struct EioKeyedMeshEntry {
 priv struct ErwDrawGroup {
     /// Render bucket discriminant (`0..3`).
     pub bucket: u8
-    /// Registered `marrow.GpuV2` mesh handle.
+    /// Registered `marrow.Gpu` mesh handle.
     pub mesh_id: u32
     /// Accumulated camera-relative instances for the current frame.
     pub instances: Vec<marrow.MeshInstance>
@@ -1777,13 +1777,13 @@ pub struct EioRenderCache {
     pub total_bundle_rebuilds: u64
     /// Lifetime count of `CapacitorBank` member mesh rebuilds.
     pub total_capbank_rebuilds: u64
-    /// Lifetime count of distinct `marrow.GpuV2.mesh_upload_v32` uploads issued by this cache.
+    /// Lifetime count of distinct `marrow.Gpu.mesh_upload_v32` uploads issued by this cache.
     pub total_mesh_registrations: u64
     /// Fast lookup from `(dim, bx, by, bz)` to `bundles` index.
     priv bundle_index: Map<world_pool.DimPos, u64>
     /// Fast lookup from `(dim, bx, by, bz)` to `capbanks` index.
     priv capbank_index: Map<world_pool.DimPos, u64>
-    /// Fast lookup from content `asset_hash` to registered `marrow.GpuV2` mesh handle.
+    /// Fast lookup from content `asset_hash` to registered `marrow.Gpu` mesh handle.
     priv mesh_handles: Map<u64, u32>
     /// Fast lookup from `(bucket << 32) | mesh_id` to active `draw_groups` slot for the frame.
     priv group_index: Map<u64, u64>
@@ -1791,23 +1791,23 @@ pub struct EioRenderCache {
     priv draw_groups: Vec<ErwDrawGroup>
     /// Number of active slots inside `draw_groups` for the current frame.
     priv active_groups: u64
-    /// Reusable wireframe line segment scratch buffer submitted via `GpuV2.line_draw`.
+    /// Reusable wireframe line segment scratch buffer submitted via `Gpu.line_draw`.
     priv line_scratch: Vec<marrow.BeamSegment>
-    /// Reusable volumetric beam segment scratch buffer submitted via `GpuV2.beam_draw`.
+    /// Reusable volumetric beam segment scratch buffer submitted via `Gpu.beam_draw`.
     priv beam_scratch: Vec<marrow.BeamSegment>
-    /// Deferred `GpuV2` mesh handles queued for `mesh_unregister` across non-GPU lifecycle hooks.
+    /// Deferred `Gpu` mesh handles queued for `mesh_unregister` across non-GPU lifecycle hooks.
     priv pending_unregister: Vec<u32>
     /// Fingerprint of the last `EioRenderAtlas` submitted to detect UV reloads without heap allocation.
     priv last_atlas_sig: u64
-    /// Active `EioSpriteTexture -> GpuV2 tex_id` bindings applied via `GpuV2.mesh_set_texture`.
+    /// Active `EioSpriteTexture -> Gpu tex_id` bindings applied via `Gpu.mesh_set_texture`.
     priv texture_bindings: Vec<ErwTextureBinding>
     /// Monotonic counter incremented whenever `texture_bindings` changes.
     priv texture_binding_gen: u64
-    /// Custom `GpuV2` texture handles uploaded and owned by `EioRenderCache.upload_texture_rgba8`.
+    /// Custom `Gpu` texture handles uploaded and owned by `EioRenderCache.upload_texture_rgba8`.
     priv owned_textures: Vec<u32>
-    /// Deferred custom `GpuV2` texture handles queued for `texture_delete` across non-GPU hooks.
+    /// Deferred custom `Gpu` texture handles queued for `texture_delete` across non-GPU hooks.
     priv pending_tex_delete: Vec<u32>
-    /// Currently attached non-zero `GpuV2` `tex_id` per live `mesh_id` to skip redundant binds.
+    /// Currently attached non-zero `Gpu` `tex_id` per live `mesh_id` to skip redundant binds.
     priv mesh_bound_tex: Map<u32, u32>
     /// Reusable scratch storing `(asset_hash, mesh_id)` pairs released after a bundle rebuild.
     priv pending_old_handles: Vec<(u64, u32)>
@@ -1842,13 +1842,13 @@ pub struct EioRenderStats {
     pub translucent_instances: u32
     /// Total instances submitted in `EIO_RENDER_BUCKET_YETA_GHOST`.
     pub yeta_ghost_instances: u32
-    /// Total `marrow.GpuV2.mesh_draw_instanced` batches issued this frame.
+    /// Total `marrow.Gpu.mesh_draw_instanced` batches issued this frame.
     pub mesh_draw_calls: u32
-    /// Total new `marrow.GpuV2.mesh_upload_v32` uploads issued this frame.
+    /// Total new `marrow.Gpu.mesh_upload_v32` uploads issued this frame.
     pub meshes_registered: u32
-    /// Total `marrow.BeamSegment` wireframe edges submitted via `GpuV2.line_draw`.
+    /// Total `marrow.BeamSegment` wireframe edges submitted via `Gpu.line_draw`.
     pub line_segments: u32
-    /// Total `marrow.BeamSegment` volumetric beams submitted via `GpuV2.beam_draw`.
+    /// Total `marrow.BeamSegment` volumetric beams submitted via `Gpu.beam_draw`.
     pub beam_segments: u32
     /// Total candidate world entries skipped by squared-distance culling.
     pub culled_count: u32
@@ -2074,7 +2074,7 @@ priv fn erw_clear_mesh_bound_tex_for(mut mesh_bound_tex: Map<u32, u32>, tid: u32
     }
 }
 
-priv fn erw_drain_pending_tex_delete(mut cache: EioRenderCache) needs { marrow.GpuV2 } {
+priv fn erw_drain_pending_tex_delete(mut cache: EioRenderCache) needs { marrow.Gpu } {
     if cache.pending_tex_delete.len() == 0u64 {
         return
     }
@@ -2082,7 +2082,7 @@ priv fn erw_drain_pending_tex_delete(mut cache: EioRenderCache) needs { marrow.G
     while i < cache.pending_tex_delete.len() {
         let tid: u32 = cache.pending_tex_delete[i]
         if tid != 0u32 {
-            let _: bool = marrow.GpuV2.texture_delete(tid)
+            let _: bool = marrow.Gpu.tex_destroy(tid)
             erw_clear_mesh_bound_tex_for(mut cache.mesh_bound_tex, tid)
         }
         i += 1u64
@@ -2090,16 +2090,16 @@ priv fn erw_drain_pending_tex_delete(mut cache: EioRenderCache) needs { marrow.G
     cache.pending_tex_delete.clear()
 }
 
-/// Returns the `marrow.GpuV2` texture handle currently bound to `tex` (`0` for the default atlas).
+/// Returns the `marrow.Gpu` texture handle currently bound to `tex` (`0` for the default atlas).
 @budget(max_heap_allocs: 0)
 pub fn EioRenderCache.texture_binding(cache: EioRenderCache, tex: EioSpriteTexture) -> u32 {
     erw_lookup_texture_binding(cache.texture_bindings.view_of(), tex)
 }
 
-/// Associates `tex` with a live caller-managed `marrow.GpuV2` texture handle `tex_id`
+/// Associates `tex` with a live caller-managed `marrow.Gpu` texture handle `tex_id`
 /// (pass `0` to detach back to the default host atlas).
 ///
-/// Subsequent `eio_submit_world_render` calls apply changes via `marrow.GpuV2.mesh_set_texture`.
+/// Subsequent `eio_submit_world_render` calls apply changes via `marrow.Gpu.mesh_set_texture`.
 /// Replacing a handle previously created by `upload_texture_rgba8` queues it for deferred deletion
 /// once no other binding references it.
 pub fn EioRenderCache.set_texture_binding(
@@ -2151,7 +2151,7 @@ pub fn EioRenderCache.clear_texture_bindings(mut cache: EioRenderCache) {
     cache.owned_textures.clear()
 }
 
-/// Uploads tightly packed RGBA8 pixels (`width * height * 4` bytes) via `marrow.GpuV2.texture_upload_rgba8`,
+/// Uploads tightly packed RGBA8 pixels (`width * height * 4` bytes) via `marrow.Gpu.texture_upload_rgba8`,
 /// binds the returned handle to `tex`, and tracks ownership so `release_gpu_handles` frees it.
 ///
 /// Returns `0` without altering any existing binding if the upload is rejected.
@@ -2162,8 +2162,8 @@ pub fn EioRenderCache.upload_texture_rgba8(
     height: u32,
     rgba: [u8],
     flags: u32,
-) -> u32 needs { marrow.GpuV2 } {
-    let tid: u32 = marrow.GpuV2.texture_upload_rgba8(width, height, rgba, flags)
+) -> u32 needs { marrow.Gpu } {
+    let tid: u32 = marrow.Gpu.texture_upload_rgba8(width, height, rgba, flags)
     if tid == 0u32 {
         return 0u32
     }
@@ -2174,7 +2174,7 @@ pub fn EioRenderCache.upload_texture_rgba8(
     tid
 }
 
-/// Clears all cached `marrow.GpuV2` handles (for OpenGL context recreation or hot reload)
+/// Clears all cached `marrow.Gpu` handles (for OpenGL context recreation or hot reload)
 /// so subsequent frames re-register active meshes without discarding `range_overlay_blocks`.
 pub fn EioRenderCache.clear_gpu_handles(mut cache: EioRenderCache) {
     cache.mesh_handles.clear()
@@ -2266,13 +2266,13 @@ priv fn erw_queue_all_handles_for_release(src: EioRenderCache, mut dst: EioRende
     }
 }
 
-priv fn erw_drain_pending_unregister(mut cache: EioRenderCache) needs { marrow.GpuV2 } {
+priv fn erw_drain_pending_unregister(mut cache: EioRenderCache) needs { marrow.Gpu } {
     if cache.pending_unregister.len() > 0u64 {
         let i: u64 = 0u64
         while i < cache.pending_unregister.len() {
             let mid: u32 = cache.pending_unregister[i]
             if mid != 0u32 {
-                let _: bool = marrow.GpuV2.mesh_unregister(mid)
+                let _: bool = marrow.Gpu.mesh_unregister(mid)
                 let _: Option<u32> = cache.mesh_bound_tex.remove(mid)
             }
             i += 1u64
@@ -2282,17 +2282,17 @@ priv fn erw_drain_pending_unregister(mut cache: EioRenderCache) needs { marrow.G
     erw_drain_pending_tex_delete(mut cache)
 }
 
-/// Unregisters all cached `marrow.GpuV2` mesh handles, deletes cache-owned custom textures,
+/// Unregisters all cached `marrow.Gpu` mesh handles, deletes cache-owned custom textures,
 /// and resets every stored `mesh_id` to `0` while preserving built `Vertex32` buffers and
 /// `range_overlay_blocks`.
-pub fn EioRenderCache.release_gpu_handles(mut cache: EioRenderCache) needs { marrow.GpuV2 } {
+pub fn EioRenderCache.release_gpu_handles(mut cache: EioRenderCache) needs { marrow.Gpu } {
     erw_drain_pending_unregister(mut cache)
     let vals: [u32] = cache.mesh_handles.values_view()
     let i: u64 = 0u64
     while i < vals.len() {
         let mid: u32 = vals[i]
         if mid != 0u32 {
-            let _: bool = marrow.GpuV2.mesh_unregister(mid)
+            let _: bool = marrow.Gpu.mesh_unregister(mid)
         }
         i += 1u64
     }
@@ -2300,7 +2300,7 @@ pub fn EioRenderCache.release_gpu_handles(mut cache: EioRenderCache) needs { mar
     while ti < cache.owned_textures.len() {
         let tid: u32 = cache.owned_textures[ti]
         if tid != 0u32 {
-            let _: bool = marrow.GpuV2.texture_delete(tid)
+            let _: bool = marrow.Gpu.tex_destroy(tid)
         }
         ti += 1u64
     }
@@ -2479,7 +2479,7 @@ priv fn erw_sync_mesh_texture(
     mut mesh_bound_tex: Map<u32, u32>,
     mesh_id: u32,
     tex: EioSpriteTexture,
-) needs { marrow.GpuV2 } {
+) needs { marrow.Gpu } {
     if mesh_id == 0u32 {
         return
     }
@@ -2491,7 +2491,7 @@ priv fn erw_sync_mesh_texture(
     if current == desired {
         return
     }
-    if marrow.GpuV2.mesh_set_texture(mesh_id, desired) {
+    if marrow.Gpu.mesh_set_texture(mesh_id, desired) {
         if desired == 0u32 {
             let _: Option<u32> = mesh_bound_tex.remove(mesh_id)
         } else {
@@ -2507,7 +2507,7 @@ priv fn erw_ensure_mesh_handle(
     mut m: EioCachedMesh,
     mut total_registrations: u64,
     mut stats: EioRenderStats,
-) -> u32 needs { marrow.GpuV2 } {
+) -> u32 needs { marrow.Gpu } {
     if m.quad_count == 0u32 || m.asset_hash == 0u64 {
         m.mesh_id = 0u32
         return 0u32
@@ -2531,7 +2531,7 @@ priv fn erw_ensure_mesh_handle(
     if m.v32.verts.len() == 0u64 || m.v32.indices.len() == 0u64 {
         return 0u32
     }
-    let id: u32 = marrow.GpuV2.mesh_upload_v32(
+    let id: u32 = marrow.Gpu.mesh_upload_v32(
         m.asset_hash,
         m.v32.verts.view_of(),
         m.v32.indices.view_of(),
@@ -2604,7 +2604,7 @@ priv fn erw_release_if_unused(
     mut cache: EioRenderCache,
     asset_hash: u64,
     mesh_id: u32,
-) needs { marrow.GpuV2 } {
+) needs { marrow.Gpu } {
     if mesh_id == 0u32 {
         return
     }
@@ -2619,7 +2619,7 @@ priv fn erw_release_if_unused(
         }
     }
     let _: Option<u32> = cache.mesh_bound_tex.remove(mesh_id)
-    let _: bool = marrow.GpuV2.mesh_unregister(mesh_id)
+    let _: bool = marrow.Gpu.mesh_unregister(mesh_id)
 }
 
 priv fn erw_pop_keyed(mut list: Vec<EioKeyedMeshEntry>) -> Option<EioKeyedMeshEntry> {
@@ -2630,7 +2630,7 @@ priv fn erw_pop_keyed(mut list: Vec<EioKeyedMeshEntry>) -> Option<EioKeyedMeshEn
     }
 }
 
-priv fn erw_clear_keyed_meshes(mut cache: EioRenderCache) needs { marrow.GpuV2 } {
+priv fn erw_clear_keyed_meshes(mut cache: EioRenderCache) needs { marrow.Gpu } {
     while true {
         match erw_pop_keyed(mut cache.enchanters) {
             .Some(e) => {
@@ -2664,7 +2664,7 @@ priv fn erw_evict_dead_entries(
     mut cache: EioRenderCache,
     world: ConduitWorld,
     banks: CapacitorBankPool,
-) needs { marrow.GpuV2 } {
+) needs { marrow.Gpu } {
     let i: u64 = 0u64
     while i < cache.bundles.len() {
         let dim: i32 = cache.bundles[i].dim
@@ -2794,7 +2794,7 @@ priv fn erw_queue_instance(
 priv fn erw_flush_draws(
     cache: EioRenderCache,
     mut stats: EioRenderStats,
-) needs { marrow.GpuV2 } {
+) needs { marrow.Gpu } {
     let b: u8 = 0u8
     while b < ERW_BUCKET_COUNT {
         let gi: u64 = 0u64
@@ -2803,7 +2803,7 @@ priv fn erw_flush_draws(
                 && cache.draw_groups[gi].mesh_id != 0u32
                 && cache.draw_groups[gi].instances.len() > 0u64
             {
-                marrow.GpuV2.mesh_draw_instanced(
+                marrow.Gpu.mesh_draw_instanced(
                     cache.draw_groups[gi].mesh_id,
                     cache.draw_groups[gi].instances.view_of(),
                 )
@@ -2814,11 +2814,11 @@ priv fn erw_flush_draws(
         b += 1u8
     }
     if cache.line_scratch.len() > 0u64 {
-        marrow.GpuV2.line_draw(cache.line_scratch.view_of(), false)
+        marrow.Gpu.line_draw(cache.line_scratch.view_of(), false)
         stats.line_segments = cache.line_scratch.len().to_u32()
     }
     if cache.beam_scratch.len() > 0u64 {
-        marrow.GpuV2.beam_draw(cache.beam_scratch.view_of(), true)
+        marrow.Gpu.beam_draw(cache.beam_scratch.view_of(), true)
         stats.beam_segments = cache.beam_scratch.len().to_u32()
     }
 }
@@ -3341,7 +3341,7 @@ priv fn erw_rebuild_bundle_entry(
     redstone_active: bool,
     sig: u64,
     mut stats: EioRenderStats,
-) needs { marrow.GpuV2 } {
+) needs { marrow.Gpu } {
     cache.pending_old_handles.clear()
     erw_record_old_handle(mut cache.pending_old_handles, cache.bundles[eidx].opaque)
     erw_record_old_handle(mut cache.pending_old_handles, cache.bundles[eidx].cutout)
@@ -3591,7 +3591,7 @@ priv fn erw_submit_bundles(
     frame: EioRenderFrame,
     max_dist_sq: f64,
     mut stats: EioRenderStats,
-) needs { marrow.GpuV2 } {
+) needs { marrow.Gpu } {
     let nb: u64 = world.bundles.len()
     let bi: u64 = 0u64
     while bi < nb {
@@ -3892,7 +3892,7 @@ priv fn erw_submit_capbanks(
     frame: EioRenderFrame,
     max_dist_sq: f64,
     mut stats: EioRenderStats,
-) needs { marrow.GpuV2 } {
+) needs { marrow.Gpu } {
     let n: u64 = pool.spatial.dense_pos.len()
     let di: u64 = 0u64
     while di < n && di < pool.member_cluster_id.len() && di < pool.member_tier.len() {
@@ -4073,7 +4073,7 @@ priv fn erw_get_or_build_enchanter_book(
     cover_uv: mesh.SpriteUv,
     cover_tex: EioSpriteTexture,
     mut stats: EioRenderStats,
-) -> (u32, u32) needs { marrow.GpuV2 } {
+) -> (u32, u32) needs { marrow.Gpu } {
     let open_q: u8 = if active { ERW_BOOK_OPEN_Q_ACTIVE } else { ERW_BOOK_OPEN_Q_IDLE }
     let key: u64 = erw_hash_u64_pair(0x4549_4F42_4F4F_4B31u64, facing.to_u64(), open_q.to_u64())
     key = erw_hash_sprite_uv(key, page_uv)
@@ -4184,7 +4184,7 @@ priv fn erw_get_or_build_tank_liquid(
     fluid_uv: mesh.SpriteUv,
     fluid_tex: EioSpriteTexture,
     mut stats: EioRenderStats,
-) -> u32 needs { marrow.GpuV2 } {
+) -> u32 needs { marrow.Gpu } {
     if fill_q == 0u16 {
         return 0u32
     }
@@ -4244,7 +4244,7 @@ priv fn erw_get_or_build_obelisk_head(
     kind: ObeliskKind,
     atlas: EioRenderAtlas,
     mut stats: EioRenderStats,
-) -> (u32, u32) needs { marrow.GpuV2 } {
+) -> (u32, u32) needs { marrow.Gpu } {
     let (domain, sprite_id, rgba): (str, str, u32) = erw_obelisk_visual(kind)
     let (uv, head_tex): (mesh.SpriteUv, EioSpriteTexture) = erw_lookup_uv_and_tex(
         atlas,
@@ -4317,7 +4317,7 @@ priv fn erw_submit_obelisk_head_instance(
     frame: EioRenderFrame,
     safe_time: f64,
     mut stats: EioRenderStats,
-) -> u32 needs { marrow.GpuV2 } {
+) -> u32 needs { marrow.Gpu } {
     let (mid, base_rgba): (u32, u32) = erw_get_or_build_obelisk_head(mut cache, kind, atlas, mut stats)
     let rgba: u32 = if active { base_rgba } else { erw_dim_rgba(base_rgba) }
     if mid != 0u32 {
@@ -4360,7 +4360,7 @@ priv fn erw_submit_machines(
     max_dist_sq: f64,
     safe_time: f64,
     mut stats: EioRenderStats,
-) needs { marrow.GpuV2 } {
+) needs { marrow.Gpu } {
     let n: u64 = machines.kind.len()
     let i: u64 = 0u64
     while i < n {
@@ -4570,7 +4570,7 @@ priv fn erw_submit_obelisks(
     max_dist_sq: f64,
     safe_time: f64,
     mut stats: EioRenderStats,
-) needs { marrow.GpuV2 } {
+) needs { marrow.Gpu } {
     let i: u64 = 0u64
     let n: u64 = obelisks.len()
     while i < n {
@@ -4746,7 +4746,7 @@ priv fn erw_submit_staff_highlight(
 // ---------------------------------------------------------------------------
 
 /// Updates `cache` lazily for every visible in-dimension Ender IO renderable in `state`
-/// and submits batched `marrow.GpuV2.mesh_draw_instanced`, `line_draw`, and `beam_draw`
+/// and submits batched `marrow.Gpu.mesh_draw_instanced`, `line_draw`, and `beam_draw`
 /// calls (ordered opaque -> cutout -> translucent -> Yeta ghost, followed by lines and beams).
 ///
 /// Covers:
@@ -4759,14 +4759,14 @@ priv fn erw_submit_staff_highlight(
 /// - `VacuumChest` and `XpVacuum` show-range wireframe boxes.
 /// - `StaffOfTravelling` aim-cone highlighted `TravelAnchor` wireframe outline and HDR beam.
 ///
-/// Returns zero stats without calling `marrow.GpuV2` when the camera or `max_dist` is
+/// Returns zero stats without calling `marrow.Gpu` when the camera or `max_dist` is
 /// non-finite or `max_dist <= 0.0`.
 pub fn eio_submit_world_render(
     mut cache: EioRenderCache,
     state: EnderIoModState,
     atlas: EioRenderAtlas,
     frame: EioRenderFrame,
-) -> EioRenderStats needs { marrow.GpuV2 } {
+) -> EioRenderStats needs { marrow.Gpu } {
     erw_submit_world_render_with_sig(mut cache, state, atlas, frame, EioRenderAtlas.uv_sig(atlas))
 }
 
@@ -4776,7 +4776,7 @@ priv fn erw_submit_world_render_with_sig(
     atlas: EioRenderAtlas,
     frame: EioRenderFrame,
     atlas_sig: u64,
-) -> EioRenderStats needs { marrow.GpuV2 } {
+) -> EioRenderStats needs { marrow.Gpu } {
     let stats: EioRenderStats = EioRenderStats.zero()
     erw_drain_pending_unregister(mut cache)
     if !std.f64.is_finite(frame.camera.x)

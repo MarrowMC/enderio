@@ -3531,7 +3531,7 @@ pub struct EioCrafterPatternEntry {
 /// Unified interactive screen and item-action controller covering all 26 Ender IO screens (`0..=25`).
 ///
 /// Pairs `EioScreenHost` (`0..=11`, rendered via `on_hud_2d_host` into `ui.UiContext`) with the
-/// 14 extended `screens_ext.blood` screens (`12..=25`, rendered via `marrow.UiV2`), backed by a
+/// 14 extended `screens_ext.blood` screens (`12..=25`, rendered via `marrow.Ui`), backed by a
 /// single authoritative `net.ScreenSessionTable` (`base.sessions`) for reach validation and
 /// block-break eviction, plus a canonical `component.ComponentInternTable` for `"MCP1"` patches.
 pub struct EioLiveScreenHost {
@@ -4670,7 +4670,7 @@ pub fn eio_live_render_core_screen(
     true
 }
 
-/// Renders the active extended screen (`12..=25`) via `marrow.UiV2` centered inside `(vp_w, vp_h)`.
+/// Renders the active extended screen (`12..=25`) via `marrow.Ui` centered inside `(vp_w, vp_h)`.
 ///
 /// Mirrors updated settings back into `st` and `st.world.ports`, handles modal close requests for
 /// `ConduitFilterScreen` (`25`, restoring `modal_parent_screen` when set), and refreshes
@@ -4680,7 +4680,7 @@ pub fn eio_live_render_ext_screen(
     mut st: EnderIoModState,
     vp_w: i32,
     vp_h: i32,
-) -> bool needs { marrow.UiV2 } {
+) -> bool needs { marrow.Ui } {
     let .Some(kind) = host.active_ext_kind else {
         return false
     }
@@ -4732,7 +4732,7 @@ pub fn eio_live_render_hud(
     mut ctx: ui.UiContext,
     vp_w: i32,
     vp_h: i32,
-) -> bool needs { marrow.UiV2 } {
+) -> bool needs { marrow.Ui } {
     if host.active_ext_kind is .Some(_) {
         eio_live_render_ext_screen(mut host, mut st, vp_w, vp_h)
     } else {
@@ -4751,7 +4751,7 @@ pub fn eio_handle_soul_vial_action(
     item_key: content.CanonicalKey,
     mcp1_patch: [u8],
     action: SoulItemAction,
-) -> SoulVialActionResult needs { marrow.World } {
+) -> SoulVialActionResult needs { marrow.WorldRead, marrow.WorldWrite } {
     on_soul_vial_item_action(item_key, mcp1_patch, action, mut st.world.machines)
 }
 
@@ -4766,7 +4766,7 @@ pub fn eio_live_soul_vial_action(
     item_key: content.CanonicalKey,
     meta_id: u32,
     action: SoulItemAction,
-) -> (SoulVialActionResult, u32) needs { marrow.World } {
+) -> (SoulVialActionResult, u32) needs { marrow.WorldRead, marrow.WorldWrite } {
     let owned_patch: Vec<u8> = if meta_id != 0u32 {
         match eio_lookup_unwrapped_mcp1(host.components, meta_id) {
             .Some(bytes) => move bytes,
@@ -4850,7 +4850,7 @@ pub fn eio_live_staff_action(
     item_key: content.CanonicalKey,
     player_id: u32,
     opts: EioStaffActionOpts,
-) -> StaffActionResult needs { marrow.World } {
+) -> StaffActionResult needs { marrow.WorldRead, marrow.WorldWrite } {
     let staff: StaffState = eio_live_get_staff_state(host, player_id)
     let res: StaffActionResult = on_staff_item_action(
         item_key,
@@ -4927,7 +4927,7 @@ pub fn eio_live_apply_darksteel_movement(
     cur_vx: f32,
     cur_vy: f32,
     cur_vz: f32,
-) -> GlideStepResult needs { marrow.World } {
+) -> GlideStepResult needs { marrow.WorldRead, marrow.WorldWrite } {
     let glider_active: bool = eio_live_get_darksteel_toggle(host, player_id).glider_enabled
     apply_darksteel_movement_world(
         player_id,
@@ -4950,7 +4950,7 @@ pub fn eio_live_tick_darksteel_night_vision(
     mut host: EioLiveScreenHost,
     player_id: u32,
     mut helm: DarkSteelItem,
-) -> i64 needs { marrow.World } {
+) -> i64 needs { marrow.WorldRead, marrow.WorldWrite } {
     let toggle: DarkSteelToggleState = eio_live_get_darksteel_toggle(host, player_id)
     let drained: i64 = tick_darksteel_night_vision_world(player_id, mut toggle.night_vision, mut helm)
     elh_set_darksteel_toggle(mut host, player_id, toggle)
@@ -5132,21 +5132,21 @@ pub fn eio_live_forward_c2s_outcome(
     player_id: u32,
     pkt: EioC2sPacket,
     move outcome: EioC2sOutcome,
-) -> EioForwardedC2sOutcome needs { marrow.World } {
+) -> EioForwardedC2sOutcome needs { marrow.WorldRead, marrow.WorldWrite } {
     let tp_ok: bool = if outcome.teleport is .Some(tp) {
-        let (yaw, pitch): (f32, f32) = match marrow.World.player_pose(player_id) {
+        let (yaw, pitch): (f32, f32) = match marrow.WorldRead.player_pose(player_id) {
             .Some((_, y, p)) => (y, p),
             .None => (0.0f32, 0.0f32),
         }
         let dest: marrow.Vec3d = marrow.Vec3d { x: tp.dest_x, y: tp.dest_y, z: tp.dest_z }
-        marrow.World.player_teleport(player_id, tp.dim, dest, yaw, pitch)
+        marrow.WorldWrite.player_teleport(player_id, tp.dim, dest, yaw, pitch)
     } else {
         false
     }
     let signed_xp: i64 = eio_xp_transfer_signed_delta(pkt, outcome)
     let (xp_delta, xp_after): (i32, i32) = if signed_xp != 0i64 {
         let d: i32 = elh_clamp_i32_i64(signed_xp)
-        let after: i32 = marrow.World.player_add_xp(player_id, d)
+        let after: i32 = marrow.WorldWrite.player_add_xp(player_id, d)
         (d, after)
     } else {
         (0i32, 0i32)
@@ -5168,9 +5168,9 @@ pub fn eio_live_apply_c2s_world(
     pkt: EioC2sPacket,
     sender: EioSenderContext,
     mut screen_rev: u32,
-) -> EioForwardedC2sOutcome needs { marrow.World } fails { EioNetError } {
+) -> EioForwardedC2sOutcome needs { marrow.WorldRead, marrow.WorldWrite } fails { EioNetError } {
     if pkt is .XpObeliskTransfer { .. } {
-        let (_, _, world_xp): (i32, f32, i32) = marrow.World.player_xp(player_id)
+        let (_, _, world_xp): (i32, f32, i32) = marrow.WorldRead.player_xp(player_id)
         if world_xp >= 0i32 {
             st.player_xp_points = world_xp.to_i64()
         }
@@ -5187,7 +5187,7 @@ pub fn eio_live_drain_c2s_world(
     sender: EioSenderContext,
     mut screen_rev: u32,
     mut out: Vec<EioForwardedC2sOutcome>,
-) -> u32 needs { marrow.Net, marrow.World } {
+) -> u32 needs { marrow.Net, marrow.WorldRead, marrow.WorldWrite } {
     let ch: u64 = eio_c2s_channel_hash()
     let buf: [u8; 152] = [0u8; 152]
     let accepted: u32 = 0u32
@@ -5223,8 +5223,8 @@ pub fn eio_live_use_experience_rod(
     z: i32,
     dir: XpRodDirection,
     mode: XpRodMode,
-) -> XpRodResult needs { marrow.World } {
-    let (_, _, world_xp): (i32, f32, i32) = marrow.World.player_xp(player_id)
+) -> XpRodResult needs { marrow.WorldRead, marrow.WorldWrite } {
+    let (_, _, world_xp): (i32, f32, i32) = marrow.WorldRead.player_xp(player_id)
     let p_xp: i64 = if world_xp > 0i32 { world_xp.to_i64() } else { 0i64 }
     let .Some(idx) = eio_machine_index_at(st, dim, x, y, z) else {
         return XpRodResult { moved_points: 0i64, moved_fluid_mb: 0i64, player_xp_after: p_xp, block_xp_after: 0i64, changed: false }
@@ -5235,7 +5235,7 @@ pub fn eio_live_use_experience_rod(
             .BlockToPlayer => res.moved_points,
             .PlayerToBlock => -res.moved_points,
         }
-        let after: i32 = marrow.World.player_add_xp(player_id, elh_clamp_i32_i64(delta))
+        let after: i32 = marrow.WorldWrite.player_add_xp(player_id, elh_clamp_i32_i64(delta))
         st.player_xp_points = after.to_i64()
     }
     res
@@ -5652,7 +5652,7 @@ pub fn eio_live_process_net_c2s(
     mut screen_rev: u32,
     can_reach: bool,
     mut out: Vec<EioForwardedC2sOutcome>,
-) -> (u32, u32, u32) needs { marrow.Net, marrow.World } {
+) -> (u32, u32, u32) needs { marrow.Net, marrow.WorldRead, marrow.WorldWrite } {
     let eio_cnt: u32 = eio_live_drain_c2s_world(mut st, sender, mut screen_rev, mut out)
     let (xfers, ghosts): (u32, u32) = eio_live_drain_jei_channels(mut host, mut st, can_reach)
     (eio_cnt, xfers, ghosts)

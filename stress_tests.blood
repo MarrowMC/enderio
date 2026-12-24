@@ -1997,7 +1997,7 @@ test "est_all_26_screens_rapid_open_render_reach_evict_stress" {
             assert eio_live_sync_s2c(mut live.host, live.state, true, mut bw) > 0u32
             let ctx: ui.UiContext = ui.UiContext.new()
             ui.begin_frame(mut ctx, vw, vh, 1.0f32, 0.0f32, 0.0f32, false, false, 0.0f32)
-            provide { marrow.SimHostV2(s) } {
+            provide { marrow.SimHost(s) } {
                 assert EioLiveState.render_hud(mut live, mut ctx, vw, vh)
             }
             if sid < EIO_SCREEN_COUNT {

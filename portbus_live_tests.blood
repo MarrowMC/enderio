@@ -1,7 +1,7 @@
 namespace enderio
 
 // Live cross-mod `PortBus` integration, conservation, camera fallback, and player inventory
-// synchronization tests exercising `mods/enderio/hooks.blood` under `marrow.SimHostV2`.
+// synchronization tests exercising `mods/enderio/hooks.blood` under `marrow.SimHost`.
 //
 // All private helpers use the `epbt_` / `EPBT_` prefix.
 
@@ -52,7 +52,7 @@ priv fn epbt_place(
     let buf: [u8; 80] = [0u8; 80]
     assert eio_encode_block_event(ev, mut buf)
     epbt_stage_blob(s, EIO_SAVE_KEY_BLOCK_EVENT, buf)
-    provide { marrow.SimHostV2(s) } {
+    provide { marrow.SimHost(s) } {
         on_block_place()
     }
 }
@@ -83,7 +83,7 @@ priv fn epbt_break(
     let buf: [u8; 80] = [0u8; 80]
     assert eio_encode_block_event(ev, mut buf)
     epbt_stage_blob(s, EIO_SAVE_KEY_BLOCK_EVENT, buf)
-    provide { marrow.SimHostV2(s) } {
+    provide { marrow.SimHost(s) } {
         on_block_break()
     }
 }
@@ -93,7 +93,7 @@ priv fn epbt_save_and_load(
     mut live: EioLiveState,
 ) {
     marrow.sim_set_active_mod_slot(s, EPBT_SLOT_EIO)
-    provide { marrow.SimHostV2(s) } {
+    provide { marrow.SimHost(s) } {
         assert EioLiveState.save_world_state(mut live)
         assert on_world_load()
     }
@@ -104,7 +104,7 @@ priv fn epbt_snapshot_state(
 ) -> EioLiveState {
     let out: EioLiveState = EioLiveState.new()
     marrow.sim_set_active_mod_slot(s, EPBT_SLOT_EIO)
-    provide { marrow.SimHostV2(s) } {
+    provide { marrow.SimHost(s) } {
         assert on_world_save()
         assert EioLiveState.load_world_state(mut out)
     }
@@ -159,7 +159,7 @@ test "epbt_energy_stirling_to_conduit_to_rs2_controller_exact_conservation" {
     let t: u32 = 0u32
     while t < 16u32 {
         marrow.sim_set_active_mod_slot(s, EPBT_SLOT_EIO)
-        provide { marrow.SimHostV2(s) } {
+        provide { marrow.SimHost(s) } {
             let _: u64 = on_server_tick()
         }
         t += 1u32
@@ -184,13 +184,13 @@ test "epbt_energy_stirling_to_conduit_to_rs2_controller_exact_conservation" {
 
     // Also verify RS2 Controller rejects external extraction (insert-only preserved).
     marrow.sim_set_active_mod_slot(s, EPBT_SLOT_OTHER)
-    provide { marrow.SimHostV2(s) } {
+    provide { marrow.SimHost(s) } {
         assert marrow.WorldWrite.port_extract(0i32, 3i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ENERGY, eio_port_energy_key(), 0u32, 10i64, false) == 0i64
     }
 
     // Clean shutdown unregisters all slot 8 endpoints while leaving slot 9 intact.
     marrow.sim_set_active_mod_slot(s, EPBT_SLOT_EIO)
-    provide { marrow.SimHostV2(s) } {
+    provide { marrow.SimHost(s) } {
         on_shutdown()
     }
     assert marrow.sim_port_get(s, k_rs2) is .Some(_)
@@ -249,7 +249,7 @@ test "epbt_items_sagmill_alloysmelter_pull_push_and_rs2_importer_extract" {
     // Tick slot 8 once: SagMill pushes 16 sand to RS2 importer and pulls 20 cobble from exporter;
     // AlloySmelter stages 12 silicon on EAST face for slot 9 puller.
     marrow.sim_set_active_mod_slot(s, EPBT_SLOT_EIO)
-    provide { marrow.SimHostV2(s) } {
+    provide { marrow.SimHost(s) } {
         let _: u64 = on_server_tick()
     }
     assert epbt_port_amount(s, k_imp) == 16i64
@@ -257,7 +257,7 @@ test "epbt_items_sagmill_alloysmelter_pull_push_and_rs2_importer_extract" {
 
     // Slot 9 RS2 Importer pulls 7 silicon directly out of AlloySmelter's EAST PortBus endpoint.
     marrow.sim_set_active_mod_slot(s, EPBT_SLOT_OTHER)
-    provide { marrow.SimHostV2(s) } {
+    provide { marrow.SimHost(s) } {
         let nb: marrow.PortView = marrow.WorldRead.port_query_neighbor(0i32, 5i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ITEM)
         let silicon_raw: u64 = content.id_hash_full("enderio:silicon")
         assert nb.present && nb.owner_mod_slot == EPBT_SLOT_EIO && nb.resource_hash == silicon_raw && nb.amount == 12i64
@@ -267,7 +267,7 @@ test "epbt_items_sagmill_alloysmelter_pull_push_and_rs2_importer_extract" {
 
     // Slot 9 also inserts 5 cobblestone directly into AlloySmelter's WEST (Default/Both) port.
     marrow.sim_set_active_mod_slot(s, EPBT_SLOT_OTHER)
-    provide { marrow.SimHostV2(s) } {
+    provide { marrow.SimHost(s) } {
         assert marrow.WorldWrite.port_insert(0i32, 4i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ITEM, cobble.bits, 0u32, 5i64, false) == 5i64
     }
 
@@ -275,7 +275,7 @@ test "epbt_items_sagmill_alloysmelter_pull_push_and_rs2_importer_extract" {
     let k: u32 = 0u32
     while k < 3u32 {
         marrow.sim_set_active_mod_slot(s, EPBT_SLOT_EIO)
-        provide { marrow.SimHostV2(s) } {
+        provide { marrow.SimHost(s) } {
             let _: u64 = on_server_tick()
         }
         k += 1u32
@@ -295,7 +295,7 @@ test "epbt_items_sagmill_alloysmelter_pull_push_and_rs2_importer_extract" {
     assert MachinePool.get_input(snap.state.world.machines, ai_idx, 0u64).amount == 5i64
 
     marrow.sim_set_active_mod_slot(s, EPBT_SLOT_EIO)
-    provide { marrow.SimHostV2(s) } {
+    provide { marrow.SimHost(s) } {
         on_shutdown()
     }
 }
@@ -366,7 +366,7 @@ test "epbt_fluid_tank_fractional_remainder_and_xp_vacuum_and_chemical_conduit" {
     let k: u32 = 0u32
     while k < 4u32 {
         marrow.sim_set_active_mod_slot(s, EPBT_SLOT_EIO)
-        provide { marrow.SimHostV2(s) } {
+        provide { marrow.SimHost(s) } {
             let _: u64 = on_server_tick()
         }
         k += 1u32
@@ -389,7 +389,7 @@ test "epbt_fluid_tank_fractional_remainder_and_xp_vacuum_and_chemical_conduit" {
     assert snap.state.world.machines.xp_points[xi2] == 0i64
 
     marrow.sim_set_active_mod_slot(s, EPBT_SLOT_EIO)
-    provide { marrow.SimHostV2(s) } {
+    provide { marrow.SimHost(s) } {
         on_shutdown()
     }
 }
@@ -427,7 +427,7 @@ test "epbt_item_conduit_relay_and_break_cleanup_and_idle_no_reregister" {
     // Basic item conduit transfers 4 items/t: after 3 ticks all 10 sand reach RS2.
     let t: u32 = 0u32
     while t < 3u32 {
-        provide { marrow.SimHostV2(s) } {
+        provide { marrow.SimHost(s) } {
             let _: u64 = on_server_tick()
         }
         t += 1u32
@@ -438,7 +438,7 @@ test "epbt_item_conduit_relay_and_break_cleanup_and_idle_no_reregister" {
     let k_watch: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 0i32, 64i32, 0i32, FACE_UP, marrow.PORT_DOMAIN_ITEM)
     let .Some(v_before) = marrow.sim_port_get(s, k_watch) else { assert false; return }
     let gen0: u64 = v_before.generation
-    provide { marrow.SimHostV2(s) } {
+    provide { marrow.SimHost(s) } {
         let _: u64 = on_server_tick()
         let _: u64 = on_server_tick()
     }
@@ -448,7 +448,7 @@ test "epbt_item_conduit_relay_and_break_cleanup_and_idle_no_reregister" {
     // Stage 6 sand into VacuumChest (20, 64, 0) UP port from slot 9, then break it and verify:
     // (a) slot 8 drops all 6 sand (0 voids), (b) slot 8 unregisters UP, (c) slot 9's EAST survives!
     marrow.sim_set_active_mod_slot(s, EPBT_SLOT_OTHER)
-    provide { marrow.SimHostV2(s) } {
+    provide { marrow.SimHost(s) } {
         assert marrow.WorldWrite.port_insert(0i32, 20i32, 64i32, 0i32, FACE_UP, marrow.PORT_DOMAIN_ITEM, sand.bits, 0u32, 6i64, false) == 6i64
     }
     marrow.sim_set_active_mod_slot(s, EPBT_SLOT_EIO)
@@ -473,13 +473,13 @@ test "epbt_item_conduit_relay_and_break_cleanup_and_idle_no_reregister" {
     // Break remaining blocks and verify tracked count returns to 0.
     assert epbt_break(s, 0i32, 0i32, 64i32, 0i32)
     assert epbt_break(s, 0i32, 1i32, 64i32, 0i32)
-    let tracked: u64 = provide { marrow.SimHostV2(s) } {
+    let tracked: u64 = provide { marrow.SimHost(s) } {
         eio_tracked_port_count()
     }
     assert tracked == 0u64
     assert marrow.sim_port_get(s, k_rs2) is .Some(_)
 
-    provide { marrow.SimHostV2(s) } {
+    provide { marrow.SimHost(s) } {
         on_shutdown()
     }
 }
@@ -489,7 +489,7 @@ test "epbt_all_13_machines_and_capbank_merge_register_expected_domains" {
     defer marrow.sim_close(move s)
 
     marrow.sim_set_active_mod_slot(s, EPBT_SLOT_EIO)
-    provide { marrow.SimHostV2(s) } {
+    provide { marrow.SimHost(s) } {
         on_init()
     }
 
@@ -552,7 +552,7 @@ test "epbt_all_13_machines_and_capbank_merge_register_expected_domains" {
     let .Some(cb_after) = marrow.sim_port_get(s, marrow.port_endpoint_key(0i32, 0i32, 64i32, 10i32, FACE_EAST, marrow.PORT_DOMAIN_ENERGY)) else { assert false; return }
     assert cb_after.capacity == single_cap
 
-    provide { marrow.SimHostV2(s) } {
+    provide { marrow.SimHost(s) } {
         on_shutdown()
     }
 }
@@ -562,7 +562,7 @@ test "epbt_render_camera_falls_back_to_player_pos_and_dim" {
     defer marrow.sim_close(move s)
 
     marrow.sim_set_active_mod_slot(s, EPBT_SLOT_EIO)
-    provide { marrow.SimHostV2(s) } {
+    provide { marrow.SimHost(s) } {
         on_init()
     }
     assert epbt_place(s, 0i32, 0i32, 64i32, 0i32, "enderio:basic_capacitor_bank")
@@ -572,14 +572,14 @@ test "epbt_render_camera_falls_back_to_player_pos_and_dim" {
         st.dim = 0i32
         st.pos = marrow.Vec3d { x: 2.5f64, y: 65.0f64, z: 3.5f64 }
     })
-    let near_cnt: u32 = provide { marrow.SimHostV2(s) } { on_world_render_instanced() }
+    let near_cnt: u32 = provide { marrow.SimHost(s) } { on_world_render_instanced() }
     assert near_cnt > 0u32
 
     // Moving player to Nether (dim -1) culls the Overworld capacitor bank.
     std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
         st.dim = -1i32
     })
-    let dim_cnt: u32 = provide { marrow.SimHostV2(s) } { on_world_render_instanced() }
+    let dim_cnt: u32 = provide { marrow.SimHost(s) } { on_world_render_instanced() }
     assert dim_cnt == 0u32
 
     // Moving player far away in dim 0 distance-culls the capacitor bank.
@@ -587,17 +587,17 @@ test "epbt_render_camera_falls_back_to_player_pos_and_dim" {
         st.dim = 0i32
         st.pos = marrow.Vec3d { x: 8000.0f64, y: 65.0f64, z: 8000.0f64 }
     })
-    let far_cnt: u32 = provide { marrow.SimHostV2(s) } { on_world_render_instanced() }
+    let far_cnt: u32 = provide { marrow.SimHost(s) } { on_world_render_instanced() }
     assert far_cnt == 0u32
 
     // Explicit staged EIO_SAVE_KEY_RENDER_CAM overrides player_pos / player_dim.
     let cam_buf: [u8; 32] = [0u8; 32]
     assert eio_encode_render_camera(EioRenderCamera { dim: 0i32, x: 1.5f64, y: 65.0f64, z: 1.5f64 }, mut cam_buf)
     epbt_stage_blob(s, EIO_SAVE_KEY_RENDER_CAM, cam_buf)
-    let override_cnt: u32 = provide { marrow.SimHostV2(s) } { on_world_render_instanced() }
+    let override_cnt: u32 = provide { marrow.SimHost(s) } { on_world_render_instanced() }
     assert override_cnt > 0u32
 
-    provide { marrow.SimHostV2(s) } {
+    provide { marrow.SimHost(s) } {
         on_shutdown()
     }
 }
@@ -610,7 +610,7 @@ test "epbt_sync_player_inv_all_36_slots_and_carried" {
     let _eid: ai.EntityId = marrow.sim_add_player(s, pid, 0i32, marrow.Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
 
     // Seed all 36 player inventory slots (0..=8 hotbar, 9..=35 main) with unique keys, counts, and metadata.
-    provide { marrow.SimHostV2(s) } {
+    provide { marrow.SimHost(s) } {
         let sl: u16 = 0u16
         while sl < 36u16 {
             let rk: resource.ResourceKey = resource.key_new(.Item, 100u32 + sl.to_u32(), 0u32)
@@ -628,7 +628,7 @@ test "epbt_sync_player_inv_all_36_slots_and_carried" {
     let sess: storage.ContainerSession = eio_build_screen_session(
         EIO_SCREEN_ALLOY_SMELTER, 0u8, pid.to_u64(), 1u32, 0i32, 0i32, 64i32, 0i32,
     )
-    provide { marrow.SimHostV2(s) } {
+    provide { marrow.SimHost(s) } {
         assert eio_sync_player_inv(pid, mut sess, false) == 36u32
     }
 
@@ -672,7 +672,7 @@ test "epbt_sync_player_inv_all_36_slots_and_carried" {
     assert storage.ContainerSession.set_slot(mut sess, main0_def_id, storage.SlotStack.empty())
     sess.carried = storage.SlotStack.new(emerald.bits, 3i32, 64i32, 19u32)
 
-    provide { marrow.SimHostV2(s) } {
+    provide { marrow.SimHost(s) } {
         assert eio_sync_player_inv(pid, mut sess, true) == 36u32
         let h0: marrow.StackHandle = marrow.WorldRead.player_slot_get(pid, 0u16)
         assert h0.key.bits == diamond.bits && h0.amount == 16i64 && h0.aux_val == 55u64
@@ -728,7 +728,7 @@ test "epbt_fluid_conduit_and_capbank_cross_mod_transfer" {
     let t: u32 = 0u32
     while t < 6u32 {
         marrow.sim_set_active_mod_slot(s, EPBT_SLOT_EIO)
-        provide { marrow.SimHostV2(s) } {
+        provide { marrow.SimHost(s) } {
             let _: u64 = on_server_tick()
         }
         t += 1u32
@@ -741,7 +741,7 @@ test "epbt_fluid_conduit_and_capbank_cross_mod_transfer" {
     // Also verify CapacitorBankPool.set_member_wrench_disabled directly on a live EhkLiveBox unregisters that face.
     let live_box: EhkLiveBox = ehk_fresh_box(1u64)
     assert eio_place_capacitor_bank_at(mut live_box.live.state, 0i32, 30i32, 64i32, 10i32, .Basic, 1_000i64) is .Some(_)
-    provide { marrow.SimHostV2(s) } {
+    provide { marrow.SimHost(s) } {
         ehk_portbus_sync_endpoints(mut live_box)
         assert marrow.sim_port_get(s, marrow.port_endpoint_key(0i32, 30i32, 64i32, 10i32, FACE_NORTH, marrow.PORT_DOMAIN_ENERGY)) is .Some(_)
         assert CapacitorBankPool.set_member_wrench_disabled(mut live_box.live.state.world.banks, world_pool.DimPos.new(0i32, 30i32, 64i32, 10i32), FACE_NORTH, true)
@@ -763,18 +763,18 @@ test "epbt_impulse_hopper_pulls_items_and_energy_from_slot_9" {
     assert marrow.sim_port_register_full(s, k_hsrc_e, EPBT_SLOT_OTHER, marrow.PORT_ACCESS_EXTRACT, eio_port_energy_key(), 0u32, 500i64, 10_000i64, 0u32)
 
     marrow.sim_set_active_mod_slot(s, EPBT_SLOT_EIO)
-    provide { marrow.SimHostV2(s) } {
+    provide { marrow.SimHost(s) } {
         on_init()
     }
     assert epbt_place(s, 0i32, 0i32, 64i32, 20i32, "enderio:impulse_hopper")
 
-    provide { marrow.SimHostV2(s) } {
+    provide { marrow.SimHost(s) } {
         let _: u64 = on_server_tick()
     }
     assert epbt_port_amount(s, k_hsrc_i) == 0i64
     assert epbt_port_amount(s, k_hsrc_e) == 0i64
 
-    provide { marrow.SimHostV2(s) } {
+    provide { marrow.SimHost(s) } {
         on_shutdown()
     }
 }
@@ -791,7 +791,7 @@ test "epbt_hud_2d_pulls_and_writes_back_player_slot_and_carried" {
         st.viewport_h = 720i32
     })
     marrow.sim_set_active_mod_slot(s, EPBT_SLOT_EIO)
-    provide { marrow.SimHostV2(s) } {
+    provide { marrow.SimHost(s) } {
         on_init()
     }
     assert epbt_place(s, 0i32, 0i32, 64i32, 30i32, "enderio:alloy_smelter")
@@ -814,14 +814,14 @@ test "epbt_hud_2d_pulls_and_writes_back_player_slot_and_carried" {
     let ibuf: [u8; 80] = [0u8; 80]
     assert eio_encode_block_event(inter, mut ibuf)
     epbt_stage_blob(s, EIO_SAVE_KEY_BLOCK_EVENT, ibuf)
-    provide { marrow.SimHostV2(s) } {
+    provide { marrow.SimHost(s) } {
         assert on_block_interact()
         // Put 12 iron ingots in vanilla hotbar slot 0 (AlloySmelter ContainerSession slot 32: 5 machine + 27 main + 0 hotbar).
         assert marrow.WorldWrite.set_player_slot(pid, 0u16, marrow.StackHandle { key: iron, amount: 12i64, aux_val: 0u64 })
     }
     marrow.sim_advance_frame(s)
     marrow.sim_set_slot_action(s, "eio.alloy.slot_32", marrow.SlotAction.PickupAll)
-    provide { marrow.SimHostV2(s) } {
+    provide { marrow.SimHost(s) } {
         let _: (f32, f32) = on_hud_2d()
         assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(pid, 0u16))
     }
@@ -830,7 +830,7 @@ test "epbt_hud_2d_pulls_and_writes_back_player_slot_and_carried" {
     })
     assert cur.key.bits == content.id_hash_full("minecraft:iron_ingot") && cur.amount == 12i64
 
-    provide { marrow.SimHostV2(s) } {
+    provide { marrow.SimHost(s) } {
         on_shutdown()
     }
 }

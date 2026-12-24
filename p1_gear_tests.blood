@@ -1,6 +1,6 @@
 namespace enderio
 
-// Unit, distribution, MCP1 round-trip, SimHost/SimHostV2, and `@budget(max_heap_allocs: 0)`
+// Unit, distribution, MCP1 round-trip, SimHost/SimHost, and `@budget(max_heap_allocs: 0)`
 // tests for EIO-P1-1 (`darksteel.blood`, `capacitor.blood`, `travel.blood`, `mod_hooks.blood`,
 // `live_hooks.blood`, `screens_ext.blood`).
 //
@@ -330,8 +330,8 @@ test "p1g_coordinate_selector_location_printout_mcp1_roundtrip" {
     let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
     defer marrow.sim_close(move s)
     provide { marrow.SimHost(s) } {
-        marrow.World.set_block(0i32, 0i32, 64i32, 12i32, 1u32)
-        marrow.World.set_block(0i32, 0i32, 64i32, -80i32, 1u32)
+        marrow.WorldWrite.set_block(0i32, 0i32, 64i32, 12i32, 1u32)
+        marrow.WorldWrite.set_block(0i32, 0i32, 64i32, -80i32, 1u32)
         let eye: marrow.Vec3d = marrow.Vec3d { x: 0.5f64, y: 64.5f64, z: 0.5f64 }
         let south: marrow.Vec3d = marrow.Vec3d { x: 0.0f64, y: 0.0f64, z: 1.0f64 }
         let north: marrow.Vec3d = marrow.Vec3d { x: 0.0f64, y: 0.0f64, z: -1.0f64 }
@@ -745,9 +745,9 @@ test "p1g_c2s_forward_teleport_and_xp_and_jei_transfer" {
     let _: ai.EntityId = marrow.sim_add_player(s, 7u32, dim, marrow.Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 })
     p1g_set_player_pose(s, 7u32, dim, 0.5f64, 64.0f64, 0.5f64, 0.0f32, 0.0f32)
 
-    provide { marrow.SimHost(s), marrow.SimHostV2(s) } {
+    provide { marrow.SimHost(s), marrow.SimHost(s) } {
         let start_xp: i32 = xp_points_for_level(5i32).to_i32()
-        let _: i32 = marrow.World.player_add_xp(7u32, start_xp)
+        let _: i32 = marrow.WorldWrite.player_add_xp(7u32, start_xp)
         let ch_eio: u64 = eio_c2s_channel_hash()
         let pkt_dep: EioC2sPacket = .XpObeliskTransfer { screen_rev: 1u32, dim: dim, pos: graph.pack_pos(0i32, 64i32, 2i32), op: .Add1 }
         let pkt_tp: EioC2sPacket = .TravelAnchorTeleport { screen_rev: 2u32, target_anchor_id: anchor_id, using_staff: true }
@@ -763,11 +763,11 @@ test "p1g_c2s_forward_teleport_and_xp_and_jei_transfer" {
         assert cnt == 2u32 && outs.len() == 2u64
         // Deposit 1 level subtracted XP from world player.
         assert outs[0u64].xp_delta_applied < 0i32
-        let (_, _, xp_now): (i32, f32, i32) = marrow.World.player_xp(7u32)
+        let (_, _, xp_now): (i32, f32, i32) = marrow.WorldRead.player_xp(7u32)
         assert xp_now == xp_points_for_level(4i32).to_i32()
         // Teleport moved world player onto Dock (0.5, 65.0, 30.5).
         assert outs[1u64].teleport_applied
-        let .Some((ppos, _, _)) = marrow.World.player_pose(7u32) else { assert false; return }
+        let .Some((ppos, _, _)) = marrow.WorldRead.player_pose(7u32) else { assert false; return }
         assert p1g_approx_f64(ppos.y, 65.0f64, 1.0e-5f64) && p1g_approx_f64(ppos.z, 30.5f64, 1.0e-5f64)
 
         // Withdraw 1 level adds XP back to world player.

@@ -5,7 +5,7 @@ namespace enderio
 // screens alongside `gui.blood` / `gui_atlas_map.blood`).
 //
 // Built strictly on `storage.ContainerSession`, `net.SyncSchema` / `SyncState`,
-// `theme.GuiAtlasTable`, `kit_vanilla.*_sdk`, and `needs { marrow.UiV2 }`
+// `theme.GuiAtlasTable`, `kit_vanilla.*_sdk`, and `needs { marrow.Ui }`
 // (zero `ui.UiContext`, zero `[0; 36]` fake inventories, zero rounded corners,
 // `radius_px = 0`, all coordinates on integer logical GUI pixels).
 //
@@ -669,8 +669,8 @@ priv fn esx_solid_style(rgba: u32) -> marrow.SurfaceStyle {
     }
 }
 
-priv fn esx_fill_rect(r: marrow.Rect, rgba: u32) needs { marrow.UiV2 } {
-    marrow.UiV2.surface(kit_vanilla.snap_rect(r), esx_solid_style(rgba))
+priv fn esx_fill_rect(r: marrow.Rect, rgba: u32) needs { marrow.Ui } {
+    marrow.Ui.surface(kit_vanilla.snap_rect(r), esx_solid_style(rgba))
 }
 
 priv fn esx_slot_to_item_view(stack: storage.SlotStack, is_fluid: bool) -> marrow.ItemView {
@@ -698,7 +698,7 @@ priv fn esx_render_panel_chrome_sheet(
     ox: f32,
     oy: f32,
     slug: str,
-) -> bool needs { marrow.UiV2 } {
+) -> bool needs { marrow.Ui } {
     let (pw, ph): (u16, u16) = ext_screen_dims(kind)
     let (ix, iy): (i16, i16) = ext_screen_player_inv_origin(kind)
     let sx: f32 = kit_vanilla.snap_px(ox)
@@ -707,23 +707,23 @@ priv fn esx_render_panel_chrome_sheet(
     let drew_sheet: bool = false
     if sheet_path.len() > 0u64 {
         let src: marrow.Rect = marrow.rect(0.0f32, 0.0f32, pw.to_f32(), ph.to_f32())
-        drew_sheet = marrow.UiV2.sprite(content.id_hash_full(sheet_path), src, r, ESX_COLOR_WHITE)
+        drew_sheet = marrow.Ui.sprite(content.id_hash_full(sheet_path), src, r, ESX_COLOR_WHITE)
     }
     let title: str = ext_screen_title(kind)
     if drew_sheet {
-        marrow.UiV2.r#region("eio.${slug}.panel.excl", r, true)
-        let inter: marrow.Interaction = marrow.UiV2.sense_ex("eio.${slug}.panel", marrow.UiRole.Panel, title, 0.0f32, true, true, r)
+        marrow.Ui.r#region("eio.${slug}.panel.excl", r, true)
+        let inter: marrow.Interaction = marrow.Ui.sense_ex("eio.${slug}.panel", marrow.UiRole.Panel, title, 0.0f32, true, true, r)
         if inter.hovered {
-            marrow.UiV2.capture_mouse()
+            marrow.Ui.capture_mouse()
         }
         if title.len() > 0u64 && r.h >= 14.0f32 {
-            marrow.UiV2.glyph_run("", title, sx + 8.0f32, sy + 6.0f32, 0u8, 1.0f32, 0x4040_40FFu32, marrow.GLYPH_FLAG_NO_NODE)
+            marrow.Ui.glyph_run("", title, sx + 8.0f32, sy + 6.0f32, 0u8, 1.0f32, 0x4040_40FFu32, marrow.GLYPH_FLAG_NO_NODE)
         }
     } else {
         kit_vanilla.container_panel_sdk(th, "eio.${slug}.panel", title, r)
     }
     if drew_sheet {
-        marrow.UiV2.glyph_run("", "Inventory", sx + ix.to_f32(), sy + (iy - 11i16).to_f32(), 0u8, 1.0f32, 0x4040_40FFu32, marrow.GLYPH_FLAG_NO_NODE)
+        marrow.Ui.glyph_run("", "Inventory", sx + ix.to_f32(), sy + (iy - 11i16).to_f32(), 0u8, 1.0f32, 0x4040_40FFu32, marrow.GLYPH_FLAG_NO_NODE)
     } else {
         kit_vanilla.mc_label_sdk(th, "", "Inventory", sx + ix.to_f32(), sy + (iy - 11i16).to_f32())
     }
@@ -736,7 +736,7 @@ priv fn esx_render_panel_chrome(
     ox: f32,
     oy: f32,
     slug: str,
-) -> bool needs { marrow.UiV2 } {
+) -> bool needs { marrow.Ui } {
     egs_draw_backdrop_viewport()
     esx_render_panel_chrome_sheet(th, kind, ext_screen_sheet_path(kind), ox, oy, slug)
 }
@@ -751,7 +751,7 @@ priv fn esx_render_session_slots_ex(
     hide_ghost_count: u16,
     ghost_is_fluid: bool,
     no_frame: bool,
-) -> (i32, marrow.SlotAction) needs { marrow.UiV2 } {
+) -> (i32, marrow.SlotAction) needs { marrow.Ui } {
     let sx: f32 = kit_vanilla.snap_px(ox)
     let sy: f32 = kit_vanilla.snap_px(oy)
     let hit_slot: i32 = -1i32
@@ -795,7 +795,7 @@ priv fn esx_render_session_slots(
     hide_ghost_from: u16,
     hide_ghost_count: u16,
     ghost_is_fluid: bool,
-) -> (i32, marrow.SlotAction) needs { marrow.UiV2 } {
+) -> (i32, marrow.SlotAction) needs { marrow.Ui } {
     esx_render_session_slots_ex(th, session, ox, oy, slug, hide_ghost_from, hide_ghost_count, ghost_is_fluid, false)
 }
 
@@ -809,7 +809,7 @@ priv fn esx_render_io_and_redstone(
     mut io_config: u32,
     mut io_open: bool,
     mut redstone: RedstoneMode,
-) -> (bool, bool) needs { marrow.UiV2 } {
+) -> (bool, bool) needs { marrow.Ui } {
     let io_changed: bool = false
     let rs_changed: bool = false
     let sx: f32 = kit_vanilla.snap_px(ox + btn_x)
@@ -1088,21 +1088,21 @@ pub fn fluid_tank_click_bucket(
     (false, cursor)
 }
 
-/// Renders `FluidTank` or `PressurizedFluidTank` at integer `(ox, oy)` via `marrow.UiV2`.
+/// Renders `FluidTank` or `PressurizedFluidTank` at integer `(ox, oy)` via `marrow.Ui`.
 pub fn render_fluid_tank_screen(
     th: kit_vanilla.VanillaTheme,
     mut st: FluidTankScreenState,
     session: storage.ContainerSession,
     ox: f32,
     oy: f32,
-) -> ExtScreenEvent needs { marrow.UiV2 } {
+) -> ExtScreenEvent needs { marrow.Ui } {
     let kind: EioExtScreenKind = if st.pressurized { .PressurizedFluidTank } else { .FluidTank }
     let slug: str = if st.pressurized { "ptank" } else { "ftank" }
     let drew: bool = esx_render_panel_chrome(th, kind, ox, oy, slug)
     let ev: ExtScreenEvent = esx_event_empty()
     let gauge_r: marrow.Rect = marrow.rect(kit_vanilla.snap_px(ox + 80.0f32), kit_vanilla.snap_px(oy + 18.0f32), 16.0f32, 47.0f32)
     kit_vanilla.mc_tank_gauge_sdk(th, "eio.${slug}.gauge", "Fluid", st.fluid_amount, st.fluid_cap, st.fluid_rgba, true, gauge_r)
-    let gi: marrow.Interaction = marrow.UiV2.sense("eio.${slug}.gauge_hit", .Button, "Fluid Tank", gauge_r)
+    let gi: marrow.Interaction = marrow.Ui.sense("eio.${slug}.gauge_hit", .Button, "Fluid Tank", gauge_r)
     if gi.clicked {
         ev.tank_clicked = true
     }
@@ -1244,14 +1244,14 @@ pub fn build_vacuum_chest_session(player_id: u64, dim: i32, bx: i32, by: i32, bz
     move s
 }
 
-/// Renders `VacuumChest` at integer `(ox, oy)` via `marrow.UiV2`.
+/// Renders `VacuumChest` at integer `(ox, oy)` via `marrow.Ui`.
 pub fn render_vacuum_chest_screen(
     th: kit_vanilla.VanillaTheme,
     mut st: VacuumChestScreenState,
     session: storage.ContainerSession,
     ox: f32,
     oy: f32,
-) -> ExtScreenEvent needs { marrow.UiV2 } {
+) -> ExtScreenEvent needs { marrow.Ui } {
     let drew: bool = esx_render_panel_chrome(th, .VacuumChest, ox, oy, "vacuum")
     let ev: ExtScreenEvent = esx_event_empty()
     let sx: f32 = kit_vanilla.snap_px(ox)
@@ -1384,14 +1384,14 @@ pub fn build_xp_vacuum_session(player_id: u64, dim: i32, bx: i32, by: i32, bz: i
     move s
 }
 
-/// Renders `XpVacuum` at integer `(ox, oy)` via `marrow.UiV2`.
+/// Renders `XpVacuum` at integer `(ox, oy)` via `marrow.Ui`.
 pub fn render_xp_vacuum_screen(
     th: kit_vanilla.VanillaTheme,
     mut st: XpVacuumScreenState,
     session: storage.ContainerSession,
     ox: f32,
     oy: f32,
-) -> ExtScreenEvent needs { marrow.UiV2 } {
+) -> ExtScreenEvent needs { marrow.Ui } {
     let drew: bool = esx_render_panel_chrome(th, .XpVacuum, ox, oy, "xpvac")
     let ev: ExtScreenEvent = esx_event_empty()
     let sx: f32 = kit_vanilla.snap_px(ox)
@@ -1555,14 +1555,14 @@ pub fn build_wired_charger_session(player_id: u64, dim: i32, bx: i32, by: i32, b
     move s
 }
 
-/// Renders `WiredCharger` at integer `(ox, oy)` via `marrow.UiV2`.
+/// Renders `WiredCharger` at integer `(ox, oy)` via `marrow.Ui`.
 pub fn render_wired_charger_screen(
     th: kit_vanilla.VanillaTheme,
     mut st: WiredChargerScreenState,
     session: storage.ContainerSession,
     ox: f32,
     oy: f32,
-) -> ExtScreenEvent needs { marrow.UiV2 } {
+) -> ExtScreenEvent needs { marrow.Ui } {
     let drew: bool = esx_render_panel_chrome(th, .WiredCharger, ox, oy, "charger")
     let ev: ExtScreenEvent = esx_event_empty()
     let sx: f32 = kit_vanilla.snap_px(ox)
@@ -1796,14 +1796,14 @@ pub fn crafter_apply_jei_ghost_fill(
     changed
 }
 
-/// Renders `Crafter` (`219x166`) at integer `(ox, oy)` via `marrow.UiV2`.
+/// Renders `Crafter` (`219x166`) at integer `(ox, oy)` via `marrow.Ui`.
 pub fn render_crafter_screen(
     th: kit_vanilla.VanillaTheme,
     mut st: CrafterScreenState,
     session: storage.ContainerSession,
     ox: f32,
     oy: f32,
-) -> ExtScreenEvent needs { marrow.UiV2 } {
+) -> ExtScreenEvent needs { marrow.Ui } {
     let drew: bool = esx_render_panel_chrome(th, .Crafter, ox, oy, "crafter")
     let ev: ExtScreenEvent = esx_event_empty()
     let sx: f32 = kit_vanilla.snap_px(ox)
@@ -1958,14 +1958,14 @@ pub fn build_painting_machine_session(player_id: u64, dim: i32, bx: i32, by: i32
     move s
 }
 
-/// Renders `PaintingMachine` at integer `(ox, oy)` via `marrow.UiV2`.
+/// Renders `PaintingMachine` at integer `(ox, oy)` via `marrow.Ui`.
 pub fn render_painting_machine_screen(
     th: kit_vanilla.VanillaTheme,
     mut st: PaintingMachineScreenState,
     session: storage.ContainerSession,
     ox: f32,
     oy: f32,
-) -> ExtScreenEvent needs { marrow.UiV2 } {
+) -> ExtScreenEvent needs { marrow.Ui } {
     let drew: bool = esx_render_panel_chrome(th, .PaintingMachine, ox, oy, "paint")
     let ev: ExtScreenEvent = esx_event_empty()
     let sx: f32 = kit_vanilla.snap_px(ox)
@@ -2240,14 +2240,14 @@ pub fn impulse_hopper_apply_click(
     res
 }
 
-/// Renders `ImpulseHopper` (`176x194`) at integer `(ox, oy)` via `marrow.UiV2`.
+/// Renders `ImpulseHopper` (`176x194`) at integer `(ox, oy)` via `marrow.Ui`.
 pub fn render_impulse_hopper_screen(
     th: kit_vanilla.VanillaTheme,
     mut st: ImpulseHopperScreenState,
     mut session: storage.ContainerSession,
     ox: f32,
     oy: f32,
-) -> ExtScreenEvent needs { marrow.UiV2 } {
+) -> ExtScreenEvent needs { marrow.Ui } {
     let drew: bool = esx_render_panel_chrome(th, .ImpulseHopper, ox, oy, "ihopper")
     let ev: ExtScreenEvent = esx_event_empty()
     let sx: f32 = kit_vanilla.snap_px(ox)
@@ -2603,14 +2603,14 @@ priv fn esx_weather_label(t: WeatherTarget) -> str {
 }
 
 /// Renders any of the 5 parameterized obelisk screens (`Attractor`, `Aversion`, `Inhibitor`,
-/// `Relocator`, `Weather`) at integer `(ox, oy)` via `marrow.UiV2`.
+/// `Relocator`, `Weather`) at integer `(ox, oy)` via `marrow.Ui`.
 pub fn render_obelisk_screen(
     th: kit_vanilla.VanillaTheme,
     mut st: ObeliskScreenState,
     session: storage.ContainerSession,
     ox: f32,
     oy: f32,
-) -> ExtScreenEvent needs { marrow.UiV2 } {
+) -> ExtScreenEvent needs { marrow.Ui } {
     let ext_k: EioExtScreenKind = obelisk_ext_screen_kind(st.kind) ?? .AttractorObelisk
     let slug: str = esx_obelisk_slug(st.kind)
     let drew: bool = esx_render_panel_chrome(th, ext_k, ox, oy, slug)
@@ -3050,8 +3050,8 @@ pub fn render_conduit_filter_modal(
     session: storage.ContainerSession,
     vp_w: i32,
     vp_h: i32,
-) -> ExtScreenEvent needs { marrow.UiV2 } {
-    marrow.UiV2.push_layer(.Popover)
+) -> ExtScreenEvent needs { marrow.Ui } {
+    marrow.Ui.push_layer(.Popover)
     let sw: f32 = if vp_w > 0i32 { vp_w.to_f32() } else { 320.0f32 }
     let sh: f32 = if vp_h > 0i32 { vp_h.to_f32() } else { 240.0f32 }
     esx_fill_rect(marrow.rect(0.0f32, 0.0f32, sw, sh), ESX_COLOR_MODAL_SCRIM)
@@ -3084,7 +3084,7 @@ pub fn render_conduit_filter_modal(
     let (si, sa): (i32, marrow.SlotAction) = esx_render_session_slots_ex(th, session, ox, oy, "cfilter", 0u16, 0u16, st.kind == .Fluid, drew)
     ev.slot_index = si
     ev.slot_action = sa
-    marrow.UiV2.pop_layer()
+    marrow.Ui.pop_layer()
     ev
 }
 

@@ -1,7 +1,7 @@
 namespace enderio
 
 // Tests for `creative_power.blood` and `stoneworks_factory.blood`:
-// - 3-mod-slot `marrow.SimHostV2` cross-mod `PortBus` pipeline (`slot 8` CreativePowerPool,
+// - 3-mod-slot `marrow.SimHost` cross-mod `PortBus` pipeline (`slot 8` CreativePowerPool,
 //   `slot 9` StoneworksFactory, `slot 10` simulated RS2 Importer / 64k disk)
 // - 500-tick runs for `glass`, `smooth_stone`, `stone_bricks`, and `enderio:silicon`
 //   plus intermediate/compaction chains with exact mass conservation, 0 dupes, 0 voids
@@ -94,7 +94,7 @@ priv fn swft_run_500_tick_pipeline_with(
     let cp: CreativePowerPool = CreativePowerPool.new(1u64)
     let _: u64 = CreativePowerPool.place_default(mut cp, SWFT_DIM, 0i32, 64i32, 0i32)
     marrow.sim_set_active_mod_slot(s, SWFT_SLOT_CREATIVE)
-    let cp_reg: u64 = provide { marrow.SimHostV2(s) } {
+    let cp_reg: u64 = provide { marrow.SimHost(s) } {
         CreativePowerPool.register_ports(cp)
     }
     assert cp_reg == 6u64
@@ -105,7 +105,7 @@ priv fn swft_run_500_tick_pipeline_with(
         sw.auto_eject_mask = prim.FACE_BIT_EAST
     }
     marrow.sim_set_active_mod_slot(s, SWFT_SLOT_STONEWORKS)
-    let (sw_reg, steal_reg): (u64, bool) = provide { marrow.SimHostV2(s) } {
+    let (sw_reg, steal_reg): (u64, bool) = provide { marrow.SimHost(s) } {
         let r: u64 = stoneworks_register_ports(sw, SWFT_DIM, 1i32, 64i32, 0i32)
         // Ownership isolation: slot 9 cannot overwrite slot 8's energy port.
         let sr: bool = marrow.WorldWrite.port_register(
@@ -117,7 +117,7 @@ priv fn swft_run_500_tick_pipeline_with(
 
     // Slot 10: Simulated RS2 Importer / 64k disk at (2, 64, 0).
     marrow.sim_set_active_mod_slot(s, SWFT_SLOT_CONSUMER)
-    let (cons_reg, steal_sw_i): (bool, bool) = provide { marrow.SimHostV2(s) } {
+    let (cons_reg, steal_sw_i): (bool, bool) = provide { marrow.SimHost(s) } {
         let r: bool = marrow.WorldWrite.port_register(
             SWFT_DIM, 2i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ITEM, marrow.PORT_ACCESS_BOTH, 64i64,
         )
@@ -149,18 +149,18 @@ priv fn swft_run_500_tick_pipeline_with(
     while tick < 500u32 {
         // 1. Slot 8 pushes FE into slot 9's energy endpoint.
         marrow.sim_set_active_mod_slot(s, SWFT_SLOT_CREATIVE)
-        let pushed_fe: i64 = provide { marrow.SimHostV2(s) } {
+        let pushed_fe: i64 = provide { marrow.SimHost(s) } {
             step_creative_power_portbus(cp)
         }
         total_fe_pushed += pushed_fe
 
         // 2. Slot 9 pulls FE, steps the 4-stage pipeline, and exposes/pushes output items.
         marrow.sim_set_active_mod_slot(s, SWFT_SLOT_STONEWORKS)
-        let (pulled_a, moved_a): (i64, i64) = provide { marrow.SimHostV2(s) } {
+        let (pulled_a, moved_a): (i64, i64) = provide { marrow.SimHost(s) } {
             step_stoneworks_portbus(mut sw, SWFT_DIM, 1i32, 64i32, 0i32)
         }
         let _: u32 = step_stoneworks_factory(mut sw)
-        let (pulled_b, moved_b): (i64, i64) = provide { marrow.SimHostV2(s) } {
+        let (pulled_b, moved_b): (i64, i64) = provide { marrow.SimHost(s) } {
             step_stoneworks_portbus(mut sw, SWFT_DIM, 1i32, 64i32, 0i32)
         }
         total_fe_pulled += pulled_a + pulled_b
@@ -170,7 +170,7 @@ priv fn swft_run_500_tick_pipeline_with(
         marrow.sim_set_active_mod_slot(s, SWFT_SLOT_CONSUMER)
         let want_wire: u64 = stoneworks_item_port_key(want_hash).bits
         let room: i64 = SWFT_DISK_CAP - disk_count
-        let (pull_ok, got_items): (bool, i64) = provide { marrow.SimHostV2(s) } {
+        let (pull_ok, got_items): (bool, i64) = provide { marrow.SimHost(s) } {
             if use_auto_eject {
                 let got: i64 = marrow.WorldWrite.port_extract(
                     SWFT_DIM, 2i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ITEM, want_wire, 0u32, room, false,
@@ -225,7 +225,7 @@ priv fn swft_run_500_tick_pipeline_with(
     disk_count
 }
 
-test "stoneworks 3-slot SimHostV2 500-tick glass smooth_stone stone_bricks silicon" {
+test "stoneworks 3-slot SimHost 500-tick glass smooth_stone stone_bricks silicon" {
     let h: StoneworksHashes = stoneworks_hashes()
     // Pull-based RS2 Importer (slot 10 pulls from slot 9's exposed port).
     assert swft_run_500_tick_pipeline(.Crush, .Crush, .Smelt, .None, h.glass, false, 500i64) == 500i64
@@ -296,18 +296,18 @@ test "stoneworks FE depletion halt recovery and disabled toggle" {
     sw.fe_per_step = 40i64
 
     marrow.sim_set_active_mod_slot(s, SWFT_SLOT_STONEWORKS)
-    provide { marrow.SimHostV2(s) } {
+    provide { marrow.SimHost(s) } {
         assert stoneworks_register_ports(sw, SWFT_DIM, 1i32, 64i32, 0i32) == 2u64
     }
 
     // Power once (200 FE = 5 cycles), then deactivate CreativePower.
     marrow.sim_set_active_mod_slot(s, SWFT_SLOT_CREATIVE)
-    let p1: i64 = provide { marrow.SimHostV2(s) } { step_creative_power_portbus(cp) }
+    let p1: i64 = provide { marrow.SimHost(s) } { step_creative_power_portbus(cp) }
     assert p1 == 200i64
     assert CreativePowerPool.set_active(mut cp, cp_idx, false)
 
     marrow.sim_set_active_mod_slot(s, SWFT_SLOT_STONEWORKS)
-    let (pulled, _): (i64, i64) = provide { marrow.SimHostV2(s) } {
+    let (pulled, _): (i64, i64) = provide { marrow.SimHost(s) } {
         step_stoneworks_portbus(mut sw, SWFT_DIM, 1i32, 64i32, 0i32)
     }
     assert pulled == 200i64 && sw.fe_stored == 200i64
@@ -331,10 +331,10 @@ test "stoneworks FE depletion halt recovery and disabled toggle" {
     t = 0u32
     while t < 50u32 {
         marrow.sim_set_active_mod_slot(s, SWFT_SLOT_CREATIVE)
-        let pz: i64 = provide { marrow.SimHostV2(s) } { step_creative_power_portbus(cp) }
+        let pz: i64 = provide { marrow.SimHost(s) } { step_creative_power_portbus(cp) }
         assert pz == 0i64
         marrow.sim_set_active_mod_slot(s, SWFT_SLOT_STONEWORKS)
-        let (pl, _): (i64, i64) = provide { marrow.SimHostV2(s) } {
+        let (pl, _): (i64, i64) = provide { marrow.SimHost(s) } {
             step_stoneworks_portbus(mut sw, SWFT_DIM, 1i32, 64i32, 0i32)
         }
         assert pl == 0i64
@@ -346,10 +346,10 @@ test "stoneworks FE depletion halt recovery and disabled toggle" {
     // Re-enable CreativePower and confirm immediate recovery.
     assert CreativePowerPool.set_active(mut cp, cp_idx, true)
     marrow.sim_set_active_mod_slot(s, SWFT_SLOT_CREATIVE)
-    let p2: i64 = provide { marrow.SimHostV2(s) } { step_creative_power_portbus(cp) }
+    let p2: i64 = provide { marrow.SimHost(s) } { step_creative_power_portbus(cp) }
     assert p2 == 200i64
     marrow.sim_set_active_mod_slot(s, SWFT_SLOT_STONEWORKS)
-    let (pl2, _): (i64, i64) = provide { marrow.SimHostV2(s) } {
+    let (pl2, _): (i64, i64) = provide { marrow.SimHost(s) } {
         step_stoneworks_portbus(mut sw, SWFT_DIM, 1i32, 64i32, 0i32)
     }
     assert pl2 == 161i64 && sw.fe_stored == 200i64
@@ -357,7 +357,7 @@ test "stoneworks FE depletion halt recovery and disabled toggle" {
     assert sw.generated_cobble == 6i64
 
     // Unregister ports cleanly.
-    let unreg: u64 = provide { marrow.SimHostV2(s) } {
+    let unreg: u64 = provide { marrow.SimHost(s) } {
         stoneworks_unregister_ports(SWFT_DIM, 1i32, 64i32, 0i32)
     }
     assert unreg == 2u64
@@ -517,7 +517,7 @@ test "creative power pool CRUD portbus filters neighbor pull and direct machines
     assert marrow.sim_port_register_full(s, k_down, 7u16, marrow.PORT_ACCESS_BOTH, 0u64, 0u32, 0i64, 1_000i64, 0u32)
 
     marrow.sim_set_active_mod_slot(s, SWFT_SLOT_CREATIVE)
-    let pushed: i64 = provide { marrow.SimHostV2(s) } { step_creative_power_portbus(cp) }
+    let pushed: i64 = provide { marrow.SimHost(s) } { step_creative_power_portbus(cp) }
     assert pushed == 1_000_000_500i64
     let .Some(ve) = marrow.sim_port_get(s, k_east) else { assert false; return }
     let .Some(vw) = marrow.sim_port_get(s, k_west) else { assert false; return }
@@ -534,7 +534,7 @@ test "creative power pool CRUD portbus filters neighbor pull and direct machines
 
     // Direct neighbor pull (no self-registered energy port on Stoneworks at (-2, 64, 0)).
     let sw_pull: StoneworksFactory = StoneworksFactory.new()
-    let (pulled_nb, _): (i64, i64) = provide { marrow.SimHostV2(s) } {
+    let (pulled_nb, _): (i64, i64) = provide { marrow.SimHost(s) } {
         step_stoneworks_portbus(mut sw_pull, SWFT_DIM, -2i32, 64i32, 0i32)
     }
     assert pulled_nb == 500i64 && sw_pull.fe_stored == 500i64
@@ -567,7 +567,7 @@ test "creative power pool CRUD portbus filters neighbor pull and direct machines
     assert mp_pushed == machines.energy_cap[m_open] + CAPBANK_BASIC_IO
 
     // Register & unregister cleanup on slot 8.
-    provide { marrow.SimHostV2(s) } {
+    provide { marrow.SimHost(s) } {
         assert CreativePowerPool.register_ports(cp) == 11u64
         assert CreativePowerPool.unregister_ports(cp) == 11u64
     }
@@ -645,7 +645,7 @@ test "stoneworks portbus canonical wire keys and creative power populated adopti
     assert marrow.sim_port_register_full(s, k_pop, 2u16, marrow.PORT_ACCESS_INSERT, pop_hash, 5u32, 100i64, 1_000i64, 0u32)
     assert marrow.sim_port_register_full(s, k_emp, 2u16, marrow.PORT_ACCESS_INSERT, 0u64, 0u32, 0i64, 1_000i64, 0u32)
     marrow.sim_set_active_mod_slot(s, SWFT_SLOT_CREATIVE)
-    assert provide { marrow.SimHostV2(s) } { step_creative_power_portbus(cp) } == 1_000i64
+    assert provide { marrow.SimHost(s) } { step_creative_power_portbus(cp) } == 1_000i64
     let .Some(vp) = marrow.sim_port_get(s, k_pop) else { assert false; return }
     let .Some(ve) = marrow.sim_port_get(s, k_emp) else { assert false; return }
     assert vp.amount == 600i64 && vp.resource_hash == pop_hash && vp.meta_id == 5u32
@@ -660,7 +660,7 @@ test "stoneworks portbus canonical wire keys and creative power populated adopti
     let k_packed: marrow.PortEndpointKey = marrow.port_endpoint_key(SWFT_DIM, 21i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ITEM)
     assert marrow.sim_port_register_full(s, k_packed, 10u16, marrow.PORT_ACCESS_INSERT, glass_packed, 0u32, 0i64, 64i64, marrow.PORT_FLAG_FILTERED)
     marrow.sim_set_active_mod_slot(s, SWFT_SLOT_STONEWORKS)
-    let (_, moved_p): (i64, i64) = provide { marrow.SimHostV2(s) } {
+    let (_, moved_p): (i64, i64) = provide { marrow.SimHost(s) } {
         step_stoneworks_portbus(mut sw_p, SWFT_DIM, 20i32, 64i32, 0i32)
     }
     assert moved_p == 8i64 && sw_p.out_count[0u64] == 0i64
@@ -675,7 +675,7 @@ test "stoneworks portbus canonical wire keys and creative power populated adopti
     let k_empty: marrow.PortEndpointKey = marrow.port_endpoint_key(SWFT_DIM, 21i32, 64i32, 2i32, FACE_WEST, marrow.PORT_DOMAIN_ITEM)
     assert marrow.sim_port_register_full(s, k_empty, 10u16, marrow.PORT_ACCESS_INSERT, 0u64, 0u32, 0i64, 64i64, 0u32)
     marrow.sim_set_active_mod_slot(s, SWFT_SLOT_STONEWORKS)
-    let (_, moved_e): (i64, i64) = provide { marrow.SimHostV2(s) } {
+    let (_, moved_e): (i64, i64) = provide { marrow.SimHost(s) } {
         step_stoneworks_portbus(mut sw_e, SWFT_DIM, 20i32, 64i32, 2i32)
     }
     assert moved_e == 6i64 && sw_e.out_count[0u64] == 0i64
@@ -689,7 +689,7 @@ test "stoneworks portbus canonical wire keys and creative power populated adopti
     sw_r.out_count[0u64] = 5i64
     let k_raw_pop: marrow.PortEndpointKey = marrow.port_endpoint_key(SWFT_DIM, 21i32, 64i32, 4i32, FACE_WEST, marrow.PORT_DOMAIN_ITEM)
     assert marrow.sim_port_register_full(s, k_raw_pop, 10u16, marrow.PORT_ACCESS_INSERT, h.glass, 0u32, 2i64, 64i64, 0u32)
-    let (_, moved_r): (i64, i64) = provide { marrow.SimHostV2(s) } {
+    let (_, moved_r): (i64, i64) = provide { marrow.SimHost(s) } {
         step_stoneworks_portbus(mut sw_r, SWFT_DIM, 20i32, 64i32, 4i32)
     }
     assert moved_r == 5i64 && sw_r.out_count[0u64] == 0i64
@@ -702,7 +702,7 @@ test "stoneworks portbus canonical wire keys and creative power populated adopti
     sw_rf.out_count[0u64] = 4i64
     let k_raw_flt: marrow.PortEndpointKey = marrow.port_endpoint_key(SWFT_DIM, 21i32, 64i32, 6i32, FACE_WEST, marrow.PORT_DOMAIN_ITEM)
     assert marrow.sim_port_register_full(s, k_raw_flt, 10u16, marrow.PORT_ACCESS_INSERT, h.glass, 0u32, 0i64, 64i64, marrow.PORT_FLAG_FILTERED)
-    let (_, moved_rf): (i64, i64) = provide { marrow.SimHostV2(s) } {
+    let (_, moved_rf): (i64, i64) = provide { marrow.SimHost(s) } {
         step_stoneworks_portbus(mut sw_rf, SWFT_DIM, 20i32, 64i32, 6i32)
     }
     assert moved_rf == 4i64 && sw_rf.out_count[0u64] == 0i64

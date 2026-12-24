@@ -2,7 +2,7 @@ namespace enderio
 
 // Comprehensive tests for `mods/enderio/gui_sdk.blood` and the wired SDK v2
 // `on_hud_2d` and `on_world_render_instanced` hooks in `mods/enderio/hooks.blood`
-// under `marrow.SimHostV2`.
+// under `marrow.SimHost`.
 
 priv const EGST_VIEW_W: i32 = 1280i32
 priv const EGST_VIEW_H: i32 = 720i32
@@ -118,7 +118,7 @@ test "egs_all_26_screens_render_crisp_non_blank_with_slots" {
             assert eio_live_open_screen(mut host, mut st, 1u64, sid, 0i32, sid.to_i32(), 64i32, 0i32)
             EioGuiSdkState.reset_for_screen(mut ui_st)
             marrow.sim_advance_frame(s)
-            let (rendered, act): (bool, EioGuiSdkAction) = provide { marrow.SimHostV2(s) } {
+            let (rendered, act): (bool, EioGuiSdkAction) = provide { marrow.SimHost(s) } {
                 eio_gui_sdk_render_live(mut host, mut st, mut ui_st, EGST_VIEW_W, EGST_VIEW_H)
             }
             assert rendered
@@ -159,7 +159,7 @@ test "egs_auxiliary_vat_soul_engine_drain_screens_render_crisp" {
         io_config: io_config_default()
         io_open: false
     }
-    let vat_act: EioGuiSdkAction = provide { marrow.SimHostV2(s) } {
+    let vat_act: EioGuiSdkAction = provide { marrow.SimHost(s) } {
         render_vat_screen_sdk(true, vat_v, 100.0f32, 100.0f32)
     }
     assert vat_act == .None
@@ -169,7 +169,7 @@ test "egs_auxiliary_vat_soul_engine_drain_screens_render_crisp" {
 
     marrow.sim_advance_frame(s)
     marrow.sim_click(s, "eio.vat.jei")
-    let vat_jei: EioGuiSdkAction = provide { marrow.SimHostV2(s) } {
+    let vat_jei: EioGuiSdkAction = provide { marrow.SimHost(s) } {
         render_vat_screen_sdk(false, vat_v, 100.0f32, 100.0f32)
     }
     assert vat_jei == .OpenJeiCategory { category_hash: content.id_hash_full("enderio:fermenting") }
@@ -187,7 +187,7 @@ test "egs_auxiliary_vat_soul_engine_drain_screens_render_crisp" {
         io_config: io_config_default()
         io_open: false
     }
-    let _: EioGuiSdkAction = provide { marrow.SimHostV2(s) } {
+    let _: EioGuiSdkAction = provide { marrow.SimHost(s) } {
         render_soul_engine_screen_sdk(true, se_v, 100.0f32, 100.0f32)
     }
     let (_, se_slots, _): (u64, u64, u64) = egst_assert_crisp_frame(s)
@@ -206,7 +206,7 @@ test "egs_auxiliary_vat_soul_engine_drain_screens_render_crisp" {
         io_config: io_config_default()
         io_open: false
     }
-    let _: EioGuiSdkAction = provide { marrow.SimHostV2(s) } {
+    let _: EioGuiSdkAction = provide { marrow.SimHost(s) } {
         render_drain_screen_sdk(false, dr_v, 100.0f32, 100.0f32)
     }
     let (_, dr_slots, _): (u64, u64, u64) = egst_assert_crisp_frame(s)
@@ -232,7 +232,7 @@ test "egs_alloy_mode_redstone_io_cube_and_jei_arrow" {
     while mi < 3u64 {
         marrow.sim_advance_frame(s)
         marrow.sim_click(s, "eio.alloy.mode")
-        let (ok, act): (bool, EioGuiSdkAction) = provide { marrow.SimHostV2(s) } {
+        let (ok, act): (bool, EioGuiSdkAction) = provide { marrow.SimHost(s) } {
             eio_gui_sdk_render_live(mut host, mut st, mut ui_st, EGST_VIEW_W, EGST_VIEW_H)
         }
         assert ok
@@ -248,7 +248,7 @@ test "egs_alloy_mode_redstone_io_cube_and_jei_arrow" {
     while ri < 4u64 {
         marrow.sim_advance_frame(s)
         marrow.sim_click(s, "eio.alloy.rs")
-        let (_, act): (bool, EioGuiSdkAction) = provide { marrow.SimHostV2(s) } {
+        let (_, act): (bool, EioGuiSdkAction) = provide { marrow.SimHost(s) } {
             eio_gui_sdk_render_live(mut host, mut st, mut ui_st, EGST_VIEW_W, EGST_VIEW_H)
         }
         assert act == .CycleRedstone { mode: rs_steps[ri] }
@@ -261,7 +261,7 @@ test "egs_alloy_mode_redstone_io_cube_and_jei_arrow" {
     // Toggle IO Config mini-cube open and click the top face.
     marrow.sim_advance_frame(s)
     marrow.sim_click(s, "eio.alloy.io_btn")
-    let (_, io_open_act): (bool, EioGuiSdkAction) = provide { marrow.SimHostV2(s) } {
+    let (_, io_open_act): (bool, EioGuiSdkAction) = provide { marrow.SimHost(s) } {
         eio_gui_sdk_render_live(mut host, mut st, mut ui_st, EGST_VIEW_W, EGST_VIEW_H)
     }
     assert io_open_act == .ToggleIoConfig
@@ -269,7 +269,7 @@ test "egs_alloy_mode_redstone_io_cube_and_jei_arrow" {
     assert ui_st.io_open
 
     marrow.sim_advance_frame(s)
-    let (_, _): (bool, EioGuiSdkAction) = provide { marrow.SimHostV2(s) } {
+    let (_, _): (bool, EioGuiSdkAction) = provide { marrow.SimHost(s) } {
         eio_gui_sdk_render_live(mut host, mut st, mut ui_st, EGST_VIEW_W, EGST_VIEW_H)
     }
     assert egst_has_node_id(s, "eio.alloy.io_top")
@@ -278,7 +278,7 @@ test "egs_alloy_mode_redstone_io_cube_and_jei_arrow" {
     let before_io: IoMode = io_config_get(st.world.machines.io_config[midx], FACE_UP)
     marrow.sim_advance_frame(s)
     marrow.sim_click(s, "eio.alloy.io_top")
-    let (_, face_act): (bool, EioGuiSdkAction) = provide { marrow.SimHostV2(s) } {
+    let (_, face_act): (bool, EioGuiSdkAction) = provide { marrow.SimHost(s) } {
         eio_gui_sdk_render_live(mut host, mut st, mut ui_st, EGST_VIEW_W, EGST_VIEW_H)
     }
     assert face_act == .CycleIoFace { face: FACE_UP }
@@ -289,7 +289,7 @@ test "egs_alloy_mode_redstone_io_cube_and_jei_arrow" {
     marrow.sim_advance_frame(s)
     marrow.sim_set_hovered(s, "eio.alloy.jei")
     marrow.sim_click(s, "eio.alloy.jei")
-    let (_, jei_act): (bool, EioGuiSdkAction) = provide { marrow.SimHostV2(s) } {
+    let (_, jei_act): (bool, EioGuiSdkAction) = provide { marrow.SimHost(s) } {
         eio_gui_sdk_render_live(mut host, mut st, mut ui_st, EGST_VIEW_W, EGST_VIEW_H)
     }
     assert jei_act == .OpenJeiCategory { category_hash: content.id_hash_full("enderio:alloy_smelting") }
@@ -316,7 +316,7 @@ test "egs_xp_obelisk_deposit_and_withdraw_actions" {
     // -All deposits all player XP into the obelisk.
     marrow.sim_advance_frame(s)
     marrow.sim_click(s, "eio.xp.dep_all")
-    let (_, a_dep): (bool, EioGuiSdkAction) = provide { marrow.SimHostV2(s) } {
+    let (_, a_dep): (bool, EioGuiSdkAction) = provide { marrow.SimHost(s) } {
         eio_gui_sdk_render_live(mut host, mut st, mut ui_st, EGST_VIEW_W, EGST_VIEW_H)
     }
     assert a_dep == .XpTransfer { deposit: true, levels: 0u8 }
@@ -327,7 +327,7 @@ test "egs_xp_obelisk_deposit_and_withdraw_actions" {
     // +1 withdraws 1 level from the obelisk to the player.
     marrow.sim_advance_frame(s)
     marrow.sim_click(s, "eio.xp.wd_1")
-    let (_, a_wd1): (bool, EioGuiSdkAction) = provide { marrow.SimHostV2(s) } {
+    let (_, a_wd1): (bool, EioGuiSdkAction) = provide { marrow.SimHost(s) } {
         eio_gui_sdk_render_live(mut host, mut st, mut ui_st, EGST_VIEW_W, EGST_VIEW_H)
     }
     assert a_wd1 == .XpTransfer { deposit: false, levels: 1u8 }
@@ -337,7 +337,7 @@ test "egs_xp_obelisk_deposit_and_withdraw_actions" {
     // +10 withdraws 10 more levels (total 11).
     marrow.sim_advance_frame(s)
     marrow.sim_click(s, "eio.xp.wd_10")
-    let (_, a_wd10): (bool, EioGuiSdkAction) = provide { marrow.SimHostV2(s) } {
+    let (_, a_wd10): (bool, EioGuiSdkAction) = provide { marrow.SimHost(s) } {
         eio_gui_sdk_render_live(mut host, mut st, mut ui_st, EGST_VIEW_W, EGST_VIEW_H)
     }
     assert a_wd10 == .XpTransfer { deposit: false, levels: 10u8 }
@@ -369,7 +369,7 @@ test "egs_conduit_5_tabs_dye_picker_and_7_filter_subviews" {
     while ti < EIO_SDK_TAB_COUNT {
         marrow.sim_advance_frame(s)
         marrow.sim_click(s, tab_ids[ti.to_u64()])
-        let (ok, act): (bool, EioGuiSdkAction) = provide { marrow.SimHostV2(s) } {
+        let (ok, act): (bool, EioGuiSdkAction) = provide { marrow.SimHost(s) } {
             eio_gui_sdk_render_live(mut host, mut st, mut ui_st, EGST_VIEW_W, EGST_VIEW_H)
         }
         assert ok
@@ -382,7 +382,7 @@ test "egs_conduit_5_tabs_dye_picker_and_7_filter_subviews" {
     // Open the 16-color dye picker and select channel 11 (Blue).
     marrow.sim_advance_frame(s)
     marrow.sim_click(s, "eio.conduit.in_ch")
-    let (_, pk_act): (bool, EioGuiSdkAction) = provide { marrow.SimHostV2(s) } {
+    let (_, pk_act): (bool, EioGuiSdkAction) = provide { marrow.SimHost(s) } {
         eio_gui_sdk_render_live(mut host, mut st, mut ui_st, EGST_VIEW_W, EGST_VIEW_H)
     }
     assert pk_act == .ToggleConduitColorPicker { which: 1u8 }
@@ -390,7 +390,7 @@ test "egs_conduit_5_tabs_dye_picker_and_7_filter_subviews" {
 
     marrow.sim_advance_frame(s)
     marrow.sim_click(s, "eio.conduit.dye_11")
-    let (_, ch_act): (bool, EioGuiSdkAction) = provide { marrow.SimHostV2(s) } {
+    let (_, ch_act): (bool, EioGuiSdkAction) = provide { marrow.SimHost(s) } {
         eio_gui_sdk_render_live(mut host, mut st, mut ui_st, EGST_VIEW_W, EGST_VIEW_H)
     }
     assert ch_act == .ConduitConfigChanged
@@ -402,13 +402,13 @@ test "egs_conduit_5_tabs_dye_picker_and_7_filter_subviews" {
         let btn_id: str = if fk == 0u8 { "eio.conduit.flt_0" } else { "eio.cfilter.kind_${fk}" }
         marrow.sim_advance_frame(s)
         marrow.sim_click(s, btn_id)
-        let (_, fact): (bool, EioGuiSdkAction) = provide { marrow.SimHostV2(s) } {
+        let (_, fact): (bool, EioGuiSdkAction) = provide { marrow.SimHost(s) } {
             eio_gui_sdk_render_live(mut host, mut st, mut ui_st, EGST_VIEW_W, EGST_VIEW_H)
         }
         assert fact == .OpenConduitFilter { kind: fk }
         let _: bool = eio_gui_sdk_apply_action(mut host, mut st, mut ui_st, mut rcache, 0i32, 6i32, 64i32, 6i32, fact)
         marrow.sim_advance_frame(s)
-        let (fok, _): (bool, EioGuiSdkAction) = provide { marrow.SimHostV2(s) } {
+        let (fok, _): (bool, EioGuiSdkAction) = provide { marrow.SimHost(s) } {
             eio_gui_sdk_render_live(mut host, mut st, mut ui_st, EGST_VIEW_W, EGST_VIEW_H)
         }
         assert fok
@@ -419,7 +419,7 @@ test "egs_conduit_5_tabs_dye_picker_and_7_filter_subviews" {
 
     marrow.sim_advance_frame(s)
     marrow.sim_click(s, "eio.cfilter.close")
-    let (_, cls_act): (bool, EioGuiSdkAction) = provide { marrow.SimHostV2(s) } {
+    let (_, cls_act): (bool, EioGuiSdkAction) = provide { marrow.SimHost(s) } {
         eio_gui_sdk_render_live(mut host, mut st, mut ui_st, EGST_VIEW_W, EGST_VIEW_H)
     }
     assert cls_act == .CloseScreen
@@ -441,7 +441,7 @@ test "egs_capbank_and_travel_anchor_and_hooks_world_render_instanced" {
     assert eio_live_open_screen(mut host, mut st, 1u64, EIO_SCREEN_CAPACITOR_BANK, 0i32, 2i32, 64i32, 2i32)
     marrow.sim_advance_frame(s)
     marrow.sim_click(s, "eio.capbank.in_dec")
-    let (_, cb_act): (bool, EioGuiSdkAction) = provide { marrow.SimHostV2(s) } {
+    let (_, cb_act): (bool, EioGuiSdkAction) = provide { marrow.SimHost(s) } {
         eio_gui_sdk_render_live(mut host, mut st, mut ui_st, EGST_VIEW_W, EGST_VIEW_H)
     }
     assert eio_gui_sdk_apply_action(mut host, mut st, mut ui_st, mut rcache, 0i32, 2i32, 64i32, 2i32, cb_act)
@@ -452,7 +452,7 @@ test "egs_capbank_and_travel_anchor_and_hooks_world_render_instanced" {
     assert eio_live_open_screen(mut host, mut st, 1u64, EIO_SCREEN_TRAVEL_ANCHOR, 0i32, 7i32, 64i32, 7i32)
     marrow.sim_advance_frame(s)
     marrow.sim_click(s, "eio.anchor.vis")
-    let (_, ta_act): (bool, EioGuiSdkAction) = provide { marrow.SimHostV2(s) } {
+    let (_, ta_act): (bool, EioGuiSdkAction) = provide { marrow.SimHost(s) } {
         eio_gui_sdk_render_live(mut host, mut st, mut ui_st, EGST_VIEW_W, EGST_VIEW_H)
     }
     assert ta_act == .ToggleTravelAnchorVisible { visible: false }
@@ -464,7 +464,7 @@ test "egs_capbank_and_travel_anchor_and_hooks_world_render_instanced" {
     let s2: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
     defer marrow.sim_close(move s2)
     egst_set_viewport(s2, EGST_VIEW_W, EGST_VIEW_H)
-    provide { marrow.SimHostV2(s2) } {
+    provide { marrow.SimHost(s2) } {
         on_init()
     }
     let ev_buf: [u8; 80] = [0u8; 80]
@@ -486,7 +486,7 @@ test "egs_capbank_and_travel_anchor_and_hooks_world_render_instanced" {
     }
     assert eio_encode_block_event(place_cb, mut ev_buf)
     egst_stage_blob(s2, EIO_SAVE_KEY_BLOCK_EVENT, ev_buf)
-    provide { marrow.SimHostV2(s2) } {
+    provide { marrow.SimHost(s2) } {
         assert on_block_place()
     }
     let place_alloy: EioBlockEvent = EioBlockEvent {
@@ -507,14 +507,14 @@ test "egs_capbank_and_travel_anchor_and_hooks_world_render_instanced" {
     }
     assert eio_encode_block_event(place_alloy, mut ev_buf)
     egst_stage_blob(s2, EIO_SAVE_KEY_BLOCK_EVENT, ev_buf)
-    provide { marrow.SimHostV2(s2) } {
+    provide { marrow.SimHost(s2) } {
         assert on_block_place()
     }
 
     let cam_buf: [u8; 32] = [0u8; 32]
     assert eio_encode_render_camera(EioRenderCamera { dim: 0i32, x: 5.5f64, y: 65.5f64, z: 9.0f64 }, mut cam_buf)
     egst_stage_blob(s2, EIO_SAVE_KEY_RENDER_CAM, cam_buf)
-    let inst1: u32 = provide { marrow.SimHostV2(s2) } { on_world_render_instanced() }
+    let inst1: u32 = provide { marrow.SimHost(s2) } { on_world_render_instanced() }
     assert inst1 > 0u32
     let reg1: u64 = std.sync.Shared.with_mutex<marrow.SimState, u64>(s2, |mut st_m: marrow.SimState| -> u64 {
         st_m.mesh_hashes.len()
@@ -523,7 +523,7 @@ test "egs_capbank_and_travel_anchor_and_hooks_world_render_instanced" {
 
     // Second frame at identical world state must reuse cached meshes (no new registrations).
     marrow.sim_advance_frame(s2)
-    let inst2: u32 = provide { marrow.SimHostV2(s2) } { on_world_render_instanced() }
+    let inst2: u32 = provide { marrow.SimHost(s2) } { on_world_render_instanced() }
     assert inst2 == inst1
     let reg2: u64 = std.sync.Shared.with_mutex<marrow.SimState, u64>(s2, |mut st_m: marrow.SimState| -> u64 {
         st_m.mesh_hashes.len()
@@ -549,12 +549,12 @@ test "egs_capbank_and_travel_anchor_and_hooks_world_render_instanced" {
     }
     assert eio_encode_block_event(inter_alloy, mut ev_buf)
     egst_stage_blob(s2, EIO_SAVE_KEY_BLOCK_EVENT, ev_buf)
-    provide { marrow.SimHostV2(s2) } {
+    provide { marrow.SimHost(s2) } {
         assert on_block_interact()
     }
     marrow.sim_advance_frame(s2)
     marrow.sim_click(s2, "eio.alloy.jei")
-    provide { marrow.SimHostV2(s2) } {
+    provide { marrow.SimHost(s2) } {
         let (vw, vh): (f32, f32) = on_hud_2d()
         assert vw == 1280.0f32 && vh == 720.0f32
         let cfg_jei: str = marrow.Save.cfg_get(EIO_CFG_JEI_CATEGORY, "")
@@ -579,7 +579,7 @@ test "egs_extended_controls_transceiver_and_show_range_wiring" {
     assert eio_live_open_screen(mut host, mut st, 1u64, EIO_SCREEN_CRAFTER, 0i32, 1i32, 64i32, 10i32)
     marrow.sim_advance_frame(s)
     marrow.sim_click(s, "eio.crafter.mode")
-    let (_, cr_act): (bool, EioGuiSdkAction) = provide { marrow.SimHostV2(s) } {
+    let (_, cr_act): (bool, EioGuiSdkAction) = provide { marrow.SimHost(s) } {
         eio_gui_sdk_render_live(mut host, mut st, mut ui_st, EGST_VIEW_W, EGST_VIEW_H)
     }
     assert cr_act == .ToggleCrafterPulse { pulse: true }
@@ -592,7 +592,7 @@ test "egs_extended_controls_transceiver_and_show_range_wiring" {
     let start_r: u8 = host.vacuum_chest.range
     marrow.sim_advance_frame(s)
     marrow.sim_click(s, "eio.vacuum.range_dec")
-    let (_, vr_act): (bool, EioGuiSdkAction) = provide { marrow.SimHostV2(s) } {
+    let (_, vr_act): (bool, EioGuiSdkAction) = provide { marrow.SimHost(s) } {
         eio_gui_sdk_render_live(mut host, mut st, mut ui_st, EGST_VIEW_W, EGST_VIEW_H)
     }
     assert vr_act == .StepRange { delta: -1i8 }
@@ -601,7 +601,7 @@ test "egs_extended_controls_transceiver_and_show_range_wiring" {
 
     marrow.sim_advance_frame(s)
     marrow.sim_click(s, "eio.vacuum.show_range")
-    let (_, sr_act): (bool, EioGuiSdkAction) = provide { marrow.SimHostV2(s) } {
+    let (_, sr_act): (bool, EioGuiSdkAction) = provide { marrow.SimHost(s) } {
         eio_gui_sdk_render_live(mut host, mut st, mut ui_st, EGST_VIEW_W, EGST_VIEW_H)
     }
     assert sr_act == .ToggleShowRange { visible: true }
@@ -613,7 +613,7 @@ test "egs_extended_controls_transceiver_and_show_range_wiring" {
     assert eio_live_open_screen(mut host, mut st, 1u64, EIO_SCREEN_IMPULSE_HOPPER, 0i32, 3i32, 64i32, 10i32)
     marrow.sim_advance_frame(s)
     marrow.sim_click(s, "eio.ihopper.lock")
-    let (_, ih_act): (bool, EioGuiSdkAction) = provide { marrow.SimHostV2(s) } {
+    let (_, ih_act): (bool, EioGuiSdkAction) = provide { marrow.SimHost(s) } {
         eio_gui_sdk_render_live(mut host, mut st, mut ui_st, EGST_VIEW_W, EGST_VIEW_H)
     }
     assert ih_act == .ToggleImpulseHopper { is_lock: true }
@@ -672,7 +672,7 @@ test "egs_slot_item_view_uses_canonical_key_without_synthetic_id" {
     sw.out_count[1u64] = big_cnt
     let pslots: Vec<storage.SlotStack> = Vec.filled<storage.SlotStack>(36u64, storage.SlotStack.empty())
     pslots[0u64] = storage.SlotStack.new(h_iron, 5i32, 64i32, 0u32)
-    let _: EioGuiSdkAction = provide { marrow.SimHostV2(s) } {
+    let _: EioGuiSdkAction = provide { marrow.SimHost(s) } {
         render_stoneworks_factory_screen_sdk(false, sw, pslots.view_of(), 100.0f32, 40.0f32)
     }
     std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
@@ -863,7 +863,7 @@ test "egs_transceiver_channel_wells_scroll_past_five_and_delete_by_absolute_inde
 
     // Initial render shows rows 0..4 and hides rows >= 5, with scrollbar thumbs present.
     marrow.sim_advance_frame(s)
-    let (ok0, _): (bool, EioGuiSdkAction) = provide { marrow.SimHostV2(s) } {
+    let (ok0, _): (bool, EioGuiSdkAction) = provide { marrow.SimHost(s) } {
         eio_gui_sdk_render_live(mut host, mut st, mut ui_st, EGST_VIEW_W, EGST_VIEW_H)
     }
     assert ok0
@@ -881,7 +881,7 @@ test "egs_transceiver_channel_wells_scroll_past_five_and_delete_by_absolute_inde
     marrow.sim_advance_frame(s)
     marrow.sim_set_hovered(s, "eio.tx.send_well")
     egst_set_scroll(s, -1.0f32)
-    let (_, _): (bool, EioGuiSdkAction) = provide { marrow.SimHostV2(s) } {
+    let (_, _): (bool, EioGuiSdkAction) = provide { marrow.SimHost(s) } {
         eio_gui_sdk_render_live(mut host, mut st, mut ui_st, EGST_VIEW_W, EGST_VIEW_H)
     }
     egst_set_scroll(s, 0.0f32)
@@ -894,7 +894,7 @@ test "egs_transceiver_channel_wells_scroll_past_five_and_delete_by_absolute_inde
     marrow.sim_advance_frame(s)
     marrow.sim_set_hovered(s, "eio.tx.send_well")
     egst_set_scroll(s, -50.0f32)
-    let (_, _): (bool, EioGuiSdkAction) = provide { marrow.SimHostV2(s) } {
+    let (_, _): (bool, EioGuiSdkAction) = provide { marrow.SimHost(s) } {
         eio_gui_sdk_render_live(mut host, mut st, mut ui_st, EGST_VIEW_W, EGST_VIEW_H)
     }
     egst_set_scroll(s, 0.0f32)
@@ -907,7 +907,7 @@ test "egs_transceiver_channel_wells_scroll_past_five_and_delete_by_absolute_inde
     let target_send: str = st.tx_view.send_channels[5u64].clone()
     marrow.sim_advance_frame(s)
     marrow.sim_click(s, "eio.tx.send_5")
-    let (_, sel_s_act): (bool, EioGuiSdkAction) = provide { marrow.SimHostV2(s) } {
+    let (_, sel_s_act): (bool, EioGuiSdkAction) = provide { marrow.SimHost(s) } {
         eio_gui_sdk_render_live(mut host, mut st, mut ui_st, EGST_VIEW_W, EGST_VIEW_H)
     }
     assert sel_s_act == .SelectTransceiverRow { is_send: true, row: 5i32 }
@@ -916,7 +916,7 @@ test "egs_transceiver_channel_wells_scroll_past_five_and_delete_by_absolute_inde
 
     marrow.sim_advance_frame(s)
     marrow.sim_click(s, "eio.tx.del_send")
-    let (_, del_s_act): (bool, EioGuiSdkAction) = provide { marrow.SimHostV2(s) } {
+    let (_, del_s_act): (bool, EioGuiSdkAction) = provide { marrow.SimHost(s) } {
         eio_gui_sdk_render_live(mut host, mut st, mut ui_st, EGST_VIEW_W, EGST_VIEW_H)
     }
     assert del_s_act == .TransceiverChannelOp { is_send: true, add: false }
@@ -926,7 +926,7 @@ test "egs_transceiver_channel_wells_scroll_past_five_and_delete_by_absolute_inde
 
     // Deleting clamps Send offset from 2 down to 1.
     marrow.sim_advance_frame(s)
-    let (_, _): (bool, EioGuiSdkAction) = provide { marrow.SimHostV2(s) } {
+    let (_, _): (bool, EioGuiSdkAction) = provide { marrow.SimHost(s) } {
         eio_gui_sdk_render_live(mut host, mut st, mut ui_st, EGST_VIEW_W, EGST_VIEW_H)
     }
     assert ui_st.tx_send_row_offset == 1u32
@@ -936,7 +936,7 @@ test "egs_transceiver_channel_wells_scroll_past_five_and_delete_by_absolute_inde
     let target_recv: str = st.tx_view.recv_channels[5u64].clone()
     marrow.sim_advance_frame(s)
     marrow.sim_set_slider(s, "eio.tx.recv_well.thumb", 12.0f32)
-    let (_, _): (bool, EioGuiSdkAction) = provide { marrow.SimHostV2(s) } {
+    let (_, _): (bool, EioGuiSdkAction) = provide { marrow.SimHost(s) } {
         eio_gui_sdk_render_live(mut host, mut st, mut ui_st, EGST_VIEW_W, EGST_VIEW_H)
     }
     assert ui_st.tx_recv_row_offset == 1u32
@@ -944,14 +944,14 @@ test "egs_transceiver_channel_wells_scroll_past_five_and_delete_by_absolute_inde
 
     marrow.sim_advance_frame(s)
     marrow.sim_click(s, "eio.tx.recv_5")
-    let (_, sel_r_act): (bool, EioGuiSdkAction) = provide { marrow.SimHostV2(s) } {
+    let (_, sel_r_act): (bool, EioGuiSdkAction) = provide { marrow.SimHost(s) } {
         eio_gui_sdk_render_live(mut host, mut st, mut ui_st, EGST_VIEW_W, EGST_VIEW_H)
     }
     assert sel_r_act == .SelectTransceiverRow { is_send: false, row: 5i32 }
     let _: bool = eio_gui_sdk_apply_action(mut host, mut st, mut ui_st, mut rcache, dim, 4i32, 64i32, 10i32, sel_r_act)
     marrow.sim_advance_frame(s)
     marrow.sim_click(s, "eio.tx.del_recv")
-    let (_, del_r_act): (bool, EioGuiSdkAction) = provide { marrow.SimHostV2(s) } {
+    let (_, del_r_act): (bool, EioGuiSdkAction) = provide { marrow.SimHost(s) } {
         eio_gui_sdk_render_live(mut host, mut st, mut ui_st, EGST_VIEW_W, EGST_VIEW_H)
     }
     assert eio_gui_sdk_apply_action(mut host, mut st, mut ui_st, mut rcache, dim, 4i32, 64i32, 10i32, del_r_act)
@@ -960,7 +960,7 @@ test "egs_transceiver_channel_wells_scroll_past_five_and_delete_by_absolute_inde
 
     // With 5 Receive channels remaining, offset clamps back to 0; switching tabs resets Send offset.
     marrow.sim_advance_frame(s)
-    let (_, _): (bool, EioGuiSdkAction) = provide { marrow.SimHostV2(s) } {
+    let (_, _): (bool, EioGuiSdkAction) = provide { marrow.SimHost(s) } {
         eio_gui_sdk_render_live(mut host, mut st, mut ui_st, EGST_VIEW_W, EGST_VIEW_H)
     }
     assert ui_st.tx_recv_row_offset == 0u32 && ui_st.tx_send_row_offset == 1u32
@@ -968,7 +968,7 @@ test "egs_transceiver_channel_wells_scroll_past_five_and_delete_by_absolute_inde
     let _: bool = eio_gui_sdk_apply_action(mut host, mut st, mut ui_st, mut rcache, dim, 4i32, 64i32, 10i32, .SelectTransceiverTab { tab: EIO_GUI_TX_FLUID })
     assert ui_st.tx_send_row_offset == 0u32 && st.tx_view.send_scroll == 0.0f32
     marrow.sim_advance_frame(s)
-    let (_, _): (bool, EioGuiSdkAction) = provide { marrow.SimHostV2(s) } {
+    let (_, _): (bool, EioGuiSdkAction) = provide { marrow.SimHost(s) } {
         eio_gui_sdk_render_live(mut host, mut st, mut ui_st, EGST_VIEW_W, EGST_VIEW_H)
     }
     let _ = egst_assert_crisp_frame(s)
@@ -1047,7 +1047,7 @@ test "egs_transceiver_scope_change_clears_selection_and_blocks_hidden_delete" {
     // Clicking Del in the new scope emits no action and direct delete actions return false.
     marrow.sim_advance_frame(s)
     marrow.sim_click(s, "eio.tx.del_send")
-    let (_, act_ds): (bool, EioGuiSdkAction) = provide { marrow.SimHostV2(s) } {
+    let (_, act_ds): (bool, EioGuiSdkAction) = provide { marrow.SimHost(s) } {
         eio_gui_sdk_render_live(mut host, mut st, mut ui_st, EGST_VIEW_W, EGST_VIEW_H)
     }
     assert act_ds == .None
@@ -1055,7 +1055,7 @@ test "egs_transceiver_scope_change_clears_selection_and_blocks_hidden_delete" {
 
     marrow.sim_advance_frame(s)
     marrow.sim_click(s, "eio.tx.del_recv")
-    let (_, act_dr): (bool, EioGuiSdkAction) = provide { marrow.SimHostV2(s) } {
+    let (_, act_dr): (bool, EioGuiSdkAction) = provide { marrow.SimHost(s) } {
         eio_gui_sdk_render_live(mut host, mut st, mut ui_st, EGST_VIEW_W, EGST_VIEW_H)
     }
     assert act_dr == .None
@@ -1141,7 +1141,7 @@ test "egs_backdrop_sheet_first_no_frame_io_popup_and_dark_button_ink" {
     st.world.machines.energy_cap[midx] = 100_000i64
     assert eio_live_open_screen(mut host, mut st, 1u64, EIO_SCREEN_ALLOY_SMELTER, 0i32, 0i32, 64i32, 0i32)
     marrow.sim_advance_frame(s)
-    let (r_alloy, _): (bool, EioGuiSdkAction) = provide { marrow.SimHostV2(s) } {
+    let (r_alloy, _): (bool, EioGuiSdkAction) = provide { marrow.SimHost(s) } {
         eio_gui_sdk_render_live(mut host, mut st, mut ui_st, EGST_VIEW_W, EGST_VIEW_H)
     }
     assert r_alloy
@@ -1188,7 +1188,7 @@ test "egs_backdrop_sheet_first_no_frame_io_popup_and_dark_button_ink" {
     EioGuiSdkState.reset_for_screen(mut ui_st)
     ui_st.io_open = true
     marrow.sim_advance_frame(s)
-    let (r_sg, _): (bool, EioGuiSdkAction) = provide { marrow.SimHostV2(s) } {
+    let (r_sg, _): (bool, EioGuiSdkAction) = provide { marrow.SimHost(s) } {
         eio_gui_sdk_render_live(mut host, mut st, mut ui_st, EGST_VIEW_W, EGST_VIEW_H)
     }
     assert r_sg
@@ -1232,7 +1232,7 @@ test "egs_backdrop_sheet_first_no_frame_io_popup_and_dark_button_ink" {
     marrow.sim_advance_frame(s)
     let sg_ox: f32 = 100.0f32
     let sg_oy: f32 = 100.0f32
-    let _: EioGuiSdkAction = provide { marrow.SimHostV2(s) } {
+    let _: EioGuiSdkAction = provide { marrow.SimHost(s) } {
         egs_render_session_slots_ex(
             egs_theme(false),
             host.base.container,
@@ -1257,7 +1257,7 @@ test "egs_backdrop_sheet_first_no_frame_io_popup_and_dark_button_ink" {
     marrow.sim_advance_frame(s)
     let sw: StoneworksFactory = StoneworksFactory.new()
     let empty_inv: [storage.SlotStack; 36] = [storage.SlotStack.empty(); 36]
-    let _: EioGuiSdkAction = provide { marrow.SimHostV2(s) } {
+    let _: EioGuiSdkAction = provide { marrow.SimHost(s) } {
         render_stoneworks_factory_screen_sdk(false, sw, empty_inv, 100.0f32, 100.0f32)
     }
     let (_, _, _): (u64, u64, u64) = egst_assert_crisp_frame(s)
@@ -1288,7 +1288,7 @@ test "egs_backdrop_sheet_first_no_frame_io_popup_and_dark_button_ink" {
     marrow.sim_advance_frame(s)
     st.dark = false
     assert eio_live_open_screen(mut host, mut st, 1u64, EIO_SCREEN_CONDUIT, 0i32, 2i32, 64i32, 0i32)
-    let (r_cb, _): (bool, EioGuiSdkAction) = provide { marrow.SimHostV2(s) } {
+    let (r_cb, _): (bool, EioGuiSdkAction) = provide { marrow.SimHost(s) } {
         eio_gui_sdk_render_live(mut host, mut st, mut ui_st, EGST_VIEW_W, EGST_VIEW_H)
     }
     assert r_cb
@@ -1328,7 +1328,7 @@ test "egs_backdrop_sheet_first_no_frame_io_popup_and_dark_button_ink" {
     st.world.machines.burn_left[sg_idx] = 107i32
     st.world.machines.burn_max[sg_idx] = 1600i32
     marrow.sim_advance_frame(s)
-    let (r_sg_low, _): (bool, EioGuiSdkAction) = provide { marrow.SimHostV2(s) } {
+    let (r_sg_low, _): (bool, EioGuiSdkAction) = provide { marrow.SimHost(s) } {
         eio_gui_sdk_render_live(mut host, mut st, mut ui_st, EGST_VIEW_W, EGST_VIEW_H)
     }
     assert r_sg_low
@@ -1349,7 +1349,7 @@ test "egs_backdrop_sheet_first_no_frame_io_popup_and_dark_button_ink" {
     st.world.machines.burn_left[sg_idx] = 50i32
     st.world.machines.burn_max[sg_idx] = 0i32
     marrow.sim_advance_frame(s)
-    let (r_sg_nomax, _): (bool, EioGuiSdkAction) = provide { marrow.SimHostV2(s) } {
+    let (r_sg_nomax, _): (bool, EioGuiSdkAction) = provide { marrow.SimHost(s) } {
         eio_gui_sdk_render_live(mut host, mut st, mut ui_st, EGST_VIEW_W, EGST_VIEW_H)
     }
     assert r_sg_nomax
@@ -1358,14 +1358,14 @@ test "egs_backdrop_sheet_first_no_frame_io_popup_and_dark_button_ink" {
     st.world.machines.burn_left[sg_idx] = 0i32
     st.world.machines.burn_max[sg_idx] = 1600i32
     marrow.sim_advance_frame(s)
-    let (r_sg_off, _): (bool, EioGuiSdkAction) = provide { marrow.SimHostV2(s) } {
+    let (r_sg_off, _): (bool, EioGuiSdkAction) = provide { marrow.SimHost(s) } {
         eio_gui_sdk_render_live(mut host, mut st, mut ui_st, EGST_VIEW_W, EGST_VIEW_H)
     }
     assert r_sg_off
     assert egst_count_sprite_key(s, flame_key) == 0u64
 
     marrow.sim_advance_frame(s)
-    let _: bool = provide { marrow.SimHostV2(s) } {
+    let _: bool = provide { marrow.SimHost(s) } {
         egs_button(egs_theme(true), "eio.test.dark_btn", "Dark", true, marrow.rect(10.0f32, 10.0f32, 40.0f32, 16.0f32))
     }
     std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut sim_st: marrow.SimState| {

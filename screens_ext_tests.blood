@@ -222,7 +222,7 @@ test "ext_screen_fluid_tanks_basic_and_pressurized" {
     let cw_bad: net.BitWriter = net.BitWriter.new()
     assert net.encode_c2s_i64(def.schema, EIO_SCREEN_FLUID_TANK.to_u32(), 0u32, def.fluid_amount, 99_999i64, mut cw_bad) == .ReadOnlyField
 
-    // ContainerSession + SimHostV2 render + IO cycling + SidePortTable mirror.
+    // ContainerSession + SimHost render + IO cycling + SidePortTable mirror.
     let sess: storage.ContainerSession = build_fluid_tank_session(true, 7u64, 0i32, 0i32, 64i32, 0i32)
     assert sess.defs.len() == FT_TOTAL_SLOTS.to_u64()
     // Output slot is take-only.
@@ -238,7 +238,7 @@ test "ext_screen_fluid_tanks_basic_and_pressurized" {
     press.io_open = true
     marrow.sim_click(s, "eio.ptank.gauge_hit")
     marrow.sim_click(s, "eio.ptank.rs")
-    provide { marrow.SimHostV2(s) } {
+    provide { marrow.SimHost(s) } {
         let ev: ExtScreenEvent = render_fluid_tank_screen(th, mut press, sess, 20.0f32, 20.0f32)
         assert ev.tank_clicked && ev.state_changed
         assert press.redstone == .ActiveHigh
@@ -282,7 +282,7 @@ test "ext_screens_vacuum_chest_and_xp_vacuum" {
     let th: kit_vanilla.VanillaTheme = kit_vanilla.VanillaTheme.dark()
     marrow.sim_click(s, "eio.vacuum.range_inc")
     marrow.sim_click(s, "eio.vacuum.show_range")
-    provide { marrow.SimHostV2(s) } {
+    provide { marrow.SimHost(s) } {
         let ev: ExtScreenEvent = render_vacuum_chest_screen(th, mut vs, sess, 10.0f32, 10.0f32)
         assert ev.state_changed && vs.range == 2u8 && vs.show_range
     }
@@ -303,7 +303,7 @@ test "ext_screens_vacuum_chest_and_xp_vacuum" {
     marrow.sim_advance_frame(s)
     marrow.sim_click(s, "eio.xpvac.show_range")
     marrow.sim_click(s, "eio.xpvac.rs")
-    provide { marrow.SimHostV2(s) } {
+    provide { marrow.SimHost(s) } {
         let xev: ExtScreenEvent = render_xp_vacuum_screen(th, mut xs, xsess, 10.0f32, 10.0f32)
         assert xev.state_changed && xs.show_range && xs.redstone == .ActiveHigh
     }
@@ -330,7 +330,7 @@ test "ext_screens_charger_crafter_painting" {
     let wcst: net.SyncState = net.SyncState.new(wcdef.schema, EIO_SCREEN_WIRED_CHARGER.to_u32(), 0u32)
     wired_charger_push_sync(wcdef, wc, mut wcst)
     assert net.SyncState.get_i64(wcst, wcdef.item_energy) == 25_000i64
-    provide { marrow.SimHostV2(s) } {
+    provide { marrow.SimHost(s) } {
         let _: ExtScreenEvent = render_wired_charger_screen(th, mut wc, wcs, 0.0f32, 0.0f32)
     }
     assert sxt_has_node(s, "eio.charger.panel", .Panel)
@@ -360,7 +360,7 @@ test "ext_screens_charger_crafter_painting" {
     assert net.SyncState.get_bool(crst, crdef.recipe_valid)
     marrow.sim_advance_frame(s)
     marrow.sim_click(s, "eio.crafter.mode")
-    provide { marrow.SimHostV2(s) } {
+    provide { marrow.SimHost(s) } {
         let cev: ExtScreenEvent = render_crafter_screen(th, mut cr, crs, 0.0f32, 0.0f32)
         assert cev.state_changed && cr.pulse_mode
     }
@@ -382,7 +382,7 @@ test "ext_screens_charger_crafter_painting" {
     painting_machine_push_sync(pmdef, pm, mut pmst)
     assert net.SyncState.get_i64(pmst, pmdef.progress) == 50i64
     marrow.sim_advance_frame(s)
-    provide { marrow.SimHostV2(s) } {
+    provide { marrow.SimHost(s) } {
         let _: ExtScreenEvent = render_painting_machine_screen(th, mut pm, pms, 0.0f32, 0.0f32)
     }
     sxt_assert_all_surfaces_sharp(s)
@@ -427,7 +427,7 @@ test "ext_screen_impulse_hopper_scroll_lock_and_leds" {
     defer marrow.sim_close(move s)
     let th: kit_vanilla.VanillaTheme = kit_vanilla.VanillaTheme.light()
     marrow.sim_click(s, "eio.ihopper.lock")
-    provide { marrow.SimHostV2(s) } {
+    provide { marrow.SimHost(s) } {
         let ev: ExtScreenEvent = render_impulse_hopper_screen(th, mut ih, mut sess, 0.0f32, 0.0f32)
         assert ev.state_changed && !ih.locked
     }
@@ -480,7 +480,7 @@ test "ext_screens_all_5_obelisks_and_weather_activation" {
         ost.energy = 25_000i64
         let osess: storage.ContainerSession = build_obelisk_session(k, 1u64, 0i32, 0i32, 64i32, 0i32)
         marrow.sim_advance_frame(s)
-        provide { marrow.SimHostV2(s) } {
+        provide { marrow.SimHost(s) } {
             let _: ExtScreenEvent = render_obelisk_screen(th, mut ost, osess, 0.0f32, 0.0f32)
         }
         sxt_assert_all_surfaces_sharp(s)
@@ -564,7 +564,7 @@ test "ext_screen_modal_conduit_filter_all_7_variants" {
     marrow.sim_click(s, "eio.cfilter.rr")
     marrow.sim_click(s, "eio.cfilter.snap")
     marrow.sim_click(s, "eio.cfilter.close")
-    provide { marrow.SimHostV2(s) } {
+    provide { marrow.SimHost(s) } {
         let ev: ExtScreenEvent = render_conduit_filter_modal(th, mut ef, esess, 640i32, 360i32)
         assert ev.state_changed && ef.sticky && ef.round_robin && ev.filter_snapshot_clicked && ev.close_requested
     }
@@ -614,7 +614,7 @@ test "soul_vial_capture_release_mcp1_and_spawner_bind" {
     let empty_bytes: [u8; 0] = []
 
     provide { marrow.SimHost(s) } {
-        let cow_id: ai.EntityId = marrow.World.entity_spawn(1u32, 0i32, marrow.Vec3d { x: 1.5f64, y: 64.0f64, z: 1.5f64 }, 0.45f32, 1.4f32, 10.0f32)
+        let cow_id: ai.EntityId = marrow.WorldWrite.spawn_entity(1u32, 0i32, marrow.Vec3d { x: 1.5f64, y: 64.0f64, z: 1.5f64 }, 0.45f32, 1.4f32, 10.0f32)
         // Boss rejected without despawning.
         let boss_res: SoulVialActionResult = on_soul_vial_item_action(
             k_empty, empty_bytes,
@@ -630,10 +630,10 @@ test "soul_vial_capture_release_mcp1_and_spawner_bind" {
         )
         assert cap_res.status == .Ok && cap_res.action_res == SOUL_ACTION_CONSUME && cap_res.consume_held == 1i32
         assert cap_res.grant_item == k_filled
-        assert !marrow.World.entity_despawn(cow_id)
+        assert !marrow.WorldWrite.entity_despawn(cow_id)
 
         // Block release destination -> BlockedDestination.
-        marrow.World.set_block(0i32, 3i32, 65i32, 3i32, 1u32)
+        marrow.WorldWrite.set_block(0i32, 3i32, 65i32, 3i32, 1u32)
         let blk_res: SoulVialActionResult = on_soul_vial_item_action(
             k_filled, cap_res.mcp1_patch.view_of(),
             .ReleaseOnFace { dim: 0i32, bx: 3i32, by: 64i32, bz: 3i32, face: FACE_UP, half_w: 0.45f32, height: 1.4f32 },
@@ -685,14 +685,14 @@ test "staff_of_travelling_aim_cone_los_teleport_and_blink" {
 
     provide { marrow.SimHost(s) } {
         // Place solid wall blocking LOS to anchor 10 at z = 10, y = 65.
-        marrow.World.set_block(0i32, 0i32, 65i32, 10i32, 1u32)
+        marrow.WorldWrite.set_block(0i32, 0i32, 65i32, 10i32, 1u32)
         let r_los: StaffActionResult = on_staff_item_action(k_staff, mut st, 1u32, false, anchors.view_of(), obelisks.view_of(), false, 100u64)
         assert r_los.status == .NoTarget
         let r_los2: StaffActionResult = staff_teleport_to_anchor(mut st, 1u32, anchors.view_of(), obelisks.view_of(), 10u32, false, 100u64)
         assert r_los2.status == .LineOfSightBlocked
 
         // Clear wall -> anchor teleport succeeds and drains FE.
-        marrow.World.set_block(0i32, 0i32, 65i32, 10i32, 0u32)
+        marrow.WorldWrite.set_block(0i32, 0i32, 65i32, 10i32, 0u32)
         let r_tp: StaffActionResult = on_staff_item_action(k_staff, mut st, 1u32, false, anchors.view_of(), obelisks.view_of(), false, 100u64)
         assert r_tp.status == .TeleportedAnchor && r_tp.anchor_id == 10u32 && r_tp.energy_consumed > 0i64
         assert st.energy == 50_000i64 - r_tp.energy_consumed
@@ -704,8 +704,8 @@ test "staff_of_travelling_aim_cone_los_teleport_and_blink" {
         assert r_cd.status == .OnCooldown && r_cd.cooldown_remaining == 3u64
 
         // Shift-right-click blink after cooldown stops safely before a wall at z = 30.
-        marrow.World.set_block(0i32, 0i32, 66i32, 30i32, 1u32)
-        marrow.World.set_block(0i32, 0i32, 67i32, 30i32, 1u32)
+        marrow.WorldWrite.set_block(0i32, 0i32, 66i32, 30i32, 1u32)
+        marrow.WorldWrite.set_block(0i32, 0i32, 67i32, 30i32, 1u32)
         let e_before: i64 = st.energy
         let r_bk: StaffActionResult = on_staff_item_action(k_staff, mut st, 1u32, true, anchors.view_of(), obelisks.view_of(), false, 105u64)
         assert r_bk.status == .Blinked && r_bk.energy_consumed > 0i64 && st.energy == e_before - r_bk.energy_consumed
@@ -729,8 +729,8 @@ test "staff_of_travelling_aim_cone_los_teleport_and_blink" {
         assert r_wall.status == .UnsafeDestination
 
         // Clearing wall with 0 FE rejects InsufficientEnergy.
-        marrow.World.set_block(0i32, 0i32, 66i32, 30i32, 0u32)
-        marrow.World.set_block(0i32, 0i32, 67i32, 30i32, 0u32)
+        marrow.WorldWrite.set_block(0i32, 0i32, 66i32, 30i32, 0u32)
+        marrow.WorldWrite.set_block(0i32, 0i32, 67i32, 30i32, 0u32)
         st.energy = 0i64
         let r_fe: StaffActionResult = staff_blink(mut st, 1u32, empty_obs, 120u64)
         assert r_fe.status == .InsufficientEnergy

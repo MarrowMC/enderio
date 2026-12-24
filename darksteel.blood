@@ -1046,7 +1046,7 @@ pub fn apply_darksteel_movement_world(
     cur_vx: f32,
     cur_vy: f32,
     cur_vz: f32,
-) -> GlideStepResult needs { marrow.World } {
+) -> GlideStepResult needs { marrow.WorldRead, marrow.WorldWrite } {
     let g: GlideStepResult = step_darksteel_glider(
         chest, glider_active, on_ground, sprinting, yaw_deg, cur_vx, cur_vy, cur_vz,
     )
@@ -1061,7 +1061,7 @@ pub fn apply_darksteel_movement_world(
     } else {
         0u32
     }
-    let _: bool = marrow.World.player_set_move(player_id, flags, 0.05f32, walk_mult, step_h, g.vx, g.vy, g.vz)
+    let _: bool = marrow.WorldWrite.player_set_move(player_id, flags, 0.05f32, walk_mult, step_h, g.vx, g.vy, g.vz)
     g
 }
 
@@ -1115,18 +1115,18 @@ pub fn tick_darksteel_night_vision_world(
     player_id: u32,
     mut nv: NightVisionState,
     mut helm: DarkSteelItem,
-) -> i64 needs { marrow.World } {
+) -> i64 needs { marrow.WorldRead, marrow.WorldWrite } {
     let was_active: bool = nv.active
     let drained: i64 = tick_darksteel_night_vision(mut nv, mut helm)
     if nv.active {
-        let _: bool = marrow.World.player_effect(
+        let _: bool = marrow.WorldWrite.player_effect(
             player_id,
             DS_EFFECT_NIGHT_VISION,
             0u8,
             DS_NIGHT_VISION_DURATION_TICKS,
         )
     } else if was_active {
-        let _: bool = marrow.World.player_effect(player_id, DS_EFFECT_NIGHT_VISION, 0u8, 0i32)
+        let _: bool = marrow.WorldWrite.player_effect(player_id, DS_EFFECT_NIGHT_VISION, 0u8, 0i32)
     }
     drained
 }
@@ -1839,7 +1839,7 @@ pub fn coordinate_selector_raycast(
     dir: marrow.Vec3d,
     label: str,
     has_paper: bool,
-) -> Option<LocationPrintout> needs { marrow.World } {
+) -> Option<LocationPrintout> needs { marrow.WorldRead, marrow.WorldWrite } {
     if !has_paper
         || !std.f64.is_finite(eye.x)
         || !std.f64.is_finite(eye.y)
@@ -1854,7 +1854,7 @@ pub fn coordinate_selector_raycast(
     if lbl.len() > LOCATION_PRINTOUT_MAX_LABEL_BYTES {
         return .None
     }
-    match marrow.World.raycast(dim, eye, dir, COORDINATE_SELECTOR_MAX_RANGE) {
+    match marrow.WorldRead.raycast(dim, eye, dir, COORDINATE_SELECTOR_MAX_RANGE) {
         .Some(hit) => .Some(LocationPrintout.new(dim, hit.x, hit.y, hit.z, label)),
         .None => .None,
     }

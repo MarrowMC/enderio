@@ -1,6 +1,6 @@
 namespace enderio
 
-// Unit and `marrow.SimHostV2` integration tests for `render_live.blood`.
+// Unit and `marrow.SimHost` integration tests for `render_live.blood`.
 
 priv fn erw_t_approx_f32(a: f32, b: f32, eps: f32) -> bool {
     std.f32.abs(a - b) <= eps
@@ -175,7 +175,7 @@ test "erw_bundles_cache_dirty_gen_on_conn_facade_and_io_changes" {
     defer marrow.sim_close(move sim)
 
     // Frame 1: builds and registers the 4-in-1 bundle once.
-    let r1: EioRenderStats = provide { marrow.SimHostV2(sim) } {
+    let r1: EioRenderStats = provide { marrow.SimHost(sim) } {
         eio_submit_world_render(mut cache, st, atlas, frame)
     }
     assert r1.bundles_visible == 1u32
@@ -192,7 +192,7 @@ test "erw_bundles_cache_dirty_gen_on_conn_facade_and_io_changes" {
 
     // Frame 2: unchanged state -> 0 rebuilds, 0 new mesh registrations, same dirty_gen.
     marrow.sim_advance_frame(sim)
-    let r2: EioRenderStats = provide { marrow.SimHostV2(sim) } {
+    let r2: EioRenderStats = provide { marrow.SimHost(sim) } {
         eio_submit_world_render(mut cache, st, atlas, frame)
     }
     assert r2.bundles_visible == 1u32
@@ -206,7 +206,7 @@ test "erw_bundles_cache_dirty_gen_on_conn_facade_and_io_changes" {
     let _ = ConduitWorld.add_conduit(mut st.conduits, 0i32, p1, COND_ENERGY, COND_TIER_BASIC)
     let _ = ConduitWorld.rebuild_if_dirty(mut st.conduits)
     marrow.sim_advance_frame(sim)
-    let r3: EioRenderStats = provide { marrow.SimHostV2(sim) } {
+    let r3: EioRenderStats = provide { marrow.SimHost(sim) } {
         eio_submit_world_render(mut cache, st, atlas, frame)
     }
     assert r3.bundles_visible == 2u32
@@ -229,7 +229,7 @@ test "erw_bundles_cache_dirty_gen_on_conn_facade_and_io_changes" {
     assert ConduitWorld.set_endpoint(mut st.conduits, b0, ep)
     let _ = ConduitWorld.rebuild_if_dirty(mut st.conduits)
     marrow.sim_advance_frame(sim)
-    let r4: EioRenderStats = provide { marrow.SimHostV2(sim) } {
+    let r4: EioRenderStats = provide { marrow.SimHost(sim) } {
         eio_submit_world_render(mut cache, st, atlas, frame)
     }
     assert r4.bundle_rebuilds == 1u32
@@ -240,7 +240,7 @@ test "erw_bundles_cache_dirty_gen_on_conn_facade_and_io_changes" {
     ep.mode = EP_MODE_OUT
     assert ConduitWorld.set_endpoint(mut st.conduits, b0, ep)
     marrow.sim_advance_frame(sim)
-    let r5: EioRenderStats = provide { marrow.SimHostV2(sim) } {
+    let r5: EioRenderStats = provide { marrow.SimHost(sim) } {
         eio_submit_world_render(mut cache, st, atlas, frame)
     }
     assert r5.bundle_rebuilds == 1u32
@@ -250,7 +250,7 @@ test "erw_bundles_cache_dirty_gen_on_conn_facade_and_io_changes" {
     let gen_before: u64 = EioRenderCache.bundle_dirty_gen(cache, 0i32, p0) ?? 0u64
     EioRenderCache.clear_gpu_handles(mut cache)
     marrow.sim_advance_frame(sim)
-    let r6: EioRenderStats = provide { marrow.SimHostV2(sim) } {
+    let r6: EioRenderStats = provide { marrow.SimHost(sim) } {
         eio_submit_world_render(mut cache, st, atlas, frame)
     }
     assert r6.bundle_rebuilds == 0u32
@@ -260,7 +260,7 @@ test "erw_bundles_cache_dirty_gen_on_conn_facade_and_io_changes" {
     // Frame 7: applying a facade on p0 bumps p0 dirty_gen to 5 (p1 untouched).
     assert ConduitWorld.set_facade(mut st.conduits, 0i32, p0, 1u16, FACADE_FLAG_STANDARD)
     marrow.sim_advance_frame(sim)
-    let r7: EioRenderStats = provide { marrow.SimHostV2(sim) } {
+    let r7: EioRenderStats = provide { marrow.SimHost(sim) } {
         eio_submit_world_render(mut cache, st, atlas, frame)
     }
     assert r7.bundle_rebuilds == 1u32
@@ -270,7 +270,7 @@ test "erw_bundles_cache_dirty_gen_on_conn_facade_and_io_changes" {
     // Frame 8: invalidate_all rebuilds both bundles; unloading chunk drops visibility to 0.
     EioRenderCache.invalidate_all(mut cache)
     marrow.sim_advance_frame(sim)
-    let r8: EioRenderStats = provide { marrow.SimHostV2(sim) } {
+    let r8: EioRenderStats = provide { marrow.SimHost(sim) } {
         eio_submit_world_render(mut cache, st, atlas, frame)
     }
     assert r8.bundle_rebuilds == 2u32
@@ -278,7 +278,7 @@ test "erw_bundles_cache_dirty_gen_on_conn_facade_and_io_changes" {
 
     ConduitWorld.on_chunk_loaded(mut st.conduits, 0i32, 0i32, 0i32, false)
     marrow.sim_advance_frame(sim)
-    let r9: EioRenderStats = provide { marrow.SimHostV2(sim) } {
+    let r9: EioRenderStats = provide { marrow.SimHost(sim) } {
         eio_submit_world_render(mut cache, st, atlas, frame)
     }
     assert r9.bundles_visible == 0u32 && r9.opaque_instances == 0u32
@@ -321,7 +321,7 @@ test "erw_yeta_wrench_filter_hide_and_dim_alpha" {
 
     // HideOthers (energy only): facade hidden, p_mix keeps energy + collar/IO, p_fluid omitted.
     let f_hide: EioRenderFrame = EioRenderFrame.with_yeta(move base, COND_BIT_ENERGY, .HideOthers)
-    let rh: EioRenderStats = provide { marrow.SimHostV2(sim) } {
+    let rh: EioRenderStats = provide { marrow.SimHost(sim) } {
         eio_submit_world_render(mut cache, st, atlas, f_hide)
     }
     assert rh.bundles_visible == 2u32
@@ -337,7 +337,7 @@ test "erw_yeta_wrench_filter_hide_and_dim_alpha" {
     marrow.sim_advance_frame(sim)
     let f_dim: EioRenderFrame = EioRenderFrame.with_yeta(move f_hide, COND_BIT_ENERGY, .DimOthers)
     f_dim.yeta_dim_alpha = 0x33u8
-    let rd: EioRenderStats = provide { marrow.SimHostV2(sim) } {
+    let rd: EioRenderStats = provide { marrow.SimHost(sim) } {
         eio_submit_world_render(mut cache, st, atlas, f_dim)
     }
     assert rd.opaque_instances == 1u32
@@ -381,7 +381,7 @@ test "erw_painted_facades_route_to_opaque_cutout_and_translucent_buckets" {
     let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
     defer marrow.sim_close(move sim)
 
-    let r: EioRenderStats = provide { marrow.SimHostV2(sim) } {
+    let r: EioRenderStats = provide { marrow.SimHost(sim) } {
         eio_submit_world_render(mut cache, st, atlas, frame)
     }
     assert r.bundles_visible == 3u32
@@ -444,7 +444,7 @@ test "erw_capbank_ctm47_cluster_and_live_fill_gauge_rebuild" {
     defer marrow.sim_close(move sim)
 
     // Empty cluster: 5 exposed CTM faces per member (interior east/west culled), 0 gauge bars.
-    let r1: EioRenderStats = provide { marrow.SimHostV2(sim) } {
+    let r1: EioRenderStats = provide { marrow.SimHost(sim) } {
         eio_submit_world_render(mut cache, st, atlas, frame)
     }
     assert r1.capbanks_visible == 2u32
@@ -456,7 +456,7 @@ test "erw_capbank_ctm47_cluster_and_live_fill_gauge_rebuild" {
 
     // Steady-state frame: 0 rebuilds.
     marrow.sim_advance_frame(sim)
-    let r2: EioRenderStats = provide { marrow.SimHostV2(sim) } {
+    let r2: EioRenderStats = provide { marrow.SimHost(sim) } {
         eio_submit_world_render(mut cache, st, atlas, frame)
     }
     assert r2.capbank_rebuilds == 0u32
@@ -465,7 +465,7 @@ test "erw_capbank_ctm47_cluster_and_live_fill_gauge_rebuild" {
     // Charge cluster to 50%: rebuilds both members with 3 exposed horizontal gauge bar quads each (5 + 3 = 8).
     st.world.banks.clusters[ci].energy = st.world.banks.clusters[ci].capacity / 2i64
     marrow.sim_advance_frame(sim)
-    let r3: EioRenderStats = provide { marrow.SimHostV2(sim) } {
+    let r3: EioRenderStats = provide { marrow.SimHost(sim) } {
         eio_submit_world_render(mut cache, st, atlas, frame)
     }
     assert r3.capbank_rebuilds == 2u32
@@ -495,7 +495,7 @@ test "erw_enchanter_book_bobs_and_rotates_and_tanks_render_liquid_and_gas" {
     let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
     defer marrow.sim_close(move sim)
 
-    let r1: EioRenderStats = provide { marrow.SimHostV2(sim) } {
+    let r1: EioRenderStats = provide { marrow.SimHost(sim) } {
         eio_submit_world_render(mut cache, st, atlas, frame)
     }
     assert r1.enchanters_visible == 1u32
@@ -521,7 +521,7 @@ test "erw_enchanter_book_bobs_and_rotates_and_tanks_render_liquid_and_gas" {
     // Advance time: book bobs and rotates smoothly without rebuilding cached mesh.
     marrow.sim_advance_frame(sim)
     frame.time_sec = 0.75f64
-    let r2: EioRenderStats = provide { marrow.SimHostV2(sim) } {
+    let r2: EioRenderStats = provide { marrow.SimHost(sim) } {
         eio_submit_world_render(mut cache, st, atlas, frame)
     }
     assert r2.meshes_registered == 0u32
@@ -572,7 +572,7 @@ test "erw_obelisk_heads_range_boxes_and_vacuum_wireframes" {
     defer marrow.sim_close(move sim)
 
     // Default: 3 floating heads, 0 wireframe boxes.
-    let r1: EioRenderStats = provide { marrow.SimHostV2(sim) } {
+    let r1: EioRenderStats = provide { marrow.SimHost(sim) } {
         eio_submit_world_render(mut cache, st, atlas, frame)
     }
     assert r1.obelisks_visible == 3u32
@@ -588,7 +588,7 @@ test "erw_obelisk_heads_range_boxes_and_vacuum_wireframes" {
     assert EioRenderCache.is_range_visible(cache, ob_pos)
 
     marrow.sim_advance_frame(sim)
-    let r2: EioRenderStats = provide { marrow.SimHostV2(sim) } {
+    let r2: EioRenderStats = provide { marrow.SimHost(sim) } {
         eio_submit_world_render(mut cache, st, atlas, frame)
     }
     assert r2.range_boxes_drawn == 3u32
@@ -600,7 +600,7 @@ test "erw_obelisk_heads_range_boxes_and_vacuum_wireframes" {
     EioRenderCache.set_range_visible(mut cache, ob_pos, false)
     assert !EioRenderCache.is_range_visible(cache, ob_pos)
     marrow.sim_advance_frame(sim)
-    let r3: EioRenderStats = provide { marrow.SimHostV2(sim) } {
+    let r3: EioRenderStats = provide { marrow.SimHost(sim) } {
         eio_submit_world_render(mut cache, st, atlas, frame)
     }
     assert r3.range_boxes_drawn == 2u32
@@ -623,7 +623,7 @@ test "erw_staff_of_travelling_highlight_outline_and_beam" {
     defer marrow.sim_close(move sim)
 
     // Not holding staff -> no highlight, no beam.
-    let r0: EioRenderStats = provide { marrow.SimHostV2(sim) } {
+    let r0: EioRenderStats = provide { marrow.SimHost(sim) } {
         eio_submit_world_render(mut cache, st, atlas, frame)
     }
     assert r0.highlighted_anchor_id == 0u32 && r0.line_segments == 0u32 && r0.beam_segments == 0u32
@@ -633,7 +633,7 @@ test "erw_staff_of_travelling_highlight_outline_and_beam" {
     frame.staff = EioStaffRenderAim.looking(eye, 0.0f64, 0.0f64)
     frame.staff.player_hi = 1u64
     frame.staff.player_lo = 2u64
-    let r1: EioRenderStats = provide { marrow.SimHostV2(sim) } {
+    let r1: EioRenderStats = provide { marrow.SimHost(sim) } {
         eio_submit_world_render(mut cache, st, atlas, frame)
     }
     assert r1.highlighted_anchor_id == 11u32
@@ -689,7 +689,7 @@ test "erw_distance_culling_nonfinite_guards_and_zero_alloc_sig" {
     let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
     defer marrow.sim_close(move sim)
 
-    let r: EioRenderStats = provide { marrow.SimHostV2(sim) } {
+    let r: EioRenderStats = provide { marrow.SimHost(sim) } {
         eio_submit_world_render(mut cache, st, atlas, frame)
     }
     assert r.bundles_visible == 1u32
@@ -703,7 +703,7 @@ test "erw_distance_culling_nonfinite_guards_and_zero_alloc_sig" {
     marrow.sim_advance_frame(sim)
     let bad: EioRenderFrame = move frame
     bad.camera.x = std.f64.NAN
-    let rb: EioRenderStats = provide { marrow.SimHostV2(sim) } {
+    let rb: EioRenderStats = provide { marrow.SimHost(sim) } {
         eio_submit_world_render(mut cache, st, atlas, bad)
     }
     assert rb.mesh_draw_calls == 0u32 && rb.line_segments == 0u32 && rb.beam_segments == 0u32
@@ -712,7 +712,7 @@ test "erw_distance_culling_nonfinite_guards_and_zero_alloc_sig" {
 
     bad.camera.x = 0.0f64
     bad.max_dist = 0.0f64
-    let rz: EioRenderStats = provide { marrow.SimHostV2(sim) } {
+    let rz: EioRenderStats = provide { marrow.SimHost(sim) } {
         eio_submit_world_render(mut cache, st, atlas, bad)
     }
     assert rz.mesh_draw_calls == 0u32
@@ -788,7 +788,7 @@ test "erw_capbank_interior_cull_obelisk_dedup_staff_override_and_atlas_resolve" 
     let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
     defer marrow.sim_close(move sim)
 
-    let r: EioRenderStats = provide { marrow.SimHostV2(sim) } {
+    let r: EioRenderStats = provide { marrow.SimHost(sim) } {
         eio_submit_world_render(mut cache, st, atlas, frame)
     }
     assert r.capbanks_visible == 27u32
@@ -861,7 +861,7 @@ priv fn erw_t_read_counts(c: std.sync.Shared<std.sync.Mutex<ErwGpuCounts>>) -> E
     std.sync.Shared.with_mutex<ErwGpuCounts, ErwGpuCounts>(c, |mut st: ErwGpuCounts| -> ErwGpuCounts { st })
 }
 
-priv layer ErwCountingGpu(c: std.sync.Shared<std.sync.Mutex<ErwGpuCounts>>): marrow.GpuV2 {
+priv layer ErwCountingGpu(c: std.sync.Shared<std.sync.Mutex<ErwGpuCounts>>): marrow.Gpu {
     fn mesh_register(_asset_hash: u64) -> u32 {
         std.sync.Shared.with_mutex<ErwGpuCounts, u32>(c, |mut st: ErwGpuCounts| -> u32 {
             st.register_calls += 1u32
@@ -929,7 +929,7 @@ priv fn erw_t_zero_alloc_submit(
     st: EnderIoModState,
     atlas: EioRenderAtlas,
     frame: EioRenderFrame,
-) -> EioRenderStats needs { marrow.GpuV2 } {
+) -> EioRenderStats needs { marrow.Gpu } {
     eio_submit_world_render(mut cache, st, atlas, frame)
 }
 
@@ -1039,7 +1039,7 @@ test "erw_mesh_upload_v32_flags_refusal_eviction_and_release" {
         assert erw_t_read_counts(counts).bad_uploads == 0u32
     }
 
-    // SimHostV2 check: Yeta ghost upload and release_gpu_handles emptying mesh_uploads.
+    // SimHost check: Yeta ghost upload and release_gpu_handles emptying mesh_uploads.
     let sim = marrow.sim_new()
     defer marrow.sim_close(move sim)
     let scache: EioRenderCache = EioRenderCache.new()
@@ -1048,7 +1048,7 @@ test "erw_mesh_upload_v32_flags_refusal_eviction_and_release" {
     let _ = ConduitWorld.add_conduit(mut st.conduits, 0i32, p_y, COND_ITEM, COND_TIER_BASIC)
     let yframe: EioRenderFrame = EioRenderFrame.new(0i32, 0.0f64, 65.0f64, 8.0f64)
         .with_yeta(COND_BIT_ENERGY, .DimOthers)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         let _: EioRenderStats = eio_submit_world_render(mut scache, st, atlas, yframe)
         let (uc, uok): (u64, bool) = erw_t_sim_uploads_check(sim)
         assert uc > 0u64 && uok
@@ -1147,7 +1147,7 @@ test "erw_atlas_manifest_parse_clot_load_and_distinct_strand_uvs" {
     let frame: EioRenderFrame = EioRenderFrame.new(0i32, 1.0f64, 65.0f64, 4.0f64)
     let sim = marrow.sim_new()
     defer marrow.sim_close(move sim)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         let _: EioRenderStats = eio_submit_world_render(mut cache, st, atlas, frame)
     }
     let .Some(ei_e) = EioRenderCache.find_bundle_entry(cache, 0i32, pe) else { assert false; return }
@@ -1209,7 +1209,7 @@ test "erw_bundle_sig_and_cache_invalidate_on_strand_uv_reload" {
     assert sig_a != sig_b
 
     let cache: EioRenderCache = EioRenderCache.new()
-    provide { marrow.GpuV2 = ErwCountingGpu(counts) } {
+    provide { marrow.Gpu = ErwCountingGpu(counts) } {
         // Warm both far and near bundles (plus obelisk head) under `atlas_a`.
         let _ = eio_submit_world_render(mut cache, st, atlas_a, f_far)
         let _ = eio_submit_world_render(mut cache, st, atlas_a, f_near)
@@ -1248,7 +1248,7 @@ test "erw_sync_render_atlas_from_assets_load_noop_reload_and_corrupt" {
     let fb: mesh.SpriteUv = mesh.SpriteUv.full()
 
     // Missing manifest leaves atlas untouched and returns false.
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert !eio_sync_render_atlas_from_assets(mut atlas, mut cache, mut last_hash, fb)
         assert last_hash == 0u64
     }
@@ -1258,7 +1258,7 @@ test "erw_sync_render_atlas_from_assets_load_noop_reload_and_corrupt" {
     ConduitWorld.on_chunk_loaded(mut st.conduits, 0i32, 0i32, 0i32, true)
     let _ = ConduitWorld.add_conduit(mut st.conduits, 0i32, graph.pack_pos(0i32, 64i32, 0i32), COND_ENERGY, COND_TIER_BASIC)
     let _ = ConduitWorld.rebuild_if_dirty(mut st.conduits)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         let _ = eio_submit_world_render(mut cache, st, atlas, EioRenderFrame.new(0i32, 0.5f64, 65.0f64, 4.0f64))
     }
     let sig_warm: u64 = cache.bundles[0u64].state_sig
@@ -1266,7 +1266,7 @@ test "erw_sync_render_atlas_from_assets_load_noop_reload_and_corrupt" {
 
     let m1: str = "{\"width\":256,\"height\":256,\"sprites\":[{\"path\":\"assets/enderio/textures/block/conduit/energy.png\",\"x\":0,\"y\":0,\"w\":64,\"h\":64}]}"
     erw_t_stage_sim_asset(sim, EIO_ATLAS_MANIFEST_PATH, m1)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert eio_sync_render_atlas_from_assets(mut atlas, mut cache, mut last_hash, fb)
         assert last_hash != 0u64
         assert atlas.conduits.conduits.energy[0u64].u1 == 0.25f32
@@ -1283,7 +1283,7 @@ test "erw_sync_render_atlas_from_assets_load_noop_reload_and_corrupt" {
 
     // Whitespace-only change updates manifest hash without invalidating cache.
     erw_t_stage_sim_asset(sim, EIO_ATLAS_MANIFEST_PATH, "  ${m1}  ")
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         let h1: u64 = last_hash
         assert !eio_sync_render_atlas_from_assets(mut atlas, mut cache, mut last_hash, fb)
         assert last_hash != h1
@@ -1293,7 +1293,7 @@ test "erw_sync_render_atlas_from_assets_load_noop_reload_and_corrupt" {
     // Corrupt manifest is rejected without overwriting valid atlas or invalidating cache.
     let h_good: u64 = last_hash
     erw_t_stage_sim_asset(sim, EIO_ATLAS_MANIFEST_PATH, "{corrupt")
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert !eio_sync_render_atlas_from_assets(mut atlas, mut cache, mut last_hash, fb)
         assert last_hash == h_good
         assert atlas.conduits.conduits.energy[0u64].u1 == 0.25f32
@@ -1303,7 +1303,7 @@ test "erw_sync_render_atlas_from_assets_load_noop_reload_and_corrupt" {
     // Reload with shifted UV invalidates cache and preserves `mmdl`.
     let m2: str = "{\"width\":256,\"height\":256,\"sprites\":[{\"path\":\"assets/enderio/textures/block/conduit/energy.png\",\"x\":128,\"y\":0,\"w\":64,\"h\":64}]}"
     erw_t_stage_sim_asset(sim, EIO_ATLAS_MANIFEST_PATH, m2)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert eio_sync_render_atlas_from_assets(mut atlas, mut cache, mut last_hash, fb)
         assert atlas.conduits.conduits.energy[0u64].u0 == 0.5f32 && atlas.conduits.conduits.energy[0u64].u1 == 0.75f32
         assert atlas.mmdl.len() == 2u64 && atlas.mmdl[0u64] == 0xABu8 && atlas.mmdl[1u64] == 0xCDu8
@@ -1351,7 +1351,7 @@ test "erw_manifest_rejects_non_array_sections_and_preserves_good_atlas" {
 
     let good: str = "{\"width\":256,\"height\":256,\"sprites\":[{\"path\":\"assets/enderio/textures/block/conduit/energy.png\",\"x\":0,\"y\":0,\"w\":64,\"h\":64}]}"
     erw_t_stage_sim_asset(sim, EIO_ATLAS_MANIFEST_PATH, good)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert eio_sync_render_atlas_from_assets(mut atlas, mut cache, mut last_hash, fb)
         let _ = eio_submit_world_render(mut cache, st, atlas, EioRenderFrame.new(0i32, 0.5f64, 65.0f64, 4.0f64))
     }
@@ -1368,7 +1368,7 @@ test "erw_manifest_rejects_non_array_sections_and_preserves_good_atlas" {
     let i: u64 = 0u64
     while i < 4u64 {
         erw_t_stage_sim_asset(sim, EIO_ATLAS_MANIFEST_PATH, bad_list[i])
-        provide { marrow.SimHostV2(sim) } {
+        provide { marrow.SimHost(sim) } {
             assert !eio_sync_render_atlas_from_assets(mut atlas, mut cache, mut last_hash, fb)
         }
         assert last_hash == h_good
@@ -1381,7 +1381,7 @@ test "erw_manifest_rejects_non_array_sections_and_preserves_good_atlas" {
     // Valid reload after rejected malformed reloads still applies.
     let next_m: str = "{\"width\":256,\"height\":256,\"sprites\":[{\"path\":\"assets/enderio/textures/block/conduit/energy.png\",\"x\":64,\"y\":0,\"w\":64,\"h\":64}]}"
     erw_t_stage_sim_asset(sim, EIO_ATLAS_MANIFEST_PATH, next_m)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert eio_sync_render_atlas_from_assets(mut atlas, mut cache, mut last_hash, fb)
         assert atlas.conduits.conduits.energy[0u64].u0 == 0.25f32
         assert cache.bundles[0u64].state_sig == 0u64
@@ -1404,7 +1404,7 @@ test "erw_sync_fallback_change_updates_missing_connector_with_same_manifest" {
     let fb1: mesh.SpriteUv = mesh.SpriteUv.new(0.0f32, 0.0f32, 1.0f32, 1.0f32)
     let fb2: mesh.SpriteUv = mesh.SpriteUv.new(0.5f32, 0.5f32, 1.0f32, 1.0f32)
     erw_t_stage_sim_asset(sim, EIO_ATLAS_MANIFEST_PATH, m_no_conn)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert eio_sync_render_atlas_from_assets(mut atlas, mut cache, mut last_hash, fb1)
         assert atlas.conduits.connector.u0 == 0.0f32
         let _ = eio_submit_world_render(mut cache, st, atlas, EioRenderFrame.new(0i32, 0.5f64, 65.0f64, 4.0f64))
@@ -1414,7 +1414,7 @@ test "erw_sync_fallback_change_updates_missing_connector_with_same_manifest" {
     assert sig1 != 0u64
 
     // Same manifest bytes + saved hash, but new fallback rectangle must update connector and invalidate.
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert eio_sync_render_atlas_from_assets(mut atlas, mut cache, mut last_hash, fb2)
         assert atlas.conduits.connector.u0 == 0.5f32 && atlas.conduits.connector.v0 == 0.5f32
         assert atlas.conduits.conduits.fallback.u0 == 0.5f32
@@ -1450,7 +1450,7 @@ test "erw_sync_prefers_mod_manifest_path_and_ignores_foreign_shared_manifest" {
 
     // Foreign manifest on the shared path must not latch `last_hash` or alter `atlas`.
     erw_t_stage_sim_asset(sim, EIO_ATLAS_MANIFEST_PATH, foreign)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert !eio_sync_render_atlas_from_assets(mut atlas, mut cache, mut last_hash, fb)
         assert last_hash == 0u64
         assert atlas.conduits.conduits.energy[0u64].u1 == 1.0f32
@@ -1458,7 +1458,7 @@ test "erw_sync_prefers_mod_manifest_path_and_ignores_foreign_shared_manifest" {
 
     // Mod-scoped manifest wins over the foreign shared manifest and tracks subsequent reloads.
     erw_t_stage_sim_asset(sim, EIO_MOD_ATLAS_MANIFEST_PATH, eio_a)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert eio_sync_render_atlas_from_assets(mut atlas, mut cache, mut last_hash, fb)
         assert atlas.conduits.conduits.energy[0u64].u1 == 0.25f32
     }
@@ -1467,13 +1467,13 @@ test "erw_sync_prefers_mod_manifest_path_and_ignores_foreign_shared_manifest" {
     // Present invalid mod-scoped manifest does NOT fall back to a valid shared manifest.
     erw_t_stage_sim_asset(sim, EIO_ATLAS_MANIFEST_PATH, eio_b)
     erw_t_stage_sim_asset(sim, EIO_MOD_ATLAS_MANIFEST_PATH, "")
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert !eio_sync_render_atlas_from_assets(mut atlas, mut cache, mut last_hash, fb)
         assert last_hash == h_a
         assert atlas.conduits.conduits.energy[0u64].u1 == 0.25f32
     }
     erw_t_stage_sim_asset(sim, EIO_MOD_ATLAS_MANIFEST_PATH, "{\"sprites\":{}}")
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert !eio_sync_render_atlas_from_assets(mut atlas, mut cache, mut last_hash, fb)
         assert last_hash == h_a
         assert atlas.conduits.conduits.energy[0u64].u1 == 0.25f32
@@ -1482,7 +1482,7 @@ test "erw_sync_prefers_mod_manifest_path_and_ignores_foreign_shared_manifest" {
     // Updating mod-scoped manifest reloads even while shared manifest holds another mod.
     erw_t_stage_sim_asset(sim, EIO_ATLAS_MANIFEST_PATH, foreign)
     erw_t_stage_sim_asset(sim, EIO_MOD_ATLAS_MANIFEST_PATH, eio_b)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert eio_sync_render_atlas_from_assets(mut atlas, mut cache, mut last_hash, fb)
         assert atlas.conduits.conduits.energy[0u64].u0 == 0.5f32 && atlas.conduits.conduits.energy[0u64].u1 == 0.75f32
     }
@@ -1490,7 +1490,7 @@ test "erw_sync_prefers_mod_manifest_path_and_ignores_foreign_shared_manifest" {
 
     // Removing mod-scoped manifest falls back to shared, still rejecting foreign-only manifest.
     erw_t_remove_sim_asset(sim, EIO_MOD_ATLAS_MANIFEST_PATH)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert !eio_sync_render_atlas_from_assets(mut atlas, mut cache, mut last_hash, fb)
         assert last_hash == h_b
         assert atlas.conduits.conduits.energy[0u64].u0 == 0.5f32
@@ -1498,7 +1498,7 @@ test "erw_sync_prefers_mod_manifest_path_and_ignores_foreign_shared_manifest" {
 
     // Shared manifest containing a standalone `enderio` sprite IS accepted.
     erw_t_stage_sim_asset(sim, EIO_ATLAS_MANIFEST_PATH, eio_st)
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert eio_sync_render_atlas_from_assets(mut atlas, mut cache, mut last_hash, fb)
         assert erw_t_approx_f32(atlas.conduits.conduits.item[0u64].v1, 0.05f32, 0.0001f32)
     }
@@ -1580,7 +1580,7 @@ test "erw_texture_identity_lookup_page_move_and_draw_binding" {
     let px_b: [u8; 4] = [0u8, 255u8, 0u8, 255u8]
     let px_c: [u8; 4] = [0u8, 0u8, 255u8, 255u8]
     let px_d: [u8; 4] = [255u8, 255u8, 0u8, 255u8]
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         let t_item: u32 = EioRenderCache.upload_texture_rgba8(mut cache, tex_item, 1u32, 1u32, px_a, marrow.TEX_FLAG_NEAREST)
         let t_ef: u32 = EioRenderCache.upload_texture_rgba8(mut cache, tex_ef, 1u32, 1u32, px_b, marrow.TEX_FLAG_NEAREST)
         let t_p0: u32 = EioRenderCache.upload_texture_rgba8(mut cache, tex_p0, 1u32, 1u32, px_c, marrow.TEX_FLAG_NEAREST)
@@ -1654,7 +1654,7 @@ test "erw_texture_identity_lookup_page_move_and_draw_binding" {
     EioRenderCache.set_texture_binding(mut wcache, tex_item, 11u32)
     EioRenderCache.set_texture_binding(mut wcache, tex_ef, 12u32)
     EioRenderCache.set_texture_binding(mut wcache, tex_p0, 13u32)
-    provide { marrow.GpuV2 = ErwCountingGpu(counts) } {
+    provide { marrow.Gpu = ErwCountingGpu(counts) } {
         let _ = eio_submit_world_render(mut wcache, st, atlas0, frame)
         let c1: ErwGpuCounts = erw_t_read_counts(counts)
         assert c1.set_tex_calls > 0u32
@@ -1668,7 +1668,7 @@ test "erw_texture_identity_lookup_page_move_and_draw_binding" {
     let ucache: EioRenderCache = EioRenderCache.new()
     let usim = marrow.sim_new()
     defer marrow.sim_close(move usim)
-    provide { marrow.SimHostV2(usim) } {
+    provide { marrow.SimHost(usim) } {
         let _ = eio_submit_world_render(mut ucache, st, atlas0, frame)
     }
     let .Some(ui_item) = EioRenderCache.find_bundle_entry(ucache, 0i32, p_item) else { assert false; return }
@@ -1716,7 +1716,7 @@ test "erw_capbank_enchanter_and_facade_split_and_invalidate_by_texture" {
     defer marrow.sim_close(move sim)
     let cache: EioRenderCache = EioRenderCache.new()
     let px: [u8; 4] = [255u8, 255u8, 255u8, 255u8]
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         let t0: u32 = EioRenderCache.upload_texture_rgba8(mut cache, tex_p0, 1u32, 1u32, px, marrow.TEX_FLAG_NEAREST)
         let t1: u32 = EioRenderCache.upload_texture_rgba8(mut cache, tex_p1, 1u32, 1u32, px, marrow.TEX_FLAG_NEAREST)
         let _ = eio_submit_world_render(mut cache, st, atlas, frame)
@@ -1840,7 +1840,7 @@ test "erw_conduit_subrect_uvs_and_live_atlas_texture_upload_lifecycle" {
         st_m.save_blobs.insert(EIO_SAVE_KEY_RENDER_CAM, move cv)
     })
 
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         on_init()
         assert on_block_place()
         let d1: u32 = on_world_render_instanced()
@@ -1859,7 +1859,7 @@ test "erw_conduit_subrect_uvs_and_live_atlas_texture_upload_lifecycle" {
         while i < 80u64 { ev_v.push(ev_buf[i]); i += 1u64 }
         st_m.save_blobs.insert(EIO_SAVE_KEY_BLOCK_EVENT, move ev_v)
     })
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         assert on_block_place()
         assert on_world_render_instanced() > 0u32
         assert marrow.sim_live_custom_tex_count(sim) == 2u32
@@ -1892,7 +1892,7 @@ test "erw_oversized_atlas_page_promotes_conduit_sprites_to_standalone" {
     erw_t_stage_sim_bytes(sim, "assets/enderio/textures/block/unused_decor.png", png1.view_of())
 
     let cache: EioRenderCache = EioRenderCache.new()
-    provide { marrow.SimHostV2(sim) } {
+    provide { marrow.SimHost(sim) } {
         let uploaded: u32 = eio_upload_atlas_textures_from_assets(atlas, mut cache)
         // Uploads only the 3 canonical resolved textures; skips unused_decor from oversized page.
         assert uploaded == 3u32

@@ -1,6 +1,6 @@
 namespace enderio
 
-// Authentic Minecraft-native `marrow.UiV2` renderer for all 26 Ender IO screens
+// Authentic Minecraft-native `marrow.Ui` renderer for all 26 Ender IO screens
 // (`0..=25`) plus auxiliary screen helpers (`Vat`, `SoulEngine`, `Drain`).
 //
 // Visual contract:
@@ -8,7 +8,7 @@ namespace enderio
 //   `kit_vanilla.snap_rect`) and sharp `0 px` corners (`radius_px = 0u8`).
 // - 9-slice classic stone (`#C6C6C6`) and dark-slate (`#2B2D32`) beveled panels
 //   with recessed inset wells and `Mojangles` hard 1 px drop shadows.
-// - Real `kit_vanilla.mc_slot_sdk` (`marrow.UiV2.slot_ex`) slots with capacitor
+// - Real `kit_vanilla.mc_slot_sdk` (`marrow.Ui.slot_ex`) slots with capacitor
 //   icon tint, green ghost drop-target highlights, and all 36 player inventory
 //   slots (27 main + 9 hotbar).
 // - Shared machine chrome: title, vertical recessed FE bar (`FE / max FE` hover
@@ -785,14 +785,14 @@ priv fn egs_solid_style(rgba: u32) -> marrow.SurfaceStyle {
     }
 }
 
-priv fn egs_fill(r: marrow.Rect, rgba: u32) needs { marrow.UiV2 } {
+priv fn egs_fill(r: marrow.Rect, rgba: u32) needs { marrow.Ui } {
     let sr: marrow.Rect = kit_vanilla.snap_rect(r)
     if sr.w > 0.0f32 && sr.h > 0.0f32 {
-        marrow.UiV2.surface(sr, egs_solid_style(rgba))
+        marrow.Ui.surface(sr, egs_solid_style(rgba))
     }
 }
 
-priv fn egs_frame_1px(r: marrow.Rect, rgba: u32) needs { marrow.UiV2 } {
+priv fn egs_frame_1px(r: marrow.Rect, rgba: u32) needs { marrow.Ui } {
     let sr: marrow.Rect = kit_vanilla.snap_rect(r)
     if sr.w < 2.0f32 || sr.h < 2.0f32 {
         egs_fill(sr, rgba)
@@ -804,7 +804,7 @@ priv fn egs_frame_1px(r: marrow.Rect, rgba: u32) needs { marrow.UiV2 } {
     egs_fill(marrow.rect(sr.x + sr.w - 1.0f32, sr.y + 1.0f32, 1.0f32, sr.h - 2.0f32), rgba)
 }
 
-priv fn egs_bevel_panel(dark: bool, r: marrow.Rect) needs { marrow.UiV2 } {
+priv fn egs_bevel_panel(dark: bool, r: marrow.Rect) needs { marrow.Ui } {
     let sr: marrow.Rect = kit_vanilla.snap_rect(r)
     if sr.w < 6.0f32 || sr.h < 6.0f32 {
         return
@@ -824,7 +824,7 @@ priv fn egs_bevel_panel(dark: bool, r: marrow.Rect) needs { marrow.UiV2 } {
     egs_fill(marrow.rect(sr.x + sr.w - 3.0f32, sr.y + 2.0f32, 2.0f32, sr.h - 5.0f32), lo)
 }
 
-priv fn egs_recessed_well(dark: bool, r: marrow.Rect) needs { marrow.UiV2 } {
+priv fn egs_recessed_well(dark: bool, r: marrow.Rect) needs { marrow.Ui } {
     let sr: marrow.Rect = kit_vanilla.snap_rect(r)
     if sr.w < 4.0f32 || sr.h < 4.0f32 {
         return
@@ -839,39 +839,39 @@ priv fn egs_recessed_well(dark: bool, r: marrow.Rect) needs { marrow.UiV2 } {
     egs_fill(marrow.rect(sr.x + sr.w - 1.0f32, sr.y + 1.0f32, 1.0f32, sr.h - 2.0f32), lo)
 }
 
-priv fn egs_text(dark: bool, id: str, content_str: str, x: f32, y: f32) needs { marrow.UiV2 } {
+priv fn egs_text(dark: bool, id: str, content_str: str, x: f32, y: f32) needs { marrow.Ui } {
     let col: u32 = if dark { EGS_COL_INK_DARK } else { EGS_COL_INK_LIGHT }
     let flags: u8 = if dark { marrow.GLYPH_FLAG_SHADOW } else { 0u8 }
     let eff: u8 = if id.len() == 0u64 { flags | marrow.GLYPH_FLAG_NO_NODE } else { flags }
-    marrow.UiV2.glyph_run(id, content_str, kit_vanilla.snap_px(x), kit_vanilla.snap_px(y), 0u8, 1.0f32, col, eff)
+    marrow.Ui.glyph_run(id, content_str, kit_vanilla.snap_px(x), kit_vanilla.snap_px(y), 0u8, 1.0f32, col, eff)
 }
 
-priv fn egs_text_muted(dark: bool, id: str, content_str: str, x: f32, y: f32) needs { marrow.UiV2 } {
+priv fn egs_text_muted(dark: bool, id: str, content_str: str, x: f32, y: f32) needs { marrow.Ui } {
     let col: u32 = if dark { EGS_COL_MUTED_DARK } else { EGS_COL_MUTED_LIGHT }
     let flags: u8 = if dark { marrow.GLYPH_FLAG_SHADOW } else { 0u8 }
     let eff: u8 = if id.len() == 0u64 { flags | marrow.GLYPH_FLAG_NO_NODE } else { flags }
-    marrow.UiV2.glyph_run(id, content_str, kit_vanilla.snap_px(x), kit_vanilla.snap_px(y), 0u8, 1.0f32, col, eff)
+    marrow.Ui.glyph_run(id, content_str, kit_vanilla.snap_px(x), kit_vanilla.snap_px(y), 0u8, 1.0f32, col, eff)
 }
 
-priv fn egs_text_centered(dark: bool, id: str, content_str: str, cx: f32, y: f32, col_override: u32, shadow: bool) needs { marrow.UiV2 } {
+priv fn egs_text_centered(dark: bool, id: str, content_str: str, cx: f32, y: f32, col_override: u32, shadow: bool) needs { marrow.Ui } {
     let flags: u8 = if shadow { marrow.GLYPH_FLAG_SHADOW } else { 0u8 }
-    let w: f32 = marrow.UiV2.measure_text(content_str, 0u8, 1.0f32, flags)
+    let w: f32 = marrow.Ui.measure_text(content_str, 0u8, 1.0f32, flags)
     let x: f32 = kit_vanilla.snap_px(cx - w * 0.5f32)
     let col: u32 = if col_override != 0u32 { col_override } else if dark { EGS_COL_INK_DARK } else { EGS_COL_INK_LIGHT }
     let eff: u8 = if id.len() == 0u64 { flags | marrow.GLYPH_FLAG_NO_NODE } else { flags }
-    marrow.UiV2.glyph_run(id, content_str, x, kit_vanilla.snap_px(y), 0u8, 1.0f32, col, eff)
+    marrow.Ui.glyph_run(id, content_str, x, kit_vanilla.snap_px(y), 0u8, 1.0f32, col, eff)
 }
 
 priv fn egs_is_dark_theme(th: kit_vanilla.VanillaTheme) -> bool {
     th.mode == theme.ThemeMode.Dark || th.mode == theme.ThemeMode.HighContrast
 }
 
-priv fn egs_line_h() -> f32 needs { marrow.UiV2 } {
-    let h: f32 = marrow.UiV2.line_height(0u8, 1.0f32)
+priv fn egs_line_h() -> f32 needs { marrow.Ui } {
+    let h: f32 = marrow.Ui.line_height(0u8, 1.0f32)
     if std.f32.is_finite(h) && h > 0.0f32 { h } else { 9.0f32 }
 }
 
-priv fn egs_draw_backdrop(vw: f32, vh: f32) needs { marrow.UiV2 } {
+priv fn egs_draw_backdrop(vw: f32, vh: f32) needs { marrow.Ui } {
     if !std.f32.is_finite(vw) || !std.f32.is_finite(vh) || !(vw > 0.0f32) || !(vh > 0.0f32) {
         return
     }
@@ -880,8 +880,8 @@ priv fn egs_draw_backdrop(vw: f32, vh: f32) needs { marrow.UiV2 } {
     if !(sw > 0.0f32) || !(sh > 0.0f32) {
         return
     }
-    marrow.UiV2.push_layer(marrow.UiLayer.Bg)
-    marrow.UiV2.surface(
+    marrow.Ui.push_layer(marrow.UiLayer.Bg)
+    marrow.Ui.surface(
         marrow.rect(0.0f32, 0.0f32, sw, sh),
         marrow.SurfaceStyle {
             mode: marrow.SURF_SOLID_RECT
@@ -894,11 +894,11 @@ priv fn egs_draw_backdrop(vw: f32, vh: f32) needs { marrow.UiV2 } {
             flags: 0u8
         },
     )
-    marrow.UiV2.pop_layer()
+    marrow.Ui.pop_layer()
 }
 
-priv fn egs_draw_backdrop_viewport() needs { marrow.UiV2 } {
-    let (vw, vh): (f32, f32) = marrow.UiV2.viewport()
+priv fn egs_draw_backdrop_viewport() needs { marrow.Ui } {
+    let (vw, vh): (f32, f32) = marrow.Ui.viewport()
     egs_draw_backdrop(vw, vh)
 }
 
@@ -908,14 +908,14 @@ priv fn egs_button_chrome(
     label: str,
     enabled: bool,
     r: marrow.Rect,
-) -> (bool, bool, bool, marrow.Rect) needs { marrow.UiV2 } {
+) -> (bool, bool, bool, marrow.Rect) needs { marrow.Ui } {
     let sr: marrow.Rect = kit_vanilla.snap_rect(r)
     if !(sr.w > 0.0f32) || !(sr.h > 0.0f32) {
         return (false, false, false, sr)
     }
-    let inter: marrow.Interaction = marrow.UiV2.sense_ex(id, marrow.UiRole.Button, label, 0.0f32, false, enabled, sr)
+    let inter: marrow.Interaction = marrow.Ui.sense_ex(id, marrow.UiRole.Button, label, 0.0f32, false, enabled, sr)
     if inter.hovered || inter.held {
-        marrow.UiV2.capture_mouse()
+        marrow.Ui.capture_mouse()
     }
     let hovered: bool = enabled && inter.hovered
     let pressed: bool = enabled && inter.held
@@ -936,7 +936,7 @@ priv fn egs_button_chrome(
         theme.SPR_BTN_IDLE
     }
     let tint: u32 = if pressed && !dark_btn { EGS_COL_BTN_PRESSED_TINT } else { EGS_COL_WHITE }
-    marrow.UiV2.nine_slice(spr, sr, 1.0f32, false, tint)
+    marrow.Ui.nine_slice(spr, sr, 1.0f32, false, tint)
     (enabled && inter.clicked, hovered, pressed, sr)
 }
 
@@ -947,7 +947,7 @@ priv fn egs_button_draw_label(
     hovered: bool,
     pressed: bool,
     sr: marrow.Rect,
-) needs { marrow.UiV2 } {
+) needs { marrow.Ui } {
     if label.len() == 0u64 {
         return
     }
@@ -963,13 +963,13 @@ priv fn egs_button_draw_label(
         EGS_COL_INK_LIGHT
     }
     let mflags: u8 = if shadow { marrow.GLYPH_FLAG_SHADOW } else { 0u8 }
-    let tw: f32 = marrow.UiV2.measure_text(label, 0u8, 1.0f32, mflags)
+    let tw: f32 = marrow.Ui.measure_text(label, 0u8, 1.0f32, mflags)
     let lh: f32 = egs_line_h()
     let centered_x: f32 = sr.x + (sr.w - tw) * 0.5f32
     let tx: f32 = kit_vanilla.snap_px(if centered_x < sr.x + 1.0f32 { sr.x + 1.0f32 } else { centered_x })
     let press_off: f32 = if pressed { 1.0f32 } else { 0.0f32 }
     let ty: f32 = kit_vanilla.snap_px(sr.y + (sr.h - lh) * 0.5f32) + press_off
-    marrow.UiV2.glyph_run("", label, tx, ty, 0u8, 1.0f32, col, mflags | marrow.GLYPH_FLAG_NO_NODE)
+    marrow.Ui.glyph_run("", label, tx, ty, 0u8, 1.0f32, col, mflags | marrow.GLYPH_FLAG_NO_NODE)
 }
 
 priv fn egs_button(
@@ -978,7 +978,7 @@ priv fn egs_button(
     label: str,
     enabled: bool,
     r: marrow.Rect,
-) -> bool needs { marrow.UiV2 } {
+) -> bool needs { marrow.Ui } {
     let (clicked, hovered, pressed, sr): (bool, bool, bool, marrow.Rect) = egs_button_chrome(th, id, label, enabled, r)
     if sr.w > 0.0f32 && sr.h > 0.0f32 {
         egs_button_draw_label(th, label, enabled, hovered, pressed, sr)
@@ -995,7 +995,7 @@ priv fn egs_icon_button_ex(
     fallback_label: str,
     enabled: bool,
     r: marrow.Rect,
-) -> (bool, bool) needs { marrow.UiV2 } {
+) -> (bool, bool) needs { marrow.Ui } {
     let (clicked, hovered, pressed, sr): (bool, bool, bool, marrow.Rect) = egs_button_chrome(th, id, fallback_label, enabled, r)
     if !(sr.w > 0.0f32) || !(sr.h > 0.0f32) {
         return (false, false)
@@ -1016,7 +1016,7 @@ priv fn egs_icon_button_ex(
         let ix: f32 = kit_vanilla.snap_px(sr.x + (sr.w - iw) * 0.5f32)
         let iy: f32 = kit_vanilla.snap_px(sr.y + (sr.h - ih) * 0.5f32) + press_off
         let itint: u32 = if enabled { EGS_COL_WHITE } else { 0xA0A0_A0C0u32 }
-        drew_icon = marrow.UiV2.sprite(
+        drew_icon = marrow.Ui.sprite(
             content.id_hash_full(sprite_path),
             marrow.rect(0.0f32, 0.0f32, src_w, src_h),
             marrow.rect(ix, iy, iw, ih),
@@ -1038,7 +1038,7 @@ priv fn egs_icon_button(
     fallback_label: str,
     enabled: bool,
     r: marrow.Rect,
-) -> bool needs { marrow.UiV2 } {
+) -> bool needs { marrow.Ui } {
     let (clicked, _): (bool, bool) = egs_icon_button_ex(th, id, sprite_path, src_w, src_h, fallback_label, enabled, r)
     clicked
 }
@@ -1051,7 +1051,7 @@ priv fn egs_blit_subrect_bottom_up(
     src_h: f32,
     fill01: f32,
     dst: marrow.Rect,
-) -> bool needs { marrow.UiV2 } {
+) -> bool needs { marrow.Ui } {
     if !(fill01 > 0.0f32) || !(dst.w > 0.0f32) || !(dst.h > 0.0f32) {
         return false
     }
@@ -1061,7 +1061,7 @@ priv fn egs_blit_subrect_bottom_up(
     if !(dh > 0.0f32) || !(sh > 0.0f32) {
         return false
     }
-    marrow.UiV2.sprite(
+    marrow.Ui.sprite(
         content.id_hash_full(path),
         marrow.rect(src_x, src_y + (src_h - sh), src_w, sh),
         marrow.rect(kit_vanilla.snap_px(dst.x), kit_vanilla.snap_px(dst.y + (dst.h - dh)), kit_vanilla.snap_px(dst.w), dh),
@@ -1075,7 +1075,7 @@ priv fn egs_blit_subrect_top_down(
     src_h: f32,
     fill01: f32,
     dst: marrow.Rect,
-) -> bool needs { marrow.UiV2 } {
+) -> bool needs { marrow.Ui } {
     if !(fill01 > 0.0f32) || !(dst.w > 0.0f32) || !(dst.h > 0.0f32) {
         return false
     }
@@ -1085,7 +1085,7 @@ priv fn egs_blit_subrect_top_down(
     if !(dh > 0.0f32) || !(sh > 0.0f32) {
         return false
     }
-    marrow.UiV2.sprite(
+    marrow.Ui.sprite(
         content.id_hash_full(path),
         marrow.rect(0.0f32, 0.0f32, src_w, sh),
         marrow.rect(kit_vanilla.snap_px(dst.x), kit_vanilla.snap_px(dst.y), kit_vanilla.snap_px(dst.w), dh),
@@ -1099,7 +1099,7 @@ priv fn egs_blit_subrect_left_right(
     src_h: f32,
     fill01: f32,
     dst: marrow.Rect,
-) -> bool needs { marrow.UiV2 } {
+) -> bool needs { marrow.Ui } {
     if !(fill01 > 0.0f32) || !(dst.w > 0.0f32) || !(dst.h > 0.0f32) {
         return false
     }
@@ -1109,7 +1109,7 @@ priv fn egs_blit_subrect_left_right(
     if !(dw > 0.0f32) || !(sw > 0.0f32) {
         return false
     }
-    marrow.UiV2.sprite(
+    marrow.Ui.sprite(
         content.id_hash_full(path),
         marrow.rect(0.0f32, 0.0f32, sw, src_h),
         marrow.rect(kit_vanilla.snap_px(dst.x), kit_vanilla.snap_px(dst.y), dw, kit_vanilla.snap_px(dst.h)),
@@ -1127,18 +1127,18 @@ priv fn egs_panel(
     oy: f32,
     pw: u16,
     ph: u16,
-) -> bool needs { marrow.UiV2 } {
+) -> bool needs { marrow.Ui } {
     let r: marrow.Rect = marrow.rect(kit_vanilla.snap_px(ox), kit_vanilla.snap_px(oy), pw.to_f32(), ph.to_f32())
     let drew_sheet: bool = false
     if sheet_path.len() > 0u64 {
         let src: marrow.Rect = marrow.rect(0.0f32, 0.0f32, pw.to_f32(), ph.to_f32())
-        drew_sheet = marrow.UiV2.sprite(content.id_hash_full(sheet_path), src, r, EGS_COL_WHITE)
+        drew_sheet = marrow.Ui.sprite(content.id_hash_full(sheet_path), src, r, EGS_COL_WHITE)
     }
     if drew_sheet {
-        marrow.UiV2.r#region("eio.${slug}.panel.excl", r, true)
-        let inter: marrow.Interaction = marrow.UiV2.sense_ex("eio.${slug}.panel", marrow.UiRole.Panel, "", 0.0f32, true, true, r)
+        marrow.Ui.r#region("eio.${slug}.panel.excl", r, true)
+        let inter: marrow.Interaction = marrow.Ui.sense_ex("eio.${slug}.panel", marrow.UiRole.Panel, "", 0.0f32, true, true, r)
         if inter.hovered {
-            marrow.UiV2.capture_mouse()
+            marrow.Ui.capture_mouse()
         }
     } else {
         kit_vanilla.container_panel_sdk(th, "eio.${slug}.panel", "", r)
@@ -1178,14 +1178,14 @@ priv fn egs_energy_bar_ex(
     cap: i64,
     r: marrow.Rect,
     drew_sheet: bool,
-) needs { marrow.UiV2 } {
+) needs { marrow.Ui } {
     let sr: marrow.Rect = kit_vanilla.snap_rect(r)
     let safe_e: i64 = if energy > 0i64 { energy } else { 0i64 }
     let safe_c: i64 = if cap > 0i64 { cap } else { 0i64 }
     let fill01: f32 = egs_ratio_i64(safe_e, safe_c)
     let detail: str = "${safe_e} / ${safe_c} FE"
     if drew_sheet {
-        let _: marrow.Interaction = marrow.UiV2.sense_ex("eio.${slug}.fe", marrow.UiRole.Plot, detail, fill01, false, true, sr)
+        let _: marrow.Interaction = marrow.Ui.sense_ex("eio.${slug}.fe", marrow.UiRole.Plot, detail, fill01, false, true, sr)
         if fill01 > 0.0f32 {
             let drew_fill: bool = egs_blit_subrect_bottom_up(EIO_SPR_ENERGY_FILL, 0.0f32, 0.0f32, 18.0f32, 52.0f32, fill01, sr)
             if !drew_fill {
@@ -1195,7 +1195,7 @@ priv fn egs_energy_bar_ex(
                 }
             }
         }
-        if marrow.UiV2.hit_test(sr) {
+        if marrow.Ui.hit_test(sr) {
             let lines: [str; 1] = [detail]
             kit_vanilla.mc_tooltip_themed_sdk(th, "eio.${slug}.fe.tip", "Energy", lines)
         }
@@ -1212,7 +1212,7 @@ priv fn egs_energy_bar(
     energy: i64,
     cap: i64,
     r: marrow.Rect,
-) needs { marrow.UiV2 } {
+) needs { marrow.Ui } {
     egs_energy_bar_ex(th, dark, slug, energy, cap, r, false)
 }
 
@@ -1225,7 +1225,7 @@ priv fn egs_fluid_tank(
     cap_mb: i64,
     rgba: u32,
     r: marrow.Rect,
-) needs { marrow.UiV2 } {
+) needs { marrow.Ui } {
     let sr: marrow.Rect = kit_vanilla.snap_rect(r)
     egs_recessed_well(dark, sr)
     let safe_a: i64 = if amount_mb > 0i64 { amount_mb } else { 0i64 }
@@ -1281,7 +1281,7 @@ priv fn egs_redstone_button(
     mode: u8,
     x: f32,
     y: f32,
-) -> Option<u8> needs { marrow.UiV2 } {
+) -> Option<u8> needs { marrow.Ui } {
     let r: marrow.Rect = marrow.rect(kit_vanilla.snap_px(x), kit_vanilla.snap_px(y), 18.0f32, 18.0f32)
     let m: u8 = mode & 3u8
     let (clicked, drew_icon): (bool, bool) = egs_icon_button_ex(th, id, eio_redstone_icon(m), 16.0f32, 16.0f32, egs_rs_short(m), true, r)
@@ -1289,7 +1289,7 @@ priv fn egs_redstone_button(
     if !drew_icon {
         egs_fill(marrow.rect(r.x + 2.0f32, r.y + r.h - 3.0f32, r.w - 4.0f32, 2.0f32), egs_rs_badge_color(m))
     }
-    if marrow.UiV2.hit_test(r) {
+    if marrow.Ui.hit_test(r) {
         let lines: [str; 1] = [eio_sdk_redstone_label(m)]
         kit_vanilla.mc_tooltip_themed_sdk(th, "${id}.tip", "Redstone Mode", lines)
     }
@@ -1308,18 +1308,18 @@ priv fn egs_io_config_controls(
     io_open: bool,
     btn_x: f32,
     btn_y: f32,
-) -> EioGuiSdkAction needs { marrow.UiV2 } {
+) -> EioGuiSdkAction needs { marrow.Ui } {
     let br: marrow.Rect = marrow.rect(kit_vanilla.snap_px(btn_x), kit_vanilla.snap_px(btn_y), 18.0f32, 18.0f32)
     let act: EioGuiSdkAction = .None
     if egs_icon_button(th, "eio.${slug}.io_btn", EIO_SPR_IO_CONFIG, 16.0f32, 16.0f32, "IO", true, br) {
         act = .ToggleIoConfig
     }
-    if marrow.UiV2.hit_test(br) {
+    if marrow.Ui.hit_test(br) {
         let lines: [str; 1] = ["Configure Push / Pull / Both / Disabled faces"]
         kit_vanilla.mc_tooltip_themed_sdk(th, "eio.${slug}.io_btn.tip", "IO Config", lines)
     }
     if io_open {
-        marrow.UiV2.push_layer(.Popover)
+        marrow.Ui.push_layer(.Popover)
         // `mc_side_config_cube_sdk` lays out 4x3 faces at 18px pitch (70x52px total).
         // Use 6px symmetric horizontal padding (82x72px plate) strictly left of the IO button.
         let cx: f32 = kit_vanilla.snap_px(btn_x - 80.0f32)
@@ -1332,7 +1332,7 @@ priv fn egs_io_config_controls(
         if hit >= 0i32 && hit < 6i32 {
             act = .CycleIoFace { face: ext_cube_face_to_world_face(hit) }
         }
-        marrow.UiV2.pop_layer()
+        marrow.Ui.pop_layer()
     }
     act
 }
@@ -1342,15 +1342,15 @@ priv fn egs_jei_arrow_zone(
     slug: str,
     screen_id: u8,
     r: marrow.Rect,
-) -> EioGuiSdkAction needs { marrow.UiV2 } {
+) -> EioGuiSdkAction needs { marrow.Ui } {
     let cat: u64 = eio_sdk_jei_category_hash(screen_id)
     if cat == 0u64 {
         return .None
     }
     let sr: marrow.Rect = kit_vanilla.snap_rect(r)
-    let inter: marrow.Interaction = marrow.UiV2.sense("eio.${slug}.jei", .Button, "Show Recipes", sr)
+    let inter: marrow.Interaction = marrow.Ui.sense("eio.${slug}.jei", .Button, "Show Recipes", sr)
     if inter.hovered {
-        marrow.UiV2.capture_mouse()
+        marrow.Ui.capture_mouse()
         egs_fill(sr, EGS_COL_JEI_HOVER)
         let lines: [str; 1] = ["Click to view recipes in JEI"]
         kit_vanilla.mc_tooltip_themed_sdk(th, "eio.${slug}.jei.tip", "Show Recipes", lines)
@@ -1367,11 +1367,11 @@ priv fn egs_jei_arrow_cat(
     id: str,
     category_id: str,
     r: marrow.Rect,
-) -> EioGuiSdkAction needs { marrow.UiV2 } {
+) -> EioGuiSdkAction needs { marrow.Ui } {
     let sr: marrow.Rect = kit_vanilla.snap_rect(r)
-    let inter: marrow.Interaction = marrow.UiV2.sense(id, .Button, "Show Recipes", sr)
+    let inter: marrow.Interaction = marrow.Ui.sense(id, .Button, "Show Recipes", sr)
     if inter.hovered {
-        marrow.UiV2.capture_mouse()
+        marrow.Ui.capture_mouse()
         egs_fill(sr, EGS_COL_JEI_HOVER)
         let lines: [str; 1] = ["Click to view recipes in JEI"]
         kit_vanilla.mc_tooltip_themed_sdk(th, "${id}.tip", "Show Recipes", lines)
@@ -1437,8 +1437,8 @@ priv fn egs_slot_to_item_view(stack: storage.SlotStack, is_fluid: bool) -> marro
     }
 }
 
-priv fn egs_draw_cap_hint(fr: marrow.Rect) needs { marrow.UiV2 } {
-    let drew: bool = marrow.UiV2.sprite(
+priv fn egs_draw_cap_hint(fr: marrow.Rect) needs { marrow.Ui } {
+    let drew: bool = marrow.Ui.sprite(
         content.id_hash_full(EIO_SPR_EMPTY_CAPACITOR),
         marrow.rect(0.0f32, 0.0f32, 16.0f32, 16.0f32),
         marrow.rect(fr.x + 1.0f32, fr.y + 1.0f32, 16.0f32, 16.0f32),
@@ -1454,7 +1454,7 @@ priv fn egs_draw_cap_hint(fr: marrow.Rect) needs { marrow.UiV2 } {
     egs_fill(marrow.rect(fr.x + 10.0f32, fr.y + 11.0f32, 1.0f32, 3.0f32), EGS_COL_CAP_GLYPH)
 }
 
-priv fn egs_draw_ghost_target(fr: marrow.Rect, empty: bool) needs { marrow.UiV2 } {
+priv fn egs_draw_ghost_target(fr: marrow.Rect, empty: bool) needs { marrow.Ui } {
     if empty {
         egs_fill(marrow.rect(fr.x + 1.0f32, fr.y + 1.0f32, fr.w - 2.0f32, fr.h - 2.0f32), EGS_COL_GHOST_BG)
     }
@@ -1474,7 +1474,7 @@ priv fn egs_render_session_slots_ex(
     no_frame: bool,
     keep_non_player_frame: bool,
     cap_y_off: f32,
-) -> EioGuiSdkAction needs { marrow.UiV2 } {
+) -> EioGuiSdkAction needs { marrow.Ui } {
     let sx: f32 = kit_vanilla.snap_px(ox)
     let sy: f32 = kit_vanilla.snap_px(oy)
     let result: EioGuiSdkAction = .None
@@ -1529,7 +1529,7 @@ priv fn egs_render_session_slots(
     hide_count: u16,
     ghost_is_fluid: bool,
     cap_group: u8,
-) -> EioGuiSdkAction needs { marrow.UiV2 } {
+) -> EioGuiSdkAction needs { marrow.Ui } {
     egs_render_session_slots_ex(th, session, ox, oy, slug, hide_from, hide_count, ghost_is_fluid, cap_group, false, false, 0.0f32)
 }
 
@@ -1542,7 +1542,7 @@ priv fn egs_render_empty_player_inv(
     inv_x: f32,
     inv_y: f32,
     base_slot_id: i32,
-) -> EioGuiSdkAction needs { marrow.UiV2 } {
+) -> EioGuiSdkAction needs { marrow.Ui } {
     let sx: f32 = kit_vanilla.snap_px(ox + inv_x)
     let sy: f32 = kit_vanilla.snap_px(oy + inv_y)
     egs_text(dark, "", "Inventory", sx, sy - 10.0f32)
@@ -1759,7 +1759,7 @@ priv fn egs_render_alloy(
     z: i32,
     ox: f32,
     oy: f32,
-) -> EioGuiSdkAction needs { marrow.UiV2 } {
+) -> EioGuiSdkAction needs { marrow.Ui } {
     let energy: i64 = 0i64
     let cap: i64 = DEFAULT_MACHINE_ENERGY_CAP
     let p01: f32 = 0.0f32
@@ -1796,7 +1796,7 @@ priv fn egs_render_alloy(
             let _: bool = egs_blit_subrect_bottom_up(EIO_SPR_ALLOY_FLAME, 0.0f32, 0.0f32, 14.0f32, 14.0f32, p01, marrow.rect(ox + 104.0f32, oy + 56.0f32, 14.0f32, 14.0f32))
         }
         let state_icon: str = eio_machine_state_icon(if p01 > 0.0f32 { 0u8 } else { 1u8 })
-        let _: bool = marrow.UiV2.sprite(
+        let _: bool = marrow.Ui.sprite(
             content.id_hash_full(state_icon),
             marrow.rect(0.0f32, 0.0f32, 16.0f32, 16.0f32),
             marrow.rect(kit_vanilla.snap_px(ox + 153.0f32), kit_vanilla.snap_px(oy + 89.0f32), 16.0f32, 16.0f32),
@@ -1836,7 +1836,7 @@ priv fn egs_render_alloy(
     if mode_clicked {
         act = egs_pick(act, .CycleAlloyMode { mode: (mode + 1u8) % EIO_GUI_ALLOY_MODE_COUNT })
     }
-    if marrow.UiV2.hit_test(mr) {
+    if marrow.Ui.hit_test(mr) {
         let lines: [str; 1] = ["Mode: ${mode_lbl}"]
         kit_vanilla.mc_tooltip_themed_sdk(th, "eio.alloy.mode.tip", "Smelting Mode", lines)
     }
@@ -1861,7 +1861,7 @@ priv fn egs_render_sag_mill(
     z: i32,
     ox: f32,
     oy: f32,
-) -> EioGuiSdkAction needs { marrow.UiV2 } {
+) -> EioGuiSdkAction needs { marrow.Ui } {
     let energy: i64 = 0i64
     let cap: i64 = DEFAULT_MACHINE_ENERGY_CAP
     let p01: f32 = 0.0f32
@@ -1934,7 +1934,7 @@ priv fn egs_render_stirling(
     z: i32,
     ox: f32,
     oy: f32,
-) -> EioGuiSdkAction needs { marrow.UiV2 } {
+) -> EioGuiSdkAction needs { marrow.Ui } {
     let energy: i64 = 0i64
     let cap: i64 = DEFAULT_MACHINE_ENERGY_CAP
     let burn_left: i32 = 0i32
@@ -2020,7 +2020,7 @@ priv fn egs_render_slicer(
     z: i32,
     ox: f32,
     oy: f32,
-) -> EioGuiSdkAction needs { marrow.UiV2 } {
+) -> EioGuiSdkAction needs { marrow.Ui } {
     let energy: i64 = 0i64
     let cap: i64 = DEFAULT_MACHINE_ENERGY_CAP
     let p01: f32 = 0.0f32
@@ -2080,7 +2080,7 @@ priv fn egs_render_soul_binder(
     z: i32,
     ox: f32,
     oy: f32,
-) -> EioGuiSdkAction needs { marrow.UiV2 } {
+) -> EioGuiSdkAction needs { marrow.Ui } {
     let energy: i64 = 0i64
     let cap: i64 = DEFAULT_MACHINE_ENERGY_CAP
     let p01: f32 = 0.0f32
@@ -2134,7 +2134,7 @@ priv fn egs_render_enchanter(
     z: i32,
     ox: f32,
     oy: f32,
-) -> EioGuiSdkAction needs { marrow.UiV2 } {
+) -> EioGuiSdkAction needs { marrow.Ui } {
     let xp_cost: i32 = 0i32
     let can_craft: bool = false
     let player_lv: i32 = xp_level_from_points(st.player_xp_points)
@@ -2169,7 +2169,7 @@ priv fn egs_render_spawner(
     z: i32,
     ox: f32,
     oy: f32,
-) -> EioGuiSdkAction needs { marrow.UiV2 } {
+) -> EioGuiSdkAction needs { marrow.Ui } {
     let energy: i64 = 0i64
     let cap: i64 = DEFAULT_MACHINE_ENERGY_CAP
     let p01: f32 = 0.0f32
@@ -2235,7 +2235,7 @@ priv fn egs_render_capbank(
     z: i32,
     ox: f32,
     oy: f32,
-) -> EioGuiSdkAction needs { marrow.UiV2 } {
+) -> EioGuiSdkAction needs { marrow.Ui } {
     let energy: i64 = 0i64
     let cap: i64 = CAPBANK_BASIC_CAP
     let max_in: i64 = CAPBANK_BASIC_IO
@@ -2313,7 +2313,7 @@ priv fn egs_render_xp_obelisk(
     z: i32,
     ox: f32,
     oy: f32,
-) -> EioGuiSdkAction needs { marrow.UiV2 } {
+) -> EioGuiSdkAction needs { marrow.Ui } {
     let pts: i64 = 0i64
     let rs: u8 = if ui_st.rs_never_active { EIO_SDK_RS_NEVER } else { EIO_SDK_RS_ALWAYS }
     let io_cfg: u32 = io_config_default()
@@ -2342,7 +2342,7 @@ priv fn egs_render_xp_obelisk(
     egs_text_centered(dark, "eio.xp.level", "${lvl}", ox + 88.0f32, oy + 47.0f32, EGS_COL_XP_GREEN, true)
     let bar_r: marrow.Rect = marrow.rect(ox + 33.0f32, oy + 59.0f32, 110.0f32, 7.0f32)
     kit_vanilla.mc_progress_bar_sdk(th, "eio.xp.bar", p01, EGS_COL_XP_GREEN, false, bar_r)
-    if marrow.UiV2.hit_test(bar_r) {
+    if marrow.Ui.hit_test(bar_r) {
         let plv: i32 = xp_level_from_points(st.player_xp_points)
         let lines: [str; 1] = ["Stored: ${pts} XP | Player: Lv ${plv}"]
         kit_vanilla.mc_tooltip_themed_sdk(th, "eio.xp.bar.tip", "Experience", lines)
@@ -2386,7 +2386,7 @@ priv fn egs_render_tx_channel_well(
     channels: [str],
     selected: i32,
     cur_action: EioGuiSdkAction,
-) -> (EioGuiSdkAction, u64) needs { marrow.UiV2 } {
+) -> (EioGuiSdkAction, u64) needs { marrow.Ui } {
     let well_in: marrow.Rect = kit_vanilla.mc_list_well_sdk(th, well_id, well_rect)
     let n: u64 = channels.len()
     let view_h: f32 = EGS_TX_VISIBLE_ROWS.to_f32() * EGS_TX_ROW_H
@@ -2397,7 +2397,7 @@ priv fn egs_render_tx_channel_well(
     let scroll_px: f32 = kit_vanilla.chunky_scrollbar(th, well_id, track_r, well_in, content_h, view_h, EGS_TX_ROW_H)
     let row_offset: u64 = egs_tx_clamp_row_offset(scroll_px, n)
     let act: EioGuiSdkAction = cur_action
-    marrow.UiV2.push_clip(marrow.rect(well_in.x, well_in.y, list_w, well_in.h))
+    marrow.Ui.push_clip(marrow.rect(well_in.x, well_in.y, list_w, well_in.h))
     let vis: u64 = 0u64
     while vis < EGS_TX_VISIBLE_ROWS && (row_offset + vis) < n {
         let abs_i: u64 = row_offset + vis
@@ -2407,7 +2407,7 @@ priv fn egs_render_tx_channel_well(
         }
         vis += 1u64
     }
-    marrow.UiV2.pop_clip()
+    marrow.Ui.pop_clip()
     (act, row_offset)
 }
 
@@ -2422,7 +2422,7 @@ priv fn egs_render_transceiver(
     z: i32,
     ox: f32,
     oy: f32,
-) -> EioGuiSdkAction needs { marrow.UiV2 } {
+) -> EioGuiSdkAction needs { marrow.Ui } {
     if egs_find_transceiver_at(st, dim, x, y, z) is .Some(ti) {
         st.tx_view.energy = st.transceivers.nodes[ti].energy
         st.tx_view.energy_cap = st.transceivers.nodes[ti].energy_cap
@@ -2451,7 +2451,7 @@ priv fn egs_render_transceiver(
     // Draft channel name input.
     let ed_r: marrow.Rect = marrow.rect(ox + 28.0f32, oy + 38.0f32, 130.0f32, 14.0f32)
     egs_recessed_well(dark, ed_r)
-    let ed: marrow.InputResult = marrow.UiV2.text_edit("eio.tx.draft", st.tx_view.draft_name, "Channel name...", 48u32, ed_r, marrow.EDIT_FLAG_BORDERLESS)
+    let ed: marrow.InputResult = marrow.Ui.text_edit("eio.tx.draft", st.tx_view.draft_name, "Channel name...", 48u32, ed_r, marrow.EDIT_FLAG_BORDERLESS)
     if ed.changed {
         st.tx_view.draft_name = ed.value.clone()
         act = egs_pick(act, .TransceiverDraftChanged)
@@ -2465,8 +2465,8 @@ priv fn egs_render_transceiver(
     // Reset retained well scroll offsets on initial open, screen reset, or tab/scope change.
     let scroll_key: u8 = ((tab & 0x0Fu8) << 1u8) | (if st.tx_view.is_private { 1u8 } else { 0u8 })
     if ui_st.tx_scroll_key != scroll_key {
-        marrow.UiV2.set_scroll_offset("eio.tx.send_well", 0.0f32)
-        marrow.UiV2.set_scroll_offset("eio.tx.recv_well", 0.0f32)
+        marrow.Ui.set_scroll_offset("eio.tx.send_well", 0.0f32)
+        marrow.Ui.set_scroll_offset("eio.tx.recv_well", 0.0f32)
         st.tx_view.send_scroll = 0.0f32
         st.tx_view.recv_scroll = 0.0f32
         ui_st.tx_send_row_offset = 0u32
@@ -2532,7 +2532,7 @@ priv fn egs_render_travel_anchor(
     z: i32,
     ox: f32,
     oy: f32,
-) -> EioGuiSdkAction needs { marrow.UiV2 } {
+) -> EioGuiSdkAction needs { marrow.Ui } {
     let found: Option<u64> = egs_find_anchor_at(st, dim, x, y, z)
     let cur_label: str = match found {
         .Some(ai) => st.travel_anchors[ai].label.clone(),
@@ -2545,7 +2545,7 @@ priv fn egs_render_travel_anchor(
     let drew: bool = egs_panel(th, dark, "anchor", "Travel Anchor", EIO_SHEET_TRAVEL_ANCHOR, ox, oy, 176u16, 184u16)
     let ed_r: marrow.Rect = marrow.rect(ox + 10.0f32, oy + 20.0f32, 108.0f32, 16.0f32)
     egs_recessed_well(dark, ed_r)
-    let ed: marrow.InputResult = marrow.UiV2.text_edit("eio.anchor.name", cur_label, "Anchor name...", TRAVEL_MAX_LABEL_BYTES.to_u32(), ed_r, marrow.EDIT_FLAG_BORDERLESS)
+    let ed: marrow.InputResult = marrow.Ui.text_edit("eio.anchor.name", cur_label, "Anchor name...", TRAVEL_MAX_LABEL_BYTES.to_u32(), ed_r, marrow.EDIT_FLAG_BORDERLESS)
     let act: EioGuiSdkAction = .None
     if ed.changed {
         if found is .Some(ai) {
@@ -2561,7 +2561,7 @@ priv fn egs_render_travel_anchor(
     if egs_icon_button(th, "eio.anchor.vis", vis_spr, 32.0f32, 32.0f32, vis_lbl, true, vr) {
         act = egs_pick(act, .ToggleTravelAnchorVisible { visible: !visible })
     }
-    if marrow.UiV2.hit_test(vr) {
+    if marrow.Ui.hit_test(vr) {
         let lines: [str; 1] = [if visible { "Visible to Staff of Travelling" } else { "Hidden from Staff of Travelling" }]
         kit_vanilla.mc_tooltip_themed_sdk(th, "eio.anchor.vis.tip", "Visibility", lines)
     }
@@ -2583,7 +2583,7 @@ priv fn egs_render_conduit(
     z: i32,
     ox: f32,
     oy: f32,
-) -> EioGuiSdkAction needs { marrow.UiV2 } {
+) -> EioGuiSdkAction needs { marrow.Ui } {
     let tab: u8 = if ui_st.conduit_tab < EIO_SDK_TAB_COUNT { ui_st.conduit_tab } else { EIO_SDK_TAB_ITEM }
     let face: u8 = if st.conduit_view.selected_face < FACE_COUNT { st.conduit_view.selected_face } else { FACE_NORTH }
     let cond_type: u8 = egs_tab_to_cond_type(tab)
@@ -2627,7 +2627,7 @@ priv fn egs_render_conduit(
     }
     let drew: bool = egs_panel(th, dark, "conduit", "", EIO_SHEET_CONDUIT, ox, oy, 206u16, 195u16)
     // Center vertical divider separating Insert (left) and Extract (right).
-    if !drew || !marrow.UiV2.sprite(content.id_hash_full(EIO_SHEET_CONDUIT), marrow.rect(255.0f32, 0.0f32, 1.0f32, 97.0f32), marrow.rect(ox + 103.0f32, oy + 7.0f32, 1.0f32, 97.0f32), EGS_COL_WHITE) {
+    if !drew || !marrow.Ui.sprite(content.id_hash_full(EIO_SHEET_CONDUIT), marrow.rect(255.0f32, 0.0f32, 1.0f32, 97.0f32), marrow.rect(ox + 103.0f32, oy + 7.0f32, 1.0f32, 97.0f32), EGS_COL_WHITE) {
         egs_fill(marrow.rect(ox + 102.0f32, oy + 6.0f32, 2.0f32, 92.0f32), if dark { EGS_COL_DARK_LO } else { EGS_COL_STONE_LO })
     }
     // Face selector strip along the left edge (`D U N S W E`).
@@ -2654,7 +2654,7 @@ priv fn egs_render_conduit(
         act = egs_pick(act, .ToggleConduitColorPicker { which: if ui_st.conduit_color_picker == 1u8 { 0u8 } else { 1u8 } })
     }
     egs_fill(marrow.rect(in_cr.x + 3.0f32, in_cr.y + 3.0f32, 12.0f32, 10.0f32), eio_sdk_dye_rgba(in_ch))
-    if marrow.UiV2.hit_test(in_cr) {
+    if marrow.Ui.hit_test(in_cr) {
         let lines: [str; 1] = [eio_sdk_dye_name(in_ch)]
         kit_vanilla.mc_tooltip_themed_sdk(th, "eio.conduit.in_ch.tip", "Insert Channel", lines)
     }
@@ -2693,7 +2693,7 @@ priv fn egs_render_conduit(
         act = egs_pick(act, .ToggleConduitColorPicker { which: if ui_st.conduit_color_picker == 2u8 { 0u8 } else { 2u8 } })
     }
     egs_fill(marrow.rect(out_cr.x + 3.0f32, out_cr.y + 3.0f32, 12.0f32, 10.0f32), eio_sdk_dye_rgba(out_ch))
-    if marrow.UiV2.hit_test(out_cr) {
+    if marrow.Ui.hit_test(out_cr) {
         let lines: [str; 1] = [eio_sdk_dye_name(out_ch)]
         kit_vanilla.mc_tooltip_themed_sdk(th, "eio.conduit.out_ch.tip", "Extract Channel", lines)
     }
@@ -2754,7 +2754,7 @@ priv fn egs_render_conduit(
     act = egs_pick(act, sact)
     // Optional 16-color Minecraft dye picker popover.
     if ui_st.conduit_color_picker == 1u8 || ui_st.conduit_color_picker == 2u8 {
-        marrow.UiV2.push_layer(.Popover)
+        marrow.Ui.push_layer(.Popover)
         let is_in: bool = ui_st.conduit_color_picker == 1u8
         let px: f32 = if is_in { ox + 22.0f32 } else { ox + 110.0f32 }
         let py: f32 = oy + 46.0f32
@@ -2764,7 +2764,7 @@ priv fn egs_render_conduit(
             let row: u8 = ci / 4u8
             let col: u8 = ci % 4u8
             let sr: marrow.Rect = marrow.rect(px + col.to_f32() * 14.0f32, py + row.to_f32() * 14.0f32, 13.0f32, 13.0f32)
-            let inter: marrow.Interaction = marrow.UiV2.sense("eio.conduit.dye_${ci}", .Button, eio_sdk_dye_name(ci), sr)
+            let inter: marrow.Interaction = marrow.Ui.sense("eio.conduit.dye_${ci}", .Button, eio_sdk_dye_name(ci), sr)
             egs_fill(sr, eio_sdk_dye_rgba(ci))
             let cur_sel: u8 = if is_in { in_ch } else { out_ch }
             if cur_sel == ci || inter.hovered {
@@ -2781,7 +2781,7 @@ priv fn egs_render_conduit(
             }
             ci += 1u8
         }
-        marrow.UiV2.pop_layer()
+        marrow.Ui.pop_layer()
     }
     act
 }
@@ -2887,7 +2887,7 @@ priv fn egs_render_ext(
     vp_h: i32,
     ox: f32,
     oy: f32,
-) -> EioGuiSdkAction needs { marrow.UiV2 } {
+) -> EioGuiSdkAction needs { marrow.Ui } {
     let dim: i32 = host.base.container.dim
     let bx: i32 = host.base.container.bx
     let by: i32 = host.base.container.by
@@ -3072,7 +3072,7 @@ priv fn egs_render_ext(
             egs_pick(act, egs_render_session_slots_ex(th, host.base.container, ox, oy, slug, 0u16, 0u16, false, ESX_GRP_CAPACITOR, drew, false, 0.0f32))
         },
         .ConduitFilter => {
-            marrow.UiV2.push_layer(.Popover)
+            marrow.Ui.push_layer(.Popover)
             let sw: f32 = if vp_w > 0i32 { vp_w.to_f32() } else { 320.0f32 }
             let sh: f32 = if vp_h > 0i32 { vp_h.to_f32() } else { 240.0f32 }
             egs_fill(marrow.rect(0.0f32, 0.0f32, sw, sh), EGS_COL_SCRIM)
@@ -3127,7 +3127,7 @@ priv fn egs_render_ext(
                 egs_text_muted(dark, "eio.cfilter.enc_hint", "Enchant", fx + 14.0f32, fy + 79.0f32)
             }
             let sact: EioGuiSdkAction = egs_render_session_slots_ex(th, host.base.container, fx, fy, "cfilter", 0u16, 0u16, host.conduit_filter.kind == .Fluid, ESX_GRP_CAPACITOR, drew, false, 0.0f32)
-            marrow.UiV2.pop_layer()
+            marrow.Ui.pop_layer()
             egs_pick(act, sact)
         },
     }
@@ -3137,9 +3137,9 @@ priv fn egs_render_ext(
 // Auxiliary Screen Renderers (`Vat`, `SoulEngine`, `Drain`)
 // ---------------------------------------------------------------------------
 
-/// Renders the auxiliary `Vat` / `Fermenter` screen via `marrow.UiV2` (2 fluid tanks,
+/// Renders the auxiliary `Vat` / `Fermenter` screen via `marrow.Ui` (2 fluid tanks,
 /// 2 reagent slots, dual reagent multiplier bars, capacitor slot, JEI arrow, and 36 player slots).
-pub fn render_vat_screen_sdk(dark: bool, view: EioVatGuiView, ox: f32, oy: f32) -> EioGuiSdkAction needs { marrow.UiV2 } {
+pub fn render_vat_screen_sdk(dark: bool, view: EioVatGuiView, ox: f32, oy: f32) -> EioGuiSdkAction needs { marrow.Ui } {
     let th: kit_vanilla.VanillaTheme = egs_theme(dark)
     let sx: f32 = kit_vanilla.snap_px(ox)
     let sy: f32 = kit_vanilla.snap_px(oy)
@@ -3164,9 +3164,9 @@ pub fn render_vat_screen_sdk(dark: bool, view: EioVatGuiView, ox: f32, oy: f32) 
     egs_pick(act, egs_render_empty_player_inv(th, dark, "vat", sx, sy, 7.0f32, 83.0f32, 3i32))
 }
 
-/// Renders the auxiliary `SoulEngine` screen via `marrow.UiV2` (soul label, fuel fluid tank,
+/// Renders the auxiliary `SoulEngine` screen via `marrow.Ui` (soul label, fuel fluid tank,
 /// FE/t readout, capacitor slot, and 36 player slots).
-pub fn render_soul_engine_screen_sdk(dark: bool, view: EioSoulEngineGuiView, ox: f32, oy: f32) -> EioGuiSdkAction needs { marrow.UiV2 } {
+pub fn render_soul_engine_screen_sdk(dark: bool, view: EioSoulEngineGuiView, ox: f32, oy: f32) -> EioGuiSdkAction needs { marrow.Ui } {
     let th: kit_vanilla.VanillaTheme = egs_theme(dark)
     let sx: f32 = kit_vanilla.snap_px(ox)
     let sy: f32 = kit_vanilla.snap_px(oy)
@@ -3188,9 +3188,9 @@ pub fn render_soul_engine_screen_sdk(dark: bool, view: EioSoulEngineGuiView, ox:
     egs_pick(act, egs_render_empty_player_inv(th, dark, "sengine", sx, sy, 7.0f32, 83.0f32, 1i32))
 }
 
-/// Renders the auxiliary `Drain` screen via `marrow.UiV2` (fluid tank, range controls,
+/// Renders the auxiliary `Drain` screen via `marrow.Ui` (fluid tank, range controls,
 /// capacitor slot, and 36 player slots).
-pub fn render_drain_screen_sdk(dark: bool, view: EioDrainGuiView, ox: f32, oy: f32) -> EioGuiSdkAction needs { marrow.UiV2 } {
+pub fn render_drain_screen_sdk(dark: bool, view: EioDrainGuiView, ox: f32, oy: f32) -> EioGuiSdkAction needs { marrow.Ui } {
     let th: kit_vanilla.VanillaTheme = egs_theme(dark)
     let sx: f32 = kit_vanilla.snap_px(ox)
     let sy: f32 = kit_vanilla.snap_px(oy)
@@ -3220,7 +3220,7 @@ priv fn egs_render_live_slot(
     slot_id: i32,
     r: marrow.Rect,
     cur: EioGuiSdkAction,
-) -> EioGuiSdkAction needs { marrow.UiV2 } {
+) -> EioGuiSdkAction needs { marrow.Ui } {
     let iv: marrow.ItemView = egs_slot_to_item_view(stack, false)
     let sa: marrow.SlotAction = kit_vanilla.mc_slot_sdk(th, id, iv, 0u8, kit_vanilla.snap_rect(r))
     if cur != .None {
@@ -3244,7 +3244,7 @@ priv fn egs_render_player_inv_slots(
     inv_y: f32,
     base_slot_id: i32,
     player_slots: [storage.SlotStack],
-) -> EioGuiSdkAction needs { marrow.UiV2 } {
+) -> EioGuiSdkAction needs { marrow.Ui } {
     let sx: f32 = kit_vanilla.snap_px(ox + inv_x)
     let sy: f32 = kit_vanilla.snap_px(oy + inv_y)
     egs_text_muted(dark, "", "Inventory", sx, sy - 10.0f32)
@@ -3291,7 +3291,7 @@ pub fn render_vat_screen_live_sdk(
     player_slots: [storage.SlotStack],
     ox: f32,
     oy: f32,
-) -> EioGuiSdkAction needs { marrow.UiV2 } {
+) -> EioGuiSdkAction needs { marrow.Ui } {
     let th: kit_vanilla.VanillaTheme = egs_theme(dark)
     let sx: f32 = kit_vanilla.snap_px(ox)
     let sy: f32 = kit_vanilla.snap_px(oy)
@@ -3327,7 +3327,7 @@ pub fn render_soul_engine_screen_live_sdk(
     player_slots: [storage.SlotStack],
     ox: f32,
     oy: f32,
-) -> EioGuiSdkAction needs { marrow.UiV2 } {
+) -> EioGuiSdkAction needs { marrow.Ui } {
     let th: kit_vanilla.VanillaTheme = egs_theme(dark)
     let sx: f32 = kit_vanilla.snap_px(ox)
     let sy: f32 = kit_vanilla.snap_px(oy)
@@ -3362,7 +3362,7 @@ pub fn render_fluid_machine_screen_live_sdk(
     player_slots: [storage.SlotStack],
     ox: f32,
     oy: f32,
-) -> EioGuiSdkAction needs { marrow.UiV2 } {
+) -> EioGuiSdkAction needs { marrow.Ui } {
     let th: kit_vanilla.VanillaTheme = egs_theme(dark)
     let sx: f32 = kit_vanilla.snap_px(ox)
     let sy: f32 = kit_vanilla.snap_px(oy)
@@ -3406,7 +3406,7 @@ priv fn render_wireless_charger_screen_sdk(
     player_slots: [storage.SlotStack],
     ox: f32,
     oy: f32,
-) -> EioGuiSdkAction needs { marrow.UiV2 } {
+) -> EioGuiSdkAction needs { marrow.Ui } {
     let th: kit_vanilla.VanillaTheme = egs_theme(dark)
     let sx: f32 = kit_vanilla.snap_px(ox)
     let sy: f32 = kit_vanilla.snap_px(oy)
@@ -3445,7 +3445,7 @@ priv fn render_block_detector_screen_sdk(
     player_slots: [storage.SlotStack],
     ox: f32,
     oy: f32,
-) -> EioGuiSdkAction needs { marrow.UiV2 } {
+) -> EioGuiSdkAction needs { marrow.Ui } {
     let th: kit_vanilla.VanillaTheme = egs_theme(dark)
     let sx: f32 = kit_vanilla.snap_px(ox)
     let sy: f32 = kit_vanilla.snap_px(oy)
@@ -3489,7 +3489,7 @@ priv fn render_mind_killer_screen_sdk(
     player_slots: [storage.SlotStack],
     ox: f32,
     oy: f32,
-) -> EioGuiSdkAction needs { marrow.UiV2 } {
+) -> EioGuiSdkAction needs { marrow.Ui } {
     let th: kit_vanilla.VanillaTheme = egs_theme(dark)
     let sx: f32 = kit_vanilla.snap_px(ox)
     let sy: f32 = kit_vanilla.snap_px(oy)
@@ -3530,7 +3530,7 @@ priv fn render_enderface_screen_sdk(
     player_slots: [storage.SlotStack],
     ox: f32,
     oy: f32,
-) -> EioGuiSdkAction needs { marrow.UiV2 } {
+) -> EioGuiSdkAction needs { marrow.Ui } {
     let th: kit_vanilla.VanillaTheme = egs_theme(dark)
     let sx: f32 = kit_vanilla.snap_px(ox)
     let sy: f32 = kit_vanilla.snap_px(oy)
@@ -3565,7 +3565,7 @@ priv fn render_enderface_screen_sdk(
     while ri < rmax {
         let ry: f32 = sy + 50.0f32 + (ri * 13u64).to_f32()
         let rr: marrow.Rect = marrow.rect(sx + 10.0f32, ry, 156.0f32, 12.0f32)
-        let inter: marrow.Interaction = marrow.UiV2.sense("eio.eface.row_${ri}", .Button, rows[ri], rr)
+        let inter: marrow.Interaction = marrow.Ui.sense("eio.eface.row_${ri}", .Button, rows[ri], rr)
         if inter.hovered {
             egs_fill(rr, EGS_COL_JEI_HOVER)
         }
@@ -3600,7 +3600,7 @@ priv fn render_farming_station_screen_sdk(
     player_slots: [storage.SlotStack],
     ox: f32,
     oy: f32,
-) -> EioGuiSdkAction needs { marrow.UiV2 } {
+) -> EioGuiSdkAction needs { marrow.Ui } {
     let th: kit_vanilla.VanillaTheme = egs_theme(dark)
     let sx: f32 = kit_vanilla.snap_px(ox)
     let sy: f32 = kit_vanilla.snap_px(oy)
@@ -3647,7 +3647,7 @@ priv fn render_farming_station_screen_sdk(
 }
 
 /// Renders the Minecraft-native `StoneworksFactory` screen (`176x216`, integer pixel grid)
-/// via `marrow.UiV2`: FE bar, 4 clickable stage selectors (`eio.stoneworks.stage_0..3`),
+/// via `marrow.Ui`: FE bar, 4 clickable stage selectors (`eio.stoneworks.stage_0..3`),
 /// speed tier cycle button (`eio.stoneworks.speed`), enabled toggle (`eio.stoneworks.enabled`),
 /// auto-eject toggle (`eio.stoneworks.eject`), 18-slot output grid (`0..=17`), and 36 player
 /// inventory slots (`18..=53`, `0..=8` hotbar at bottom, `9..=35` main above).
@@ -3657,7 +3657,7 @@ pub fn render_stoneworks_factory_screen_sdk(
     player_slots: [storage.SlotStack],
     ox: f32,
     oy: f32,
-) -> EioGuiSdkAction needs { marrow.UiV2 } {
+) -> EioGuiSdkAction needs { marrow.Ui } {
     let th: kit_vanilla.VanillaTheme = egs_theme(dark)
     let sx: f32 = kit_vanilla.snap_px(ox)
     let sy: f32 = kit_vanilla.snap_px(oy)
@@ -3787,14 +3787,14 @@ pub fn render_stoneworks_factory_screen_sdk(
 // ---------------------------------------------------------------------------
 
 /// Renders whichever of the 26 Ender IO screens (`0..=25`) is currently open on `host`
-/// directly via `marrow.UiV2`, centered inside `(vp_w, vp_h)`. Returns `(rendered, action)`.
+/// directly via `marrow.Ui`, centered inside `(vp_w, vp_h)`. Returns `(rendered, action)`.
 pub fn eio_gui_sdk_render_live(
     mut host: EioLiveScreenHost,
     mut st: EnderIoModState,
     mut ui_st: EioGuiSdkState,
     vp_w: i32,
     vp_h: i32,
-) -> (bool, EioGuiSdkAction) needs { marrow.UiV2 } {
+) -> (bool, EioGuiSdkAction) needs { marrow.Ui } {
     let .Some(sid) = eio_live_active_screen_id(host) else {
         return (false, .None)
     }

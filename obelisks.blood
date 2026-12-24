@@ -1554,7 +1554,7 @@ pub fn decode_broken_spawner_mcp1(raw: [u8]) -> Option<BrokenSpawnerBind> {
 
 /// Captures a non-boss living entity into a filled `SoulVial`, despawning it via `marrow.World`
 /// and returning its canonical `MCP1` patch preserving `entity_type`, `hp`, and `custom_name`.
-pub fn handle_soul_vial_capture(target: SoulEntityTarget) -> SoulVialActionResult needs { marrow.World } {
+pub fn handle_soul_vial_capture(target: SoulEntityTarget) -> SoulVialActionResult needs { marrow.WorldRead, marrow.WorldWrite } {
     if ai.EntityId.is_null(target.entity_id) {
         return ob_soul_fail(.InvalidEntity, SOUL_ACTION_FAIL)
     }
@@ -1571,7 +1571,7 @@ pub fn handle_soul_vial_capture(target: SoulEntityTarget) -> SoulVialActionResul
     let .Some(patch) = encode_soul_vial_mcp1(payload) else {
         return ob_soul_fail(.InvalidEntity, SOUL_ACTION_FAIL)
     }
-    if !marrow.World.entity_despawn(target.entity_id) {
+    if !marrow.WorldWrite.entity_despawn(target.entity_id) {
         return ob_soul_fail(.DespawnFailed, SOUL_ACTION_FAIL)
     }
     SoulVialActionResult {
@@ -1597,7 +1597,7 @@ pub fn handle_soul_vial_release(
     face: u8,
     half_w: f32,
     height: f32,
-) -> SoulVialActionResult needs { marrow.World } {
+) -> SoulVialActionResult needs { marrow.WorldRead, marrow.WorldWrite } {
     let .Some(payload) = decode_soul_vial_mcp1(mcp1_patch) else {
         return ob_soul_fail(.EmptyVial, SOUL_ACTION_FAIL)
     }
@@ -1613,17 +1613,17 @@ pub fn handle_soul_vial_release(
     let tx: i32 = tp.x
     let ty: i32 = tp.y
     let tz: i32 = tp.z
-    if marrow.World.get_block(dim, tx, ty, tz) != 0u32 {
+    if marrow.WorldRead.get_block(dim, tx, ty, tz) != 0u32 {
         return ob_soul_fail(.BlockedDestination, SOUL_ACTION_FAIL)
     }
     if hh > 1.0f32 {
-        if ty == std.i32.MAX || marrow.World.get_block(dim, tx, ty + 1i32, tz) != 0u32 {
+        if ty == std.i32.MAX || marrow.WorldRead.get_block(dim, tx, ty + 1i32, tz) != 0u32 {
             return ob_soul_fail(.BlockedDestination, SOUL_ACTION_FAIL)
         }
         let extra_h: i32 = if hh >= 16.0f32 { 16i32 } else { std.f32.ceil(hh).to_i32() }
         let dy: i32 = 2i32
         while dy < extra_h {
-            if ty > std.i32.MAX - dy || marrow.World.get_block(dim, tx, ty + dy, tz) != 0u32 {
+            if ty > std.i32.MAX - dy || marrow.WorldRead.get_block(dim, tx, ty + dy, tz) != 0u32 {
                 return ob_soul_fail(.BlockedDestination, SOUL_ACTION_FAIL)
             }
             dy += 1i32
@@ -1631,7 +1631,7 @@ pub fn handle_soul_vial_release(
     }
     let pos: marrow.Vec3d = soul_release_pos_for_face(bx, by, bz, face)
     let def_id: u32 = content.canonical_fold_id28(payload.entity_key.id_hash)
-    let spawned: ai.EntityId = marrow.World.entity_spawn(def_id, dim, pos, hw, hh, payload.hp)
+    let spawned: ai.EntityId = marrow.WorldWrite.spawn_entity(def_id, dim, pos, hw, hh, payload.hp)
     if ai.EntityId.is_null(spawned) {
         return ob_soul_fail(.SpawnFailed, SOUL_ACTION_FAIL)
     }
@@ -1655,7 +1655,7 @@ pub fn handle_spawner_break_drop(
     by: i32,
     bz: i32,
     entity_type: str,
-) -> Option<BrokenSpawnerBind> needs { marrow.World } {
+) -> Option<BrokenSpawnerBind> needs { marrow.WorldRead, marrow.WorldWrite } {
     if is_soul_vial_boss_entity(entity_type) {
         return .None
     }
@@ -1676,7 +1676,7 @@ pub fn handle_spawner_break_drop(
         y: by.to_f64() + 0.5f64,
         z: bz.to_f64() + 0.5f64,
     }
-    let _: ai.EntityId = marrow.World.item_drop(dim, pos, stack)
+    let _: ai.EntityId = marrow.WorldWrite.drop_item(dim, pos, stack)
     .Some(move bind)
 }
 
@@ -1765,7 +1765,7 @@ pub fn on_soul_vial_item_action(
     mcp1_patch: [u8],
     action: SoulItemAction,
     mut pool: MachinePool,
-) -> SoulVialActionResult needs { marrow.World } {
+) -> SoulVialActionResult needs { marrow.WorldRead, marrow.WorldWrite } {
     let k_empty: content.CanonicalKey = content.CanonicalKey.item("enderio", SOUL_ITEM_EMPTY_VIAL)
     let k_filled: content.CanonicalKey = content.CanonicalKey.item("enderio", SOUL_ITEM_FILLED_VIAL)
     let k_broken: content.CanonicalKey = content.CanonicalKey.item("enderio", SOUL_ITEM_BROKEN_SPAWNER)

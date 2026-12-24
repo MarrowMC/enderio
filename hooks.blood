@@ -57,8 +57,9 @@ pub const EIO_CHANNEL_S2C: str = "enderio:s2c"
 /// `marrow.Save` config key storing dark UI theme selection (`"0"` or `"1"`).
 pub const EIO_CFG_DARK_THEME: str = "enderio.dark_theme"
 
-/// `marrow.Save` config key storing the active screen ID (`"0"` when closed, `1..=26` otherwise).
-pub const EIO_CFG_ACTIVE_SCREEN: str = "enderio.active_screen"
+/// Session-only `marrow.Save` config key storing the active screen ID (`"0"` when closed, `1..=26` otherwise).
+/// Uses the `__` subkey prefix so it is never persisted to `config/enderio.bcfg`.
+pub const EIO_CFG_ACTIVE_SCREEN: str = "enderio.__active_screen"
 
 /// `marrow.Save` config key storing the decimal Yeta Wrench conduit-layer mask (`0..=255`).
 pub const EIO_CFG_YETA_MASK: str = "enderio.yeta_mask"
@@ -9254,10 +9255,7 @@ pub fn on_init() needs { marrow.Core, marrow.Save, marrow.Data } {
     if dark_cfg.len() == 0u64 {
         marrow.Save.cfg_set(EIO_CFG_DARK_THEME, "0")
     }
-    let active_cfg: str = marrow.Save.cfg_get(EIO_CFG_ACTIVE_SCREEN, "")
-    if active_cfg.len() == 0u64 {
-        marrow.Save.cfg_set(EIO_CFG_ACTIVE_SCREEN, "0")
-    }
+    marrow.Save.cfg_set(EIO_CFG_ACTIVE_SCREEN, "0")
     let (prev_keys, yeta_mask): (u8, u8) = ehk_read_client_input()
     ehk_write_client_input(prev_keys, yeta_mask)
     marrow.Save.cfg_set(EIO_CFG_YETA_MASK, "${yeta_mask}")
@@ -11520,6 +11518,7 @@ priv fn ehk_on_world_save_body(mut box_val: EhkLiveBox) -> bool needs { marrow.C
     {
         return false
     }
+    ehk_flush_pending_player_inv(mut box_val)
     let had_staged: bool = false
     let si: u64 = 0u64
     while si < box_val.port_eps.len() {

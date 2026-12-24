@@ -55,8 +55,9 @@ pub const EIO_SDK_TAB_COUNT: u8 = 5u8
 /// Total number of Conduit Filter sub-views (`7`).
 pub const EIO_SDK_FILTER_COUNT: u8 = 7u8
 
-/// Maximum `marrow.Save` config key storing the last requested JEI recipe category hash.
-pub const EIO_CFG_JEI_CATEGORY: str = "enderio.jei_category"
+/// Session-only `marrow.Save` config key storing the last requested JEI recipe category hash.
+/// Uses the `__` subkey prefix so it is never persisted to `config/enderio.bcfg`.
+pub const EIO_CFG_JEI_CATEGORY: str = "enderio.__jei_category"
 
 /// Shared cross-mod `marrow.Save` config key requesting JEI to open a canonical recipe category ID.
 pub const EIO_CFG_JEI_OPEN_CATEGORY: str = "jei.open_category"
@@ -1431,6 +1432,27 @@ priv fn egs_decode_slot_action(kind: u8, param: u8) -> (storage.SlotAction, i32)
     }
 }
 
+priv fn egs_resolve_slot_action(
+    session: storage.ContainerSession,
+    slot_idx: u64,
+    kind: u8,
+    param: u8,
+) -> (storage.SlotAction, i32) {
+    if kind == EIO_SDK_SLOT_GATHER {
+        // ui.slot_ex promotes any second left-click on the same slot within 250 ms to
+        // PickupAllMatching without knowing container cursor state or slot occupancy.
+        // storage.SlotAction.PickupAll only gathers into a non-empty cursor from an empty
+        // slot, so a rapid place/merge-then-pickup (or swap-then-swap) must be PickupLeft.
+        let carried_empty: bool = storage.SlotStack.is_empty(session.carried)
+        let slot_occupied: bool = slot_idx < session.slots.len()
+            && !storage.SlotStack.is_empty(session.slots[slot_idx])
+        if carried_empty || slot_occupied {
+            return (.PickupLeft, 0i32)
+        }
+    }
+    egs_decode_slot_action(kind, param)
+}
+
 priv fn egs_slot_to_item_view(stack: storage.SlotStack, is_fluid: bool) -> marrow.ItemView {
     if storage.SlotStack.is_empty(stack) {
         return marrow.item_view_empty()
@@ -2677,6 +2699,11 @@ priv fn egs_render_conduit(
         "eio.conduit.tab_redstone",
         "eio.conduit.tab_chemical",
     ]
+    marrow.Ui.r#region(
+        "eio.conduit.tabs.excl",
+        marrow.rect(kit_vanilla.snap_px(ox + 6.0f32), kit_vanilla.snap_px(oy - 18.0f32), 189.0f32, 18.0f32),
+        true,
+    )
     let ti: u8 = 0u8
     while ti < EIO_SDK_TAB_COUNT {
         let tr: marrow.Rect = marrow.rect(ox + 6.0f32 + ti.to_f32() * 38.0f32, oy - 18.0f32, 37.0f32, 20.0f32)
@@ -3145,6 +3172,11 @@ priv fn egs_render_ext(
             }
             // All 7 filter sub-view switcher buttons across top-inside strip.
             let cur_k: u8 = conduit_filter_kind_to_u8(host.conduit_filter.kind)
+            marrow.Ui.r#region(
+                "eio.cfilter.tabs.excl",
+                marrow.rect(kit_vanilla.snap_px(fx + 6.0f32), kit_vanilla.snap_px(fy - 14.0f32), 160.0f32, 14.0f32),
+                true,
+            )
             let ki: u8 = 0u8
             while ki < EIO_SDK_FILTER_COUNT {
                 let kr: marrow.Rect = marrow.rect(fx + 6.0f32 + ki.to_f32() * 23.0f32, fy - 14.0f32, 22.0f32, 16.0f32)
@@ -3949,7 +3981,7 @@ pub fn eio_gui_sdk_apply_action(
             if slot_id < 0i32 || slot_id.to_u64() >= host.base.container.slots.len() {
                 return false
             }
-            let (sact, sparam): (storage.SlotAction, i32) = egs_decode_slot_action(action_kind, param)
+            let (sact, sparam): (storage.SlotAction, i32) = egs_resolve_slot_action(host.base.container, slot_id.to_u64(), action_kind, param)
             if sid < EIO_SCREEN_COUNT {
                 let res: storage.ClickResult = eio_host_apply_click(mut host.base, mut st, slot_id, sact, sparam)
                 if !storage.SlotStack.is_empty(res.dropped) {

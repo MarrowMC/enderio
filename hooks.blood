@@ -11421,7 +11421,8 @@ pub fn on_combat_damage() -> f32 needs { marrow.Core, marrow.WorldRead, marrow.W
             }
             if ev.meta_id != 0u32 {
                 if eio_lookup_unwrapped_mcp1(box_val.live.host.components, ev.meta_id) is .Some(raw_p) {
-                    if decode_darksteel_mcp1(raw_p.view_of()) is .Some(item) {
+                    if decode_darksteel_mcp1(raw_p.view_of()) is .Some(item_in) {
+                        let item = item_in
                         let res: DamageShieldResult = absorb_darksteel_damage(mut item, ev.damage)
                         if res.energy_consumed > 0i64 {
                             if encode_darksteel_mcp1(item) is .Some(next_raw) {
@@ -11447,7 +11448,8 @@ pub fn on_combat_damage() -> f32 needs { marrow.Core, marrow.WorldRead, marrow.W
                     }
                     if mid != 0u32 {
                         if eio_lookup_unwrapped_mcp1(box_val.live.host.components, mid) is .Some(raw_p) {
-                            if decode_darksteel_mcp1(raw_p.view_of()) is .Some(item) {
+                            if decode_darksteel_mcp1(raw_p.view_of()) is .Some(item_in) {
+                                let item = item_in
                                 let res: DamageShieldResult = absorb_darksteel_damage(mut item, rem)
                                 if res.energy_consumed > 0i64 {
                                     if encode_darksteel_mcp1(item) is .Some(next_raw) {

@@ -14,6 +14,8 @@ priv const ECR_EV_PORT_UNREG: u64 = 5u64 << 32u64
 
 priv struct EcrFaultCfg {
     pub deny_slot: bool
+    pub deny_slot_idx: Option<u16>
+    pub allow_slot_budget: Option<u32>
     pub deny_carried: bool
     pub deny_drops: bool
     pub deny_intern: bool
@@ -27,6 +29,8 @@ priv struct EcrFaultCfg {
 priv fn ecr_fault_new() -> EcrFaultCfg {
     EcrFaultCfg {
         deny_slot: false,
+        deny_slot_idx: .None,
+        allow_slot_budget: .None,
         deny_carried: false,
         deny_drops: false,
         deny_intern: false,
@@ -47,6 +51,8 @@ priv fn ecr_set_faults(
 ) {
     std.sync.Shared.with_mutex<EcrFaultCfg, ()>(cfg, |mut c: EcrFaultCfg| {
         c.deny_slot = deny_slot
+        c.deny_slot_idx = .None
+        c.allow_slot_budget = .None
         c.deny_carried = deny_carried
         c.deny_drops = deny_drops
         c.deny_intern = deny_intern
@@ -100,7 +106,16 @@ priv layer EcrFaultWorldWrite(
         let deny: bool = std.sync.Shared.with_mutex<EcrFaultCfg, bool>(cfg, |mut c: EcrFaultCfg| -> bool {
             c.slot_writes += 1u32
             c.events.push(ECR_EV_SLOT | slot.to_u64())
-            c.deny_slot
+            if c.deny_slot || c.deny_slot_idx == .Some(slot) {
+                return true
+            }
+            if c.allow_slot_budget is .Some(rem) {
+                if rem == 0u32 {
+                    return true
+                }
+                c.allow_slot_budget = .Some(rem - 1u32)
+            }
+            false
         })
         if deny {
             return false
@@ -729,9 +744,7 @@ test "ecr_04_retry_queues_no_dupe_no_void_and_drop_at_pid" {
 
     // (d) ehk_write_player_inv_with_components writes only changed slots, skips META_ID_INVALID,
     //     and retains failed slot + carried writes for retry.
-    provide { marrow.SimHost(sim) } {
-        assert marrow.WorldWrite.set_player_slot(HV2_PID, 5u16, ecr_sh(h_cobble, 1i64, EHK_META_ID_INVALID))
-    }
+    ecr_force_player_slot(sim, HV2_PID, 5u16, ecr_sh(h_cobble, 1i64, EHK_META_ID_INVALID))
     assert eiat_interact_block(sim, 0i32, 64i32, 2i32, "enderio:alloy_smelter", "", 0u32)
     match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
@@ -783,7 +796,8 @@ test "ecr_04_retry_queues_no_dupe_no_void_and_drop_at_pid" {
     marrow.sim_set_event_context(sim, marrow.event_context_empty())
     assert eiat_count_player_item(sim, HV2_PID, h_iron) == 16i64
 
-    // (e) ehk_consume_hand_item retains failed set_player_slot and decrements sequentially without stale overwrite.
+    // (e) ehk_consume_hand_item fails closed when set_player_slot is denied (no free conduit,
+    //     no un-applied debit queued) and decrements sequentially once writes succeed.
     marrow.sim_set_player_selected_slot(sim, HV2_PID.to_u64(), 2u32)
     provide { marrow.SimHost(sim) } {
         assert marrow.WorldWrite.set_player_slot(HV2_PID, 2u16, ecr_sh(h_econd, 3i64, 0u32))
@@ -794,18 +808,22 @@ test "ecr_04_retry_queues_no_dupe_no_void_and_drop_at_pid" {
             let bv: EhkLiveBox = move value
             provide { marrow.SimHost(sim) } {
                 provide { EcrFaultWorldWrite(sim, cfg) } {
-                    ehk_consume_hand_item(mut bv, HV2_PID, 0u8, h_econd, false)
-                    ehk_consume_hand_item(mut bv, HV2_PID, 0u8, h_econd, false)
+                    assert !ehk_consume_hand_item(mut bv, HV2_PID, 0u8, h_econd, false)
                 }
             }
-            assert bv.pending_srv_slot_writes.len() == 1u64
-            assert bv.pending_srv_slot_writes[0u64].2.amount == 1i64
+            assert bv.pending_srv_slot_writes.len() == 0u64
+            ecr_set_faults(cfg, false, false, false, false)
+            provide { marrow.SimHost(sim) } {
+                provide { EcrFaultWorldWrite(sim, cfg) } {
+                    assert ehk_consume_hand_item(mut bv, HV2_PID, 0u8, h_econd, false)
+                    assert ehk_consume_hand_item(mut bv, HV2_PID, 0u8, h_econd, false)
+                }
+            }
+            assert bv.pending_srv_slot_writes.len() == 0u64
             let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
-    ecr_set_faults(cfg, false, false, false, false)
-    provide { marrow.SimHost(sim) } { let _: u64 = on_server_tick() }
     assert provide { marrow.SimHost(sim) } { marrow.WorldRead.player_slot_get(HV2_PID, 2u16).amount == 1i64 }
 
     // (f) handle_spawner_break_drop returns .None on ENTITY_NULL and .Some when accepted.
@@ -1798,17 +1816,13 @@ test "ecr_13_world_drops_coalesce_bound_and_reject_permanent_failures" {
         },
         _ => { assert false; return },
     }
-    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
-        st.players[0u64].inv.push(ecr_sh(h_cobble, 1i64, EHK_META_ID_INVALID))
-    })
+    ecr_force_player_slot(sim, HV2_PID, EHK_PLAYER_CARRIED_SLOT, ecr_sh(h_cobble, 1i64, EHK_META_ID_INVALID))
     ecr_reset_counters(cfg)
     ecr_set_faults(cfg, false, true, false, false)
     provide { marrow.SimHost(sim) } {
         provide { EcrFaultWorldWrite(sim, cfg) } { let _: u64 = on_server_tick() }
     }
-    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
-        let _: bool = try { let _: marrow.StackHandle = st.players[0u64].inv.pop()?; true } catch { std.NotFound { .. } => false }
-    })
+    ecr_force_player_slot(sim, HV2_PID, EHK_PLAYER_CARRIED_SLOT, marrow.stack_handle_empty())
     assert eiat_count_player_item(sim, HV2_PID, h_iron) == 5i64
     assert std.sync.Shared.with_mutex<EcrFaultCfg, u32>(cfg, |mut c: EcrFaultCfg| -> u32 { c.carried_calls }) == 0u32
     match ehk_test_try_claim(h_box) {
@@ -1832,8 +1846,8 @@ test "ecr_14_ext_hud_meta_invalid_guard_and_close_screen_uses_rpid" {
     let h_oct: u64 = content.id_hash_full("enderio:octadic_capacitor")
 
     // ehk_take_cap_from_player skips META_ID_INVALID slot 0 and takes valid slot 1 (upserting).
+    ecr_force_player_slot(sim, HV2_PID, 0u16, ecr_sh(h_basic, 1i64, EHK_META_ID_INVALID))
     provide { marrow.SimHost(sim) } {
-        assert marrow.WorldWrite.set_player_slot(HV2_PID, 0u16, ecr_sh(h_basic, 1i64, EHK_META_ID_INVALID))
         assert marrow.WorldWrite.set_player_slot(HV2_PID, 1u16, ecr_sh(h_oct, 2i64, 0u32))
     }
     let pending: Vec<(u32, u16, marrow.StackHandle)> = Vec.new<(u32, u16, marrow.StackHandle)>()
@@ -1855,6 +1869,1235 @@ test "ecr_14_ext_hud_meta_invalid_guard_and_close_screen_uses_rpid" {
     marrow.sim_set_event_context(sim, marrow.event_context_empty())
     assert ok
     assert std.sync.Shared.with_mutex<EcrFaultCfg, u32>(cfg, |mut c: EcrFaultCfg| -> u32 { c.last_close_pid }) == HV2_PID
+
+    provide { marrow.SimHost(sim) } { on_shutdown() }
+}
+
+priv layer EcrUnmirroredWorldRead(
+    s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    hide_uuid: bool,
+    hide_list: bool,
+): marrow.WorldRead {
+    fn get_block(dim: i32, x: i32, y: i32, z: i32) -> u32 {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.get_block(dim, x, y, z) }
+    }
+    fn is_loaded(dim: i32, cx: i32, cz: i32) -> bool {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.is_loaded(dim, cx, cz) }
+    }
+    fn raycast(dim: i32, origin: marrow.Vec3d, dir: marrow.Vec3d, max_dist: f32) -> Option<marrow.BlockHit> {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.raycast(dim, origin, dir, max_dist) }
+    }
+    fn light_at(dim: i32, x: i32, y: i32, z: i32) -> (u8, u8) {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.light_at(dim, x, y, z) }
+    }
+    fn sees_sky(dim: i32, x: i32, y: i32, z: i32) -> bool {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.sees_sky(dim, x, y, z) }
+    }
+    fn biome_at(dim: i32, x: i32, y: i32, z: i32) -> u32 {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.biome_at(dim, x, y, z) }
+    }
+    fn redstone_get(dim: i32, x: i32, y: i32, z: i32) -> u8 {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.redstone_get(dim, x, y, z) }
+    }
+    fn entity_query_box(dim: i32, min_p: marrow.Vec3d, max_p: marrow.Vec3d, mut out: [ai.EntityId]) -> u32 {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.entity_query_box(dim, min_p, max_p, mut out) }
+    }
+    fn player_list(mut out: [u32]) -> u32 {
+        if hide_list { return 0u32 }
+        provide { marrow.SimHost(s) } { marrow.WorldRead.player_list(mut out) }
+    }
+    fn player_slot_get(player_id: u32, slot: u16) -> marrow.StackHandle {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.player_slot_get(player_id, slot) }
+    }
+    fn port_slot_get(dim: i32, x: i32, y: i32, z: i32, face: u8, slot: u16) -> marrow.StackHandle {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.port_slot_get(dim, x, y, z, face, slot) }
+    }
+    fn player_pos(player_id: u32) -> marrow.Vec3d {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.player_pos(player_id) }
+    }
+    fn player_dim(player_id: u32) -> i32 {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.player_dim(player_id) }
+    }
+    fn port_query_neighbor(dim: i32, x: i32, y: i32, z: i32, face: u8, domain: u64) -> marrow.PortView {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.port_query_neighbor(dim, x, y, z, face, domain) }
+    }
+    fn player_selected_slot(player_id: u64) -> u32 {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.player_selected_slot(player_id) }
+    }
+    fn player_pose(player_id: u32) -> Option<(marrow.Vec3d, f32, f32)> {
+        if hide_uuid { return .None }
+        provide { marrow.SimHost(s) } { marrow.WorldRead.player_pose(player_id) }
+    }
+    fn player_uuid(player_id: u32) -> Option<(u64, u64)> {
+        if hide_uuid { return .None }
+        provide { marrow.SimHost(s) } { marrow.WorldRead.player_uuid(player_id) }
+    }
+    fn player_xp(player_id: u32) -> (i32, f32, i32) {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.player_xp(player_id) }
+    }
+    fn entity_passengers(vehicle: ai.EntityId, mut out: [ai.EntityId]) -> u32 {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.entity_passengers(vehicle, mut out) }
+    }
+    fn rider_input(rider: ai.EntityId) -> marrow.RiderInput {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.rider_input(rider) }
+    }
+    fn player_name(player_id: u32) -> str {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.player_name(player_id) }
+    }
+    fn player_vitals(player_id: u32) -> Option<marrow.PlayerVitals> {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.player_vitals(player_id) }
+    }
+    fn player_effects(player_id: u32, mut out: [marrow.ActiveEffect]) -> u32 {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.player_effects(player_id, mut out) }
+    }
+    fn entity_get(entity: ai.EntityId) -> Option<marrow.EntityInfo> {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.entity_get(entity) }
+    }
+    fn senses(player_id: u32) -> Option<marrow.Senses> {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.senses(player_id) }
+    }
+    fn block_facts(states: [u32], mut out: [marrow.BlockFacts]) -> u32 {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.block_facts(states, mut out) }
+    }
+    fn block_boxes(first: u32, mut out: [f32]) -> u32 {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.block_boxes(first, mut out) }
+    }
+    fn block_state_name(state: u32, mut out: [u8]) -> i64 {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.block_state_name(state, mut out) }
+    }
+    fn block_state_id(name: str) -> Option<u32> {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.block_state_id(name) }
+    }
+    fn block_break_ticks(player_id: u32, slot: u32, states: [u32], mut out: [i32]) -> u32 {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.block_break_ticks(player_id, slot, states, mut out) }
+    }
+    fn get_blocks(dim: i32, x: i32, y: i32, z: i32, size_x: u32, size_y: u32, size_z: u32, mut out: [u32]) -> u32 {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.get_blocks(dim, x, y, z, size_x, size_y, size_z, mut out) }
+    }
+    fn block_changes(after_seq: u64, mut out: [marrow.BlockChange]) -> u32 {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.block_changes(after_seq, mut out) }
+    }
+    fn player_item_details(player_id: u32, slot: u16) -> Option<marrow.ItemDetails> {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.player_item_details(player_id, slot) }
+    }
+    fn player_item_enchantments(player_id: u32, slot: u16, mut out: [marrow.ItemEnchantment]) -> u32 {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.player_item_enchantments(player_id, slot, mut out) }
+    }
+    fn player_item_text(player_id: u32, slot: u16, kind: u8, index: u32, mut out: [u8]) -> u32 {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.player_item_text(player_id, slot, kind, index, mut out) }
+    }
+    fn world_info(dim: i32) -> Option<marrow.WorldInfo> {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.world_info(dim) }
+    }
+    fn sign_text(dim: i32, x: i32, y: i32, z: i32, front: bool, line: u32, mut out: [u8]) -> Option<u32> {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.sign_text(dim, x, y, z, front, line, mut out) }
+    }
+    fn entity_uuid(entity: ai.EntityId) -> Option<(u64, u64)> {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.entity_uuid(entity) }
+    }
+    fn entity_custom_name(entity: ai.EntityId, mut out: [u8]) -> i64 {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.entity_custom_name(entity, mut out) }
+    }
+    fn entity_item(entity: ai.EntityId, hand: u8) -> marrow.StackHandle {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.entity_item(entity, hand) }
+    }
+    fn entity_item_details(entity: ai.EntityId, hand: u8) -> Option<marrow.ItemDetails> {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.entity_item_details(entity, hand) }
+    }
+    fn raycast_shapes(dim: i32, origin: marrow.Vec3d, dir: marrow.Vec3d, max_dist: f32, flags: u32) -> Option<marrow.BlockHit> {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.raycast_shapes(dim, origin, dir, max_dist, flags) }
+    }
+    fn block_acks() -> (u32, u32) {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.block_acks() }
+    }
+    fn world_identity() -> marrow.WorldIdentity {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.world_identity() }
+    }
+    fn dimension_name(dim: i32, mut out: [u8]) -> i64 {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.dimension_name(dim, mut out) }
+    }
+    fn dimension_list(mut out: [i32]) -> u32 {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.dimension_list(mut out) }
+    }
+    fn appearance_epoch() -> u64 {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.appearance_epoch() }
+    }
+    fn block_appearance(states: [u32], mut out: [marrow.BlockAppearance]) -> u32 {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.block_appearance(states, mut out) }
+    }
+    fn biome_tints(biome_ids: [u32], mut out: [marrow.BiomeTint]) -> u32 {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.biome_tints(biome_ids, mut out) }
+    }
+    fn chunk_snapshot(dim: i32, cx: i32, cz: i32, flags: u32, mut out: [u8]) -> i64 {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.chunk_snapshot(dim, cx, cz, flags, mut out) }
+    }
+    fn chunk_events(after_seq: u64, mut out: [marrow.ChunkEvent]) -> u32 {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.chunk_events(after_seq, mut out) }
+    }
+    fn loaded_chunks(dim: i32, offset: u32, mut out: [marrow.ChunkCoord]) -> u32 {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.loaded_chunks(dim, offset, mut out) }
+    }
+    fn saved_regions_req(dim: i32) -> u64 {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.saved_regions_req(dim) }
+    }
+    fn saved_region_mask_req(dim: i32, rx: i32, rz: i32) -> u64 {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.saved_region_mask_req(dim, rx, rz) }
+    }
+    fn saved_chunk_req(dim: i32, cx: i32, cz: i32, min_status: u8, flags: u32, priority: u32) -> u64 {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.saved_chunk_req(dim, cx, cz, min_status, flags, priority) }
+    }
+    fn world_query_cancel(id: u64) -> bool {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.world_query_cancel(id) }
+    }
+    fn world_query_poll(mut out: [marrow.WorldQueryDone]) -> u32 {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.world_query_poll(mut out) }
+    }
+    fn world_query_take(id: u64, mut out: [u8]) -> i64 {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.world_query_take(id, mut out) }
+    }
+    fn terrain_sample_req(req: marrow.TerrainSampleReq) -> u64 {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.terrain_sample_req(req) }
+    }
+    fn terrain_preview_info(dim: i32) -> marrow.TerrainPreviewInfo {
+        provide { marrow.SimHost(s) } { marrow.WorldRead.terrain_preview_info(dim) }
+    }
+}
+
+priv fn ecr_force_player_slot(
+    sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    pid: u32,
+    slot: u16,
+    sh: marrow.StackHandle,
+) {
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
+        let i: u64 = 0u64
+        while i < st.players.len() {
+            if st.players[i].id == pid {
+                if slot == EHK_PLAYER_CARRIED_SLOT {
+                    st.players[i].cursor = sh
+                } else if slot.to_u64() < st.players[i].inv.len() {
+                    st.players[i].inv[slot.to_u64()] = sh
+                }
+                return
+            }
+            i += 1u64
+        }
+    })
+}
+
+priv fn ecr_remove_sim_player(
+    sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    pid: u32,
+) {
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(sim, |mut st: marrow.SimState| {
+        let n: u64 = st.players.len()
+        let i: u64 = 0u64
+        while i < n {
+            if st.players[i].id == pid {
+                let j: u64 = i
+                while j + 1u64 < n {
+                    st.players[j] = st.players[j + 1u64].clone()
+                    j += 1u64
+                }
+                let _: bool = try { let _: marrow.SimPlayer = st.players.pop()?; true } catch { std.NotFound { .. } => false }
+                return
+            }
+            i += 1u64
+        }
+    })
+}
+
+test "ecr_15_unmirrored_player_uuid_none_no_dupe" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = ecr_new_sim()
+    defer marrow.sim_close(move sim)
+    let cfg: std.sync.Shared<std.sync.Mutex<EcrFaultCfg>> = std.sync.Shared.new_mutex<EcrFaultCfg>(ecr_fault_new())
+    defer std.sync.Shared.release_mutex(move cfg)
+    let h_box: u64 = hv2_read_box_handle(sim)
+    let h_dirt: u64 = content.id_hash_full("minecraft:dirt")
+
+    // 1. Inventory-only mirror (player_uuid == .None, player_pose == .None, still in player_list):
+    //    pickup 1 dirt on soul_binder -> tick -> leave must conserve exactly 1 dirt (no 1 -> 2 dupe).
+    assert hv2_place(sim, 0i32, 64i32, 2i32, "enderio:soul_binder")
+    provide { marrow.SimHost(sim) } {
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 4u16, ecr_sh(h_dirt, 1i64, 0u32))
+    }
+    assert eiat_interact_block(sim, 0i32, 64i32, 2i32, "enderio:soul_binder", "", 0u32)
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let snap: [storage.SlotStack; 36] = ehk_snapshot_container_player_slots(bv.live.host.base.container)
+            assert snap[4u64].count == 1i32
+            snap[4u64] = storage.SlotStack.empty()
+            ehk_restore_container_player_slots(mut bv.live.host.base.container, snap)
+            bv.live.host.base.container.carried = storage.SlotStack.new(h_dirt, 1i32, 64i32, 0u32)
+            bv.pending_srv_inv_write_pid = HV2_PID
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    hv2_clear_drops(sim)
+    provide { marrow.SimHost(sim) } {
+        provide { EcrUnmirroredWorldRead(sim, true, false) } {
+            assert marrow.WorldRead.player_uuid(HV2_PID).is_none()
+            assert ehk_player_is_online(HV2_PID)
+            let _: u64 = on_server_tick()
+        }
+    }
+    assert provide { marrow.SimHost(sim) } { marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(HV2_PID, 4u16)) }
+    assert ecr_cursor_of(sim, HV2_PID).amount == 1i64
+    marrow.sim_set_event_context(sim, hv2_ev(12u16, 0i32, 0i32, 0i32, 0i32, 0u8, HV2_PID, 0u64, 0u64, 0u32, 0u32))
+    provide { marrow.SimHost(sim) } {
+        provide { EcrUnmirroredWorldRead(sim, true, false) } {
+            assert on_player_leave()
+        }
+    }
+    marrow.sim_set_event_context(sim, marrow.event_context_empty())
+    assert eiat_count_player_item(sim, HV2_PID, h_dirt) == 1i64
+    assert ecr_find_drop_amount(sim, h_dirt) == 0i64
+    assert marrow.stack_handle_is_empty(ecr_cursor_of(sim, HV2_PID))
+
+    // 2. Both player_uuid == .None AND omitted from player_list (ehk_player_is_online == false),
+    //    with set_player_slot denied: un-applied debit of 1 dirt (from 2 -> 1 half-pickup) must
+    //    cancel carried/refund instead of dropping a duplicate copy into the world.
+    provide { marrow.SimHost(sim) } {
+        let sl: u16 = 0u16
+        while sl < 36u16 {
+            let _: bool = marrow.WorldWrite.set_player_slot(HV2_PID, sl, marrow.stack_handle_empty())
+            sl += 1u16
+        }
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 16u16, ecr_sh(h_dirt, 2i64, 0u32))
+    }
+    assert eiat_interact_block(sim, 0i32, 64i32, 2i32, "enderio:soul_binder", "", 0u32)
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let snap: [storage.SlotStack; 36] = ehk_snapshot_container_player_slots(bv.live.host.base.container)
+            snap[16u64] = storage.SlotStack.new(h_dirt, 1i32, 64i32, 0u32)
+            ehk_restore_container_player_slots(mut bv.live.host.base.container, snap)
+            bv.live.host.base.container.carried = storage.SlotStack.new(h_dirt, 1i32, 64i32, 0u32)
+            bv.pending_srv_inv_write_pid = HV2_PID
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    hv2_clear_drops(sim)
+    ecr_set_faults(cfg, true, true, false, false)
+    provide { marrow.SimHost(sim) } {
+        provide { EcrUnmirroredWorldRead(sim, true, true) } {
+            provide { EcrFaultWorldWrite(sim, cfg) } {
+                assert !ehk_player_is_online(HV2_PID)
+                let _: u64 = on_server_tick()
+            }
+        }
+    }
+    marrow.sim_set_event_context(sim, hv2_ev(12u16, 0i32, 0i32, 0i32, 0i32, 0u8, HV2_PID, 0u64, 0u64, 0u32, 0u32))
+    provide { marrow.SimHost(sim) } {
+        provide { EcrUnmirroredWorldRead(sim, true, true) } {
+            provide { EcrFaultWorldWrite(sim, cfg) } {
+                assert on_player_leave()
+            }
+        }
+    }
+    marrow.sim_set_event_context(sim, marrow.event_context_empty())
+    assert eiat_count_player_item(sim, HV2_PID, h_dirt) == 2i64
+    assert ecr_find_drop_amount(sim, h_dirt) == 0i64
+
+    // 3. Same unmirrored/unlisted player, but host accepts set_player_slot: debit still applies.
+    ecr_set_faults(cfg, false, false, false, false)
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            ehk_upsert_pending_slot_write(mut bv.pending_srv_slot_writes, HV2_PID, 16u16, ecr_sh(h_dirt, 1i64, 0u32))
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    provide { marrow.SimHost(sim) } {
+        provide { EcrUnmirroredWorldRead(sim, true, true) } {
+            let _: u64 = on_server_tick()
+        }
+    }
+    assert provide { marrow.SimHost(sim) } { marrow.WorldRead.player_slot_get(HV2_PID, 16u16).amount == 1i64 }
+
+    // 4. Player vanishes from WorldRead after a failed online debit (missed on_player_leave):
+    //    recorded baseline cancels the paired refund instead of dropping a duplicate stack.
+    let pid_gone: u32 = 91u32
+    let _: ai.EntityId = marrow.sim_add_player(sim, pid_gone, 0i32, marrow.Vec3d { x: 1.5f64, y: 64.0f64, z: 1.5f64 })
+    provide { marrow.SimHost(sim) } {
+        assert marrow.WorldWrite.set_player_slot(pid_gone, 4u16, ecr_sh(h_dirt, 64i64, 0u32))
+    }
+    let sess_rec: EioActiveSessionRecord = EioActiveSessionRecord {
+        player_id: pid_gone.to_u64(), dim: 0i32, x: 0i32, y: 64i32, z: 2i32,
+        screen_rev: 1u32, screen_id: EIO_SCREEN_SOUL_BINDER, active: true,
+    }
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            ehk_upsert_pending_slot_write(mut bv.pending_srv_slot_writes, pid_gone, 4u16, marrow.stack_handle_empty())
+            bv.pending_srv_refunds.push(EhkPendingRefund {
+                pid: pid_gone,
+                stack: storage.SlotStack.new(h_dirt, 64i32, 64i32, 0u32),
+                sess_opt: .Some(sess_rec),
+                needs_cursor_clear: true,
+            })
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    ecr_set_faults(cfg, true, true, false, false)
+    provide { marrow.SimHost(sim) } {
+        provide { EcrFaultWorldWrite(sim, cfg) } { let _: u64 = on_server_tick() }
+    }
+    ecr_remove_sim_player(sim, pid_gone)
+    hv2_clear_drops(sim)
+    ecr_set_faults(cfg, false, false, false, false)
+    provide { marrow.SimHost(sim) } { let _: u64 = on_server_tick() }
+    assert ecr_find_drop_amount(sim, h_dirt) == 0i64
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert !ehk_has_pending_player_inv(bv)
+            assert bv.pending_srv_slot_base.len() == 0u64
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    provide { marrow.SimHost(sim) } { on_shutdown() }
+}
+
+test "ecr_16_full_ring_on_player_leave_debit_ordering_and_netting" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = ecr_new_sim()
+    defer marrow.sim_close(move sim)
+    let cfg: std.sync.Shared<std.sync.Mutex<EcrFaultCfg>> = std.sync.Shared.new_mutex<EcrFaultCfg>(ecr_fault_new())
+    defer std.sync.Shared.release_mutex(move cfg)
+    let h_box: u64 = hv2_read_box_handle(sim)
+    let h_dirt: u64 = content.id_hash_full("minecraft:dirt")
+    let h_gold: u64 = content.id_hash_full("minecraft:gold_ingot")
+    let sess_rec: EioActiveSessionRecord = EioActiveSessionRecord {
+        player_id: HV2_PID.to_u64(), dim: 0i32, x: 0i32, y: 64i32, z: 2i32,
+        screen_rev: 1u32, screen_id: EIO_SCREEN_SOUL_BINDER, active: true,
+    }
+
+    // 1. Denied slot debit with allowed set_carried defers set_carried (never 64 + 64 on host),
+    //    and on_player_leave under denied set_player_slot nets the debit against carried (0 dropped).
+    assert hv2_place(sim, 0i32, 64i32, 2i32, "enderio:soul_binder")
+    provide { marrow.SimHost(sim) } {
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 4u16, ecr_sh(h_dirt, 64i64, 0u32))
+    }
+    assert eiat_interact_block(sim, 0i32, 64i32, 2i32, "enderio:soul_binder", "", 0u32)
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let snap: [storage.SlotStack; 36] = ehk_snapshot_container_player_slots(bv.live.host.base.container)
+            snap[4u64] = storage.SlotStack.empty()
+            ehk_restore_container_player_slots(mut bv.live.host.base.container, snap)
+            bv.live.host.base.container.carried = storage.SlotStack.new(h_dirt, 64i32, 64i32, 0u32)
+            bv.pending_srv_inv_write_pid = HV2_PID
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    ecr_reset_counters(cfg)
+    ecr_set_faults(cfg, true, false, false, false)
+    provide { marrow.SimHost(sim) } {
+        provide { EcrFaultWorldWrite(sim, cfg) } { let _: u64 = on_server_tick() }
+    }
+    assert std.sync.Shared.with_mutex<EcrFaultCfg, u32>(cfg, |mut c: EcrFaultCfg| -> u32 { c.carried_calls }) == 0u32
+    assert marrow.stack_handle_is_empty(ecr_cursor_of(sim, HV2_PID))
+    hv2_clear_drops(sim)
+    marrow.sim_set_event_context(sim, hv2_ev(12u16, 0i32, 0i32, 0i32, 0i32, 0u8, HV2_PID, 0u64, 0u64, 0u32, 0u32))
+    provide { marrow.SimHost(sim) } {
+        provide { EcrFaultWorldWrite(sim, cfg) } { assert on_player_leave() }
+    }
+    marrow.sim_set_event_context(sim, marrow.event_context_empty())
+    assert eiat_count_player_item(sim, HV2_PID, h_dirt) == 64i64
+    assert ecr_find_drop_amount(sim, h_dirt) == 0i64
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert !ehk_has_pending_player_inv(bv)
+            assert bv.pending_srv_drops.len() == 0u64
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    // 2. Un-applied slot-to-slot move (slot 4: 64 -> 0, slot 5: 0 -> 64) nets to 0, so a separate
+    //    10-dirt refund from a machine output is still dropped (64 + 10 = 74, no void).
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            ehk_upsert_pending_slot_write(mut bv.pending_srv_slot_writes, HV2_PID, 4u16, marrow.stack_handle_empty())
+            ehk_upsert_pending_slot_write(mut bv.pending_srv_slot_writes, HV2_PID, 5u16, ecr_sh(h_dirt, 64i64, 0u32))
+            bv.pending_srv_refunds.push(EhkPendingRefund {
+                pid: HV2_PID,
+                stack: storage.SlotStack.new(h_dirt, 10i32, 64i32, 0u32),
+                sess_opt: .Some(sess_rec),
+                needs_cursor_clear: false,
+            })
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    hv2_clear_drops(sim)
+    ecr_set_faults(cfg, true, false, false, false)
+    marrow.sim_set_event_context(sim, hv2_ev(12u16, 0i32, 0i32, 0i32, 0i32, 0u8, HV2_PID, 0u64, 0u64, 0u32, 0u32))
+    provide { marrow.SimHost(sim) } {
+        provide { EcrFaultWorldWrite(sim, cfg) } { let _: bool = on_player_leave() }
+    }
+    marrow.sim_set_event_context(sim, marrow.event_context_empty())
+    assert eiat_count_player_item(sim, HV2_PID, h_dirt) == 64i64
+    assert ecr_find_drop_amount(sim, h_dirt) == 10i64
+
+    // 3. Partial flush: slot 4 debit already succeeded (host empty), paired slot 5 credit fails on
+    //    on_player_leave -> net credit drops to the world (no void).
+    provide { marrow.SimHost(sim) } {
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 4u16, marrow.stack_handle_empty())
+    }
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            ehk_upsert_pending_slot_write(mut bv.pending_srv_slot_writes, HV2_PID, 5u16, ecr_sh(h_dirt, 12i64, 0u32))
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    hv2_clear_drops(sim)
+    ecr_set_faults(cfg, true, false, false, false)
+    marrow.sim_set_event_context(sim, hv2_ev(12u16, 0i32, 0i32, 0i32, 0i32, 0u8, HV2_PID, 0u64, 0u64, 0u32, 0u32))
+    provide { marrow.SimHost(sim) } {
+        provide { EcrFaultWorldWrite(sim, cfg) } { let _: bool = on_player_leave() }
+    }
+    marrow.sim_set_event_context(sim, marrow.event_context_empty())
+    assert ecr_find_drop_amount(sim, h_dirt) == 12i64
+
+    // 4. Queued GUI drop (Q) is deferred while its slot debit fails, and cancelled on leave if still failing.
+    provide { marrow.SimHost(sim) } {
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 0u16, ecr_sh(h_dirt, 10i64, 0u32))
+    }
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            ehk_upsert_pending_slot_write(mut bv.pending_srv_slot_writes, HV2_PID, 0u16, ecr_sh(h_dirt, 9i64, 0u32))
+            ehk_enqueue_srv_drop(mut bv.pending_srv_drops, HV2_PID, storage.SlotStack.new(h_dirt, 1i32, 64i32, 0u32), .Some(sess_rec))
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    hv2_clear_drops(sim)
+    ecr_set_faults(cfg, true, false, false, false)
+    provide { marrow.SimHost(sim) } {
+        provide { EcrFaultWorldWrite(sim, cfg) } { let _: u64 = on_server_tick() }
+    }
+    assert ecr_find_drop_amount(sim, h_dirt) == 0i64
+    marrow.sim_set_event_context(sim, hv2_ev(12u16, 0i32, 0i32, 0i32, 0i32, 0u8, HV2_PID, 0u64, 0u64, 0u32, 0u32))
+    provide { marrow.SimHost(sim) } {
+        provide { EcrFaultWorldWrite(sim, cfg) } { let _: bool = on_player_leave() }
+    }
+    marrow.sim_set_event_context(sim, marrow.event_context_empty())
+    assert ecr_find_drop_amount(sim, h_dirt) == 0i64
+    assert eiat_count_player_item(sim, HV2_PID, h_dirt) == 10i64
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.pending_srv_drops.len() == 0u64
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    // 5. Flush ordering: credit on slot 1 queued before debit on slot 0 still executes slot 0 first;
+    //    swaps clear both slots before writing either credit (4 writes: 1, 2, 1, 2).
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            ehk_upsert_pending_slot_write(mut bv.pending_srv_slot_writes, HV2_PID, 1u16, ecr_sh(h_dirt, 10i64, 0u32))
+            ehk_upsert_pending_slot_write(mut bv.pending_srv_slot_writes, HV2_PID, 0u16, marrow.stack_handle_empty())
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    ecr_reset_counters(cfg)
+    ecr_set_faults(cfg, false, false, false, false)
+    provide { marrow.SimHost(sim) } {
+        provide { EcrFaultWorldWrite(sim, cfg) } { let _: u64 = on_server_tick() }
+    }
+    let order_ok: bool = std.sync.Shared.with_mutex<EcrFaultCfg, bool>(cfg, |mut c: EcrFaultCfg| -> bool {
+        c.events.len() == 2u64
+            && c.events[0u64] == (ECR_EV_SLOT | 0u64)
+            && c.events[1u64] == (ECR_EV_SLOT | 1u64)
+    })
+    assert order_ok
+
+    provide { marrow.SimHost(sim) } {
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 2u16, ecr_sh(h_gold, 3i64, 0u32))
+    }
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            ehk_upsert_pending_slot_write(mut bv.pending_srv_slot_writes, HV2_PID, 1u16, ecr_sh(h_gold, 3i64, 0u32))
+            ehk_upsert_pending_slot_write(mut bv.pending_srv_slot_writes, HV2_PID, 2u16, ecr_sh(h_dirt, 10i64, 0u32))
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    ecr_reset_counters(cfg)
+    provide { marrow.SimHost(sim) } {
+        provide { EcrFaultWorldWrite(sim, cfg) } { let _: u64 = on_server_tick() }
+    }
+    let swap_ok: bool = std.sync.Shared.with_mutex<EcrFaultCfg, bool>(cfg, |mut c: EcrFaultCfg| -> bool {
+        c.events.len() == 4u64
+            && c.events[0u64] == (ECR_EV_SLOT | 1u64)
+            && c.events[1u64] == (ECR_EV_SLOT | 2u64)
+            && c.events[2u64] == (ECR_EV_SLOT | 1u64)
+            && c.events[3u64] == (ECR_EV_SLOT | 2u64)
+    })
+    assert swap_ok
+    assert provide { marrow.SimHost(sim) } {
+        marrow.WorldRead.player_slot_get(HV2_PID, 1u16).key.bits == h_gold
+            && marrow.WorldRead.player_slot_get(HV2_PID, 2u16).key.bits == h_dirt
+    }
+
+    provide { marrow.SimHost(sim) } { on_shutdown() }
+}
+
+test "ecr_17_consume_hand_item_fail_closed_conduit_suppress_and_meta_guard" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = ecr_new_sim()
+    defer marrow.sim_close(move sim)
+    let cfg: std.sync.Shared<std.sync.Mutex<EcrFaultCfg>> = std.sync.Shared.new_mutex<EcrFaultCfg>(ecr_fault_new())
+    defer std.sync.Shared.release_mutex(move cfg)
+    let h_box: u64 = hv2_read_box_handle(sim)
+    let h_econd: u64 = content.id_hash_full("enderio:energy_conduit")
+    let h_icond: u64 = content.id_hash_full("enderio:item_conduit")
+    let h_ccond: u64 = content.id_hash_full("enderio:chemical_conduit")
+    let h_cond_blk: u64 = content.id_hash_full("enderio:conduit")
+    let h_pick: u64 = content.id_hash_full("minecraft:diamond_pickaxe")
+
+    provide { marrow.SimHost(sim) } {
+        marrow.WorldWrite.set_block(0i32, 0i32, 64i32, 2i32, 10u32)
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 0u16, ecr_sh(h_econd, 2i64, 0u32))
+    }
+
+    // 1. Denied set_player_slot while unmirrored (and unlisted) must NOT place a conduit for free.
+    ecr_set_faults(cfg, true, false, false, false)
+    marrow.sim_set_event_cancelled(sim, false)
+    marrow.sim_set_event_context(sim, hv2_ev(HV2_HOOK_ITEM, 0i32, 0i32, 64i32, 2i32, FACE_EAST, HV2_PID, 0u64, h_econd, 0u32, 0u32))
+    let rc_denied: u16 = provide { marrow.SimHost(sim) } {
+        provide { EcrUnmirroredWorldRead(sim, true, true) } {
+            provide { EcrFaultWorldWrite(sim, cfg) } { on_item_action() }
+        }
+    }
+    marrow.sim_set_event_context(sim, marrow.event_context_empty())
+    assert rc_denied == DS_ACTION_PASS
+    assert marrow.sim_event_cancelled(sim)
+    assert provide { marrow.SimHost(sim) } { marrow.WorldRead.get_block(0i32, 1i32, 64i32, 2i32) == 0u32 }
+    assert provide { marrow.SimHost(sim) } { marrow.WorldRead.player_slot_get(HV2_PID, 0u16).amount == 2i64 }
+
+    // 2. Unmirrored (player_uuid == .None) with allowed set_player_slot places AND consumes 2 -> 1.
+    ecr_set_faults(cfg, false, false, false, false)
+    marrow.sim_set_event_cancelled(sim, false)
+    marrow.sim_set_event_context(sim, hv2_ev(HV2_HOOK_ITEM, 0i32, 0i32, 64i32, 2i32, FACE_EAST, HV2_PID, 0u64, h_econd, 0u32, 0u32))
+    let rc_ok: u16 = provide { marrow.SimHost(sim) } {
+        provide { EcrUnmirroredWorldRead(sim, true, false) } { on_item_action() }
+    }
+    marrow.sim_set_event_context(sim, marrow.event_context_empty())
+    assert rc_ok == DS_ACTION_SUCCESS
+    assert provide { marrow.SimHost(sim) } { marrow.WorldRead.get_block(0i32, 1i32, 64i32, 2i32) != 0u32 }
+    assert provide { marrow.SimHost(sim) } { marrow.WorldRead.player_slot_get(HV2_PID, 0u16).amount == 1i64 }
+
+    // 3. on_block_interact merge for core (item_conduit) and extra (chemical_conduit) fails closed when denied.
+    provide { marrow.SimHost(sim) } {
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 0u16, ecr_sh(h_icond, 1i64, 0u32))
+    }
+    ecr_set_faults(cfg, true, false, false, false)
+    marrow.sim_set_event_context(sim, hv2_ev(HV2_HOOK_INTERACT, 0i32, 1i32, 64i32, 2i32, FACE_UP, HV2_PID, h_cond_blk, h_icond, 0u32, 0u32))
+    let merge_core_denied: bool = provide { marrow.SimHost(sim) } {
+        provide { EcrFaultWorldWrite(sim, cfg) } { on_block_interact() }
+    }
+    marrow.sim_set_event_context(sim, marrow.event_context_empty())
+    assert !merge_core_denied
+
+    provide { marrow.SimHost(sim) } {
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 0u16, ecr_sh(h_ccond, 1i64, 0u32))
+    }
+    marrow.sim_set_event_context(sim, hv2_ev(HV2_HOOK_INTERACT, 0i32, 1i32, 64i32, 2i32, FACE_UP, HV2_PID, h_cond_blk, h_ccond, 0u32, 0u32))
+    let merge_ext_denied: bool = provide { marrow.SimHost(sim) } {
+        provide { EcrFaultWorldWrite(sim, cfg) } { on_block_interact() }
+    }
+    marrow.sim_set_event_context(sim, marrow.event_context_empty())
+    assert !merge_ext_denied
+
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let .Some(b) = ConduitWorld.bundle_at(bv.live.state.conduits, 0i32, graph.pack_pos(1i32, 64i32, 2i32)) else {
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+                assert false
+                return
+            }
+            assert bundle_has_type(b, COND_ENERGY) && !bundle_has_type(b, COND_ITEM) && !bundle_has_type(b, COND_CHEMICAL)
+            assert bv.pending_srv_slot_writes.len() == 0u64
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    // 4. Survival live break of conduit bundle calls suppress_vanilla_drops() and drops 1 strand.
+    hv2_clear_drops(sim)
+    marrow.sim_set_vanilla_drops_suppressed(sim, false)
+    assert hv2_break(sim, 1i32, 64i32, 2i32)
+    assert marrow.sim_vanilla_drops_suppressed(sim)
+    assert hv2_drop_count(sim) == 1u64
+
+    // 5. META_ID_INVALID slot-click guard and machine-slot max_stack preservation.
+    assert hv2_place(sim, 2i32, 64i32, 2i32, "enderio:alloy_smelter")
+    assert eiat_interact_block(sim, 2i32, 64i32, 2i32, "enderio:alloy_smelter", "", 0u32)
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let snap: [storage.SlotStack; 36] = ehk_snapshot_container_player_slots(bv.live.host.base.container)
+            snap[0u64] = storage.SlotStack.new(h_pick, 1i32, 1i32, EHK_META_ID_INVALID)
+            snap[1u64] = storage.SlotStack.new(h_pick, 1i32, 1i32, 0u32)
+            ehk_restore_container_player_slots(mut bv.live.host.base.container, snap)
+            let hb0: i32 = -1i32
+            let hb1: i32 = -1i32
+            let hi: u64 = 0u64
+            let di: u64 = 0u64
+            while di < bv.live.host.base.container.defs.len() {
+                let d: storage.SlotDef = bv.live.host.base.container.defs[di]
+                if d.kind == .PlayerHotbar {
+                    if hi == 0u64 { hb0 = d.id.to_i32() }
+                    if hi == 1u64 { hb1 = d.id.to_i32() }
+                    hi += 1u64
+                }
+                di += 1u64
+            }
+            assert hb0 >= 0i32 && hb1 >= 0i32
+            assert ehk_slot_click_touches_invalid_meta(bv.live.host.components, bv.live.host.base.container, .SlotClick { slot_id: hb0, action_kind: EIO_SDK_SLOT_PICKUP_ALL, param: 0u8 })
+            assert ehk_slot_click_touches_invalid_meta(bv.live.host.components, bv.live.host.base.container, .SlotClick { slot_id: 1i32, action_kind: EIO_SDK_SLOT_HOTBAR_SWAP, param: 0u8 })
+            assert !ehk_slot_click_touches_invalid_meta(bv.live.host.components, bv.live.host.base.container, .SlotClick { slot_id: hb1, action_kind: EIO_SDK_SLOT_PICKUP_ALL, param: 0u8 })
+            assert !ehk_slot_click_touches_invalid_meta(bv.live.host.components, bv.live.host.base.container, .SlotClick { slot_id: 1i32, action_kind: EIO_SDK_SLOT_HOTBAR_SWAP, param: 1u8 })
+            bv.live.host.base.container.carried = storage.SlotStack.new(h_pick, 1i32, 1i32, EHK_META_ID_INVALID)
+            assert ehk_slot_click_touches_invalid_meta(bv.live.host.components, bv.live.host.base.container, .SlotClick { slot_id: hb1, action_kind: EIO_SDK_SLOT_PICKUP_ALL, param: 0u8 })
+            // Permanently unmirrorable missing Ender IO Blood-range meta_id is also blocked.
+            bv.live.host.base.container.carried = storage.SlotStack.new(h_pick, 1i32, 1i32, 0x9000_BEEFu32)
+            assert ehk_slot_click_touches_invalid_meta(bv.live.host.components, bv.live.host.base.container, .SlotClick { slot_id: hb1, action_kind: EIO_SDK_SLOT_PICKUP_ALL, param: 0u8 })
+            bv.live.host.base.container.carried = storage.SlotStack.empty()
+
+            // Machine slot re-sync preserves tighter max_stack (1 instead of widening to 64).
+            let _: bool = storage.ContainerSession.set_slot(mut bv.live.host.base.container, 1u16, storage.SlotStack.new(h_pick, 1i32, 1i32, 0u32))
+            emh_set_session_slot_quiet(mut bv.live.host.base.container, 1u16, storage.SlotStack.new(h_pick, 1i32, 64i32, 0u32))
+            assert storage.ContainerSession.get_slot(bv.live.host.base.container, 1u16).max_stack == 1i32
+            elh_set_slot_if_diff(mut bv.live.host.base.container, 1u16, storage.SlotStack.new(h_pick, 1i32, 64i32, 0u32))
+            assert storage.ContainerSession.get_slot(bv.live.host.base.container, 1u16).max_stack == 1i32
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    provide { marrow.SimHost(sim) } { on_shutdown() }
+}
+
+priv fn ecr_find_drop_amount_meta(
+    sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    raw_hash: u64,
+    meta_id: u32,
+) -> i64 {
+    let packed: u64 = if meta_id == 0u32 {
+        raw_hash
+    } else {
+        content.canonical_to_resource_key_bits(content.CanonicalKey.new(content.RES_KIND_ITEM, raw_hash), meta_id) ?? 0u64
+    }
+    std.sync.Shared.with_mutex<marrow.SimState, i64>(sim, |mut st: marrow.SimState| -> i64 {
+        let sum: i64 = 0i64
+        let i: u64 = 0u64
+        while i < st.dropped_items.len() {
+            let d = st.dropped_items[i]
+            if d.stack.key.bits == packed {
+                sum += d.stack.amount
+            }
+            i += 1u64
+        }
+        sum
+    })
+}
+
+test "ecr_18_partial_swap_clear_baselined_offline_and_meta_strict_netting" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = ecr_new_sim()
+    defer marrow.sim_close(move sim)
+    let cfg: std.sync.Shared<std.sync.Mutex<EcrFaultCfg>> = std.sync.Shared.new_mutex<EcrFaultCfg>(ecr_fault_new())
+    defer std.sync.Shared.release_mutex(move cfg)
+    let h_box: u64 = hv2_read_box_handle(sim)
+    let h_dirt: u64 = content.id_hash_full("minecraft:dirt")
+    let h_gold: u64 = content.id_hash_full("minecraft:gold_ingot")
+    let h_iron: u64 = content.id_hash_full("minecraft:iron_ingot")
+    let h_econd: u64 = content.id_hash_full("enderio:energy_conduit")
+    let sess_rec: EioActiveSessionRecord = EioActiveSessionRecord {
+        player_id: HV2_PID.to_u64(), dim: 0i32, x: 0i32, y: 64i32, z: 2i32,
+        screen_rev: 1u32, screen_id: EIO_SCREEN_SOUL_BINDER, active: true,
+    }
+
+    // 1. Partial swap clear (slot 0 cleared, slot 1 denied) -> online on_player_leave drops 5 dirt, 0 gold.
+    provide { marrow.SimHost(sim) } {
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 0u16, ecr_sh(h_dirt, 5i64, 0u32))
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 1u16, ecr_sh(h_gold, 3i64, 0u32))
+    }
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            ehk_upsert_pending_slot_write(mut bv.pending_srv_slot_writes, HV2_PID, 0u16, ecr_sh(h_gold, 3i64, 0u32))
+            ehk_upsert_pending_slot_write(mut bv.pending_srv_slot_writes, HV2_PID, 1u16, ecr_sh(h_dirt, 5i64, 0u32))
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    ecr_set_faults(cfg, false, false, false, false)
+    std.sync.Shared.with_mutex<EcrFaultCfg, ()>(cfg, |mut c: EcrFaultCfg| { c.allow_slot_budget = .Some(1u32) })
+    provide { marrow.SimHost(sim) } {
+        provide { EcrFaultWorldWrite(sim, cfg) } { let _: u64 = on_server_tick() }
+    }
+    assert provide { marrow.SimHost(sim) } {
+        marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(HV2_PID, 0u16))
+            && marrow.WorldRead.player_slot_get(HV2_PID, 1u16).key.bits == h_gold
+            && marrow.WorldRead.player_slot_get(HV2_PID, 1u16).amount == 3i64
+    }
+    hv2_clear_drops(sim)
+    ecr_set_faults(cfg, true, false, false, false)
+    marrow.sim_set_event_context(sim, hv2_ev(12u16, 0i32, 0i32, 0i32, 0i32, 0u8, HV2_PID, 0u64, 0u64, 0u32, 0u32))
+    provide { marrow.SimHost(sim) } {
+        provide { EcrFaultWorldWrite(sim, cfg) } { let _: bool = on_player_leave() }
+    }
+    marrow.sim_set_event_context(sim, marrow.event_context_empty())
+    assert ecr_find_drop_amount(sim, h_dirt) == 5i64
+    assert ecr_find_drop_amount(sim, h_gold) == 0i64
+    assert eiat_count_player_item(sim, HV2_PID, h_gold) == 3i64
+
+    // 2. Same partial swap clear -> player vanishes (offline eviction in Pass 3): verified baselines
+    //    conserve the cleared 5 dirt (dropped) while 3 gold stays in the departed player's slot 1.
+    let pid_off: u32 = 92u32
+    let _: ai.EntityId = marrow.sim_add_player(sim, pid_off, 0i32, marrow.Vec3d { x: 1.5f64, y: 64.0f64, z: 1.5f64 })
+    provide { marrow.SimHost(sim) } {
+        assert marrow.WorldWrite.set_player_slot(pid_off, 0u16, ecr_sh(h_dirt, 5i64, 0u32))
+        assert marrow.WorldWrite.set_player_slot(pid_off, 1u16, ecr_sh(h_gold, 3i64, 0u32))
+    }
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            ehk_upsert_pending_slot_write(mut bv.pending_srv_slot_writes, pid_off, 0u16, ecr_sh(h_gold, 3i64, 0u32))
+            ehk_upsert_pending_slot_write(mut bv.pending_srv_slot_writes, pid_off, 1u16, ecr_sh(h_dirt, 5i64, 0u32))
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    ecr_set_faults(cfg, false, false, false, false)
+    std.sync.Shared.with_mutex<EcrFaultCfg, ()>(cfg, |mut c: EcrFaultCfg| { c.allow_slot_budget = .Some(1u32) })
+    provide { marrow.SimHost(sim) } {
+        provide { EcrFaultWorldWrite(sim, cfg) } { let _: u64 = on_server_tick() }
+    }
+    ecr_remove_sim_player(sim, pid_off)
+    hv2_clear_drops(sim)
+    ecr_set_faults(cfg, false, false, false, false)
+    provide { marrow.SimHost(sim) } { let _: u64 = on_server_tick() }
+    assert ecr_find_drop_amount(sim, h_dirt) == 5i64
+    assert ecr_find_drop_amount(sim, h_gold) == 0i64
+
+    // 3. Failed ehk_restore_hand_item records a baseline and drops the conduit on !online leave.
+    let pid_res: u32 = 93u32
+    let _: ai.EntityId = marrow.sim_add_player(sim, pid_res, 0i32, marrow.Vec3d { x: 1.5f64, y: 64.0f64, z: 1.5f64 })
+    ecr_set_faults(cfg, true, false, false, false)
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            provide { marrow.SimHost(sim) } {
+                provide { EcrFaultWorldWrite(sim, cfg) } {
+                    ehk_restore_hand_item(mut bv, pid_res, .Some((0u16, ecr_sh(h_econd, 1i64, 0u32))))
+                }
+            }
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    ecr_remove_sim_player(sim, pid_res)
+    hv2_clear_drops(sim)
+    ecr_set_faults(cfg, false, false, false, false)
+    marrow.sim_set_event_context(sim, hv2_ev(12u16, 0i32, 0i32, 0i32, 0i32, 0u8, pid_res, 0u64, 0u64, 0u32, 0u32))
+    provide { marrow.SimHost(sim) } { let _: bool = on_player_leave() }
+    marrow.sim_set_event_context(sim, marrow.event_context_empty())
+    assert ecr_find_drop_amount(sim, h_econd) == 1i64
+
+    // 4. meta_id-strict netting: un-applied debit of iron(meta=1) cancels only iron(meta=1),
+    //    never iron(meta=2) or iron(meta=0).
+    provide { marrow.SimHost(sim) } {
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 1u16, marrow.stack_handle_empty())
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 2u16, ecr_sh(h_iron, 4i64, 1u32))
+    }
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            ehk_upsert_pending_slot_write(mut bv.pending_srv_slot_writes, HV2_PID, 2u16, marrow.stack_handle_empty())
+            bv.pending_srv_refunds.push(EhkPendingRefund { pid: HV2_PID, stack: storage.SlotStack.new(h_iron, 3i32, 64i32, 2u32), sess_opt: .Some(sess_rec), needs_cursor_clear: false })
+            bv.pending_srv_refunds.push(EhkPendingRefund { pid: HV2_PID, stack: storage.SlotStack.new(h_iron, 2i32, 64i32, 0u32), sess_opt: .Some(sess_rec), needs_cursor_clear: false })
+            bv.pending_srv_refunds.push(EhkPendingRefund { pid: HV2_PID, stack: storage.SlotStack.new(h_iron, 4i32, 64i32, 1u32), sess_opt: .Some(sess_rec), needs_cursor_clear: false })
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    hv2_clear_drops(sim)
+    ecr_set_faults(cfg, true, false, false, false)
+    marrow.sim_set_event_context(sim, hv2_ev(12u16, 0i32, 0i32, 0i32, 0i32, 0u8, HV2_PID, 0u64, 0u64, 0u32, 0u32))
+    provide { marrow.SimHost(sim) } {
+        provide { EcrFaultWorldWrite(sim, cfg) } { let _: bool = on_player_leave() }
+    }
+    marrow.sim_set_event_context(sim, marrow.event_context_empty())
+    assert ecr_find_drop_amount_meta(sim, h_iron, 1u32) == 0i64
+    assert ecr_find_drop_amount_meta(sim, h_iron, 2u32) == 3i64
+    assert ecr_find_drop_amount_meta(sim, h_iron, 0u32) == 2i64
+
+    // 5. ehk_drop_negative_ledger_credits bounds i64::MIN and stops once pending_srv_drops hits cap.
+    ecr_set_faults(cfg, false, false, true, false)
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let huge: [(u64, u32, i64); 1] = [(h_dirt, 0u32, std.i64.MIN)]
+            provide { marrow.SimHost(sim) } {
+                provide { EcrFaultWorldWrite(sim, cfg) } {
+                    ehk_drop_negative_ledger_credits(mut bv, HV2_PID, huge, .Some(sess_rec))
+                }
+            }
+            assert bv.pending_srv_drops.len() == EHK_PENDING_WORLD_DROPS_CAP
+            bv.pending_srv_drops.clear()
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    provide { marrow.SimHost(sim) } { on_shutdown() }
+}
+
+test "ecr_19_permanent_reject_swap_and_unmirrorable_move_no_dupe_or_void" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = ecr_new_sim()
+    defer marrow.sim_close(move sim)
+    let h_box: u64 = hv2_read_box_handle(sim)
+    let h_dirt: u64 = content.id_hash_full("minecraft:dirt")
+    let h_gold: u64 = content.id_hash_full("minecraft:gold_ingot")
+    let h_staff: u64 = content.id_hash_full("enderio:staff_of_travelling")
+    let bad_mid: u32 = 0x9000_BEEFu32
+
+    // 1. Moving permanently unmirrorable Y from slot 0 to empty slot 1 does NOT clear slot 0 (no void).
+    ecr_force_player_slot(sim, HV2_PID, 0u16, ecr_sh(h_staff, 1i64, bad_mid))
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            ehk_upsert_pending_slot_write(mut bv.pending_srv_slot_writes, HV2_PID, 0u16, marrow.stack_handle_empty())
+            ehk_upsert_pending_slot_write(mut bv.pending_srv_slot_writes, HV2_PID, 1u16, ecr_sh(h_staff, 1i64, bad_mid))
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    provide { marrow.SimHost(sim) } { let _: u64 = on_server_tick() }
+    assert provide { marrow.SimHost(sim) } {
+        marrow.WorldRead.player_slot_get(HV2_PID, 0u16).aux_val == bad_mid.to_u64()
+            && marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(HV2_PID, 1u16))
+    }
+
+    // 2. Swap slot 1 (10 dirt -> Y) with slot 0 (Y -> 10 dirt) + unrelated 5 dirt refund:
+    //    both slots stay unchanged, and the unrelated 5 dirt refund is preserved (15 dirt total).
+    provide { marrow.SimHost(sim) } {
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 1u16, ecr_sh(h_dirt, 10i64, 0u32))
+    }
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            ehk_upsert_pending_slot_write(mut bv.pending_srv_slot_writes, HV2_PID, 0u16, ecr_sh(h_dirt, 10i64, 0u32))
+            ehk_upsert_pending_slot_write(mut bv.pending_srv_slot_writes, HV2_PID, 1u16, ecr_sh(h_staff, 1i64, bad_mid))
+            bv.pending_srv_refunds.push(EhkPendingRefund { pid: HV2_PID, stack: storage.SlotStack.new(h_dirt, 5i32, 64i32, 0u32), sess_opt: .None, needs_cursor_clear: false })
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    provide { marrow.SimHost(sim) } { let _: u64 = on_server_tick() }
+    assert provide { marrow.SimHost(sim) } { marrow.WorldRead.player_slot_get(HV2_PID, 0u16).aux_val == bad_mid.to_u64() }
+    assert eiat_count_player_item(sim, HV2_PID, h_dirt) == 15i64
+
+    // 3. Swap slot 1 (15 dirt -> Y) paired with slot 2 (empty -> 15 dirt):
+    //    dropped slot 1 debit cancels slot 2's deferred credit (no 15 -> 30 dupe).
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            ehk_upsert_pending_slot_write(mut bv.pending_srv_slot_writes, HV2_PID, 1u16, ecr_sh(h_staff, 1i64, bad_mid))
+            ehk_upsert_pending_slot_write(mut bv.pending_srv_slot_writes, HV2_PID, 2u16, ecr_sh(h_dirt, 15i64, 0u32))
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    provide { marrow.SimHost(sim) } { let _: u64 = on_server_tick() }
+    assert eiat_count_player_item(sim, HV2_PID, h_dirt) == 15i64
+    assert provide { marrow.SimHost(sim) } { marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(HV2_PID, 2u16)) }
+
+    // 4. Swap slot 1 (15 dirt -> Y) paired with carried (empty -> 15 dirt):
+    //    cancels both deferred cursor credit and container.carried (no dupe on close).
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            bv.live.host.base.container.player_entity_id = HV2_PID.to_u64()
+            bv.live.host.base.container.carried = storage.SlotStack.new(h_dirt, 15i32, 64i32, 0u32)
+            ehk_upsert_pending_slot_write(mut bv.pending_srv_slot_writes, HV2_PID, 1u16, ecr_sh(h_staff, 1i64, bad_mid))
+            ehk_upsert_pending_carried_write(mut bv.pending_srv_carried_writes, HV2_PID, ecr_sh(h_dirt, 15i64, 0u32))
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    provide { marrow.SimHost(sim) } { let _: u64 = on_server_tick() }
+    assert eiat_count_player_item(sim, HV2_PID, h_dirt) == 15i64
+    assert marrow.stack_handle_is_empty(ecr_cursor_of(sim, HV2_PID))
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert storage.SlotStack.is_empty(bv.live.host.base.container.carried)
+            assert !ehk_has_pending_player_inv(bv)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    // 5. Cursor swap (6 gold -> Y) paired with slot 3 (empty -> 6 gold): cancels slot 3 credit.
+    provide { marrow.SimHost(sim) } {
+        assert marrow.WorldWrite.set_carried(HV2_PID, ecr_sh(h_gold, 6i64, 0u32))
+    }
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            ehk_upsert_pending_carried_write(mut bv.pending_srv_carried_writes, HV2_PID, ecr_sh(h_staff, 1i64, bad_mid))
+            ehk_upsert_pending_slot_write(mut bv.pending_srv_slot_writes, HV2_PID, 3u16, ecr_sh(h_gold, 6i64, 0u32))
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    provide { marrow.SimHost(sim) } { let _: u64 = on_server_tick() }
+    assert ecr_cursor_of(sim, HV2_PID).amount == 6i64
+    assert eiat_count_player_item(sim, HV2_PID, h_gold) == 0i64
+
+    // 6. Blocked slot 0 (Y -> 7 dirt) paired with slot 1 (15 -> 8 dirt, succeeded):
+    //    7 dirt is returned via pending_srv_refunds (no void), slot 0 stays Y.
+    provide { marrow.SimHost(sim) } {
+        assert marrow.WorldWrite.set_carried(HV2_PID, marrow.stack_handle_empty())
+    }
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            ehk_upsert_pending_slot_write(mut bv.pending_srv_slot_writes, HV2_PID, 0u16, ecr_sh(h_dirt, 7i64, 0u32))
+            ehk_upsert_pending_slot_write(mut bv.pending_srv_slot_writes, HV2_PID, 1u16, ecr_sh(h_dirt, 8i64, 0u32))
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    provide { marrow.SimHost(sim) } { let _: u64 = on_server_tick() }
+    assert provide { marrow.SimHost(sim) } { marrow.WorldRead.player_slot_get(HV2_PID, 0u16).aux_val == bad_mid.to_u64() }
+    assert eiat_count_player_item(sim, HV2_PID, h_dirt) == 15i64
+
+    provide { marrow.SimHost(sim) } { on_shutdown() }
+}
+
+test "ecr_20_consume_hand_pending_debit_deferred_cursor_note_and_live_netting" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = ecr_new_sim()
+    defer marrow.sim_close(move sim)
+    let cfg: std.sync.Shared<std.sync.Mutex<EcrFaultCfg>> = std.sync.Shared.new_mutex<EcrFaultCfg>(ecr_fault_new())
+    defer std.sync.Shared.release_mutex(move cfg)
+    let h_box: u64 = hv2_read_box_handle(sim)
+    let h_econd: u64 = content.id_hash_full("enderio:energy_conduit")
+    let h_iron: u64 = content.id_hash_full("minecraft:iron_ingot")
+    let h_dirt: u64 = content.id_hash_full("minecraft:dirt")
+    let bad_mid: u32 = 0x9000_BEEFu32
+
+    // 1. ehk_try_consume_hand_item_ex fails closed when another slot has a pending debit
+    //    (even though hand slot 0 itself would be accepted by set_player_slot).
+    assert hv2_place(sim, 0i32, 64i32, 2i32, "enderio:alloy_smelter")
+    provide { marrow.SimHost(sim) } {
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 0u16, ecr_sh(h_econd, 2i64, 0u32))
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 5u16, ecr_sh(h_dirt, 4i64, 0u32))
+    }
+    ecr_set_faults(cfg, false, false, false, false)
+    std.sync.Shared.with_mutex<EcrFaultCfg, ()>(cfg, |mut c: EcrFaultCfg| { c.deny_slot_idx = .Some(5u16) })
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            ehk_upsert_pending_slot_write(mut bv.pending_srv_slot_writes, HV2_PID, 5u16, marrow.stack_handle_empty())
+            let (paid, _): (bool, Option<(u16, marrow.StackHandle)>) = provide { marrow.SimHost(sim) } {
+                provide { EcrFaultWorldWrite(sim, cfg) } {
+                    ehk_try_consume_hand_item_ex(mut bv, HV2_PID, 0u8, h_econd, false)
+                }
+            }
+            assert !paid
+            bv.pending_srv_slot_writes.clear()
+            bv.pending_srv_slot_base.clear()
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    assert provide { marrow.SimHost(sim) } { marrow.WorldRead.player_slot_get(HV2_PID, 0u16).amount == 2i64 }
+
+    // 2. Unstaged pending_srv_inv_write_pid moving 2 conduits from slot 5 -> slot 0:
+    //    fails closed while slot 5 debit is denied, then flushes and consumes once allowed.
+    provide { marrow.SimHost(sim) } {
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 0u16, marrow.stack_handle_empty())
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 5u16, ecr_sh(h_econd, 2i64, 0u32))
+    }
+    assert eiat_interact_block(sim, 0i32, 64i32, 2i32, "enderio:alloy_smelter", "", 0u32)
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let snap: [storage.SlotStack; 36] = ehk_snapshot_container_player_slots(bv.live.host.base.container)
+            snap[5u64] = storage.SlotStack.empty()
+            snap[0u64] = storage.SlotStack.new(h_econd, 2i32, 64i32, 0u32)
+            ehk_restore_container_player_slots(mut bv.live.host.base.container, snap)
+            bv.pending_srv_inv_write_pid = HV2_PID
+            let (paid_denied, _): (bool, Option<(u16, marrow.StackHandle)>) = provide { marrow.SimHost(sim) } {
+                provide { EcrFaultWorldWrite(sim, cfg) } {
+                    ehk_try_consume_hand_item_ex(mut bv, HV2_PID, 0u8, h_econd, false)
+                }
+            }
+            assert !paid_denied
+            ecr_set_faults(cfg, false, false, false, false)
+            let (paid_ok, saved): (bool, Option<(u16, marrow.StackHandle)>) = provide { marrow.SimHost(sim) } {
+                provide { EcrFaultWorldWrite(sim, cfg) } {
+                    ehk_try_consume_hand_item_ex(mut bv, HV2_PID, 0u8, h_econd, false)
+                }
+            }
+            assert paid_ok && saved.is_some()
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    assert provide { marrow.SimHost(sim) } {
+        marrow.WorldRead.player_slot_get(HV2_PID, 0u16).amount == 1i64
+            && marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(HV2_PID, 5u16))
+    }
+
+    // 3. Single-item conduit with permanently unmirrorable meta_id fails closed (mirror-checks sh, not empty next).
+    ecr_force_player_slot(sim, HV2_PID, 0u16, ecr_sh(h_econd, 1i64, bad_mid))
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let (paid_bad, _): (bool, Option<(u16, marrow.StackHandle)>) = provide { marrow.SimHost(sim) } {
+                ehk_try_consume_hand_item_ex(mut bv, HV2_PID, 0u8, h_econd, false)
+            }
+            assert !paid_bad
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    assert provide { marrow.SimHost(sim) } { marrow.WorldRead.player_slot_get(HV2_PID, 0u16).aux_val == bad_mid.to_u64() }
+    ecr_force_player_slot(sim, HV2_PID, 0u16, marrow.stack_handle_empty())
+
+    // 4. Deferred ehk_note_host_carried when cur_c == carried_sh:
+    //    must NOT clear an older refund's needs_cursor_clear while slot 4's debit fails,
+    //    and once slot 4 succeeds, must acknowledge without a redundant set_carried call.
+    provide { marrow.SimHost(sim) } {
+        assert marrow.WorldWrite.set_carried(HV2_PID, ecr_sh(h_iron, 6i64, 0u32))
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 4u16, ecr_sh(h_iron, 6i64, 0u32))
+    }
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            ehk_sorted_insert_u32(mut bv.host_carried_pids, HV2_PID)
+            bv.pending_srv_refunds.push(EhkPendingRefund {
+                pid: HV2_PID,
+                stack: storage.SlotStack.new(h_iron, 6i32, 64i32, 0u32),
+                sess_opt: .None,
+                needs_cursor_clear: true,
+            })
+            let snap: [storage.SlotStack; 36] = [storage.SlotStack.empty(); 36]
+            ehk_restore_container_player_slots(mut bv.live.host.base.container, snap)
+            bv.live.host.base.container.carried = storage.SlotStack.new(h_iron, 6i32, 64i32, 0u32)
+            bv.pending_srv_inv_write_pid = HV2_PID
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    ecr_reset_counters(cfg)
+    ecr_set_faults(cfg, true, false, false, false)
+    provide { marrow.SimHost(sim) } {
+        provide { EcrFaultWorldWrite(sim, cfg) } { let _: u64 = on_server_tick() }
+    }
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.pending_srv_refunds.len() == 1u64
+            assert bv.pending_srv_refunds[0u64].needs_cursor_clear
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    ecr_reset_counters(cfg)
+    ecr_set_faults(cfg, false, false, false, false)
+    provide { marrow.SimHost(sim) } {
+        provide { EcrFaultWorldWrite(sim, cfg) } { let _: u64 = on_server_tick() }
+    }
+    assert std.sync.Shared.with_mutex<EcrFaultCfg, u32>(cfg, |mut c: EcrFaultCfg| -> u32 { c.carried_calls }) == 0u32
+    assert eiat_count_player_item(sim, HV2_PID, h_iron) == 6i64
+    assert ecr_cursor_of(sim, HV2_PID).amount == 6i64
+
+    // 5. Unlisted-but-reachable player defers refund instead of evicting retained pending writes;
+    //    and offline refund eviction nets leftover cursor debit against live refs[1..] and prior_drops.
+    provide { marrow.SimHost(sim) } {
+        let sl: u16 = 0u16
+        while sl < 36u16 {
+            let _: bool = marrow.WorldWrite.set_player_slot(HV2_PID, sl, marrow.stack_handle_empty())
+            sl += 1u16
+        }
+        assert marrow.WorldWrite.set_carried(HV2_PID, marrow.stack_handle_empty())
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 0u16, ecr_sh(h_dirt, 2i64, 0u32))
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 1u16, ecr_sh(h_dirt, 3i64, 0u32))
+    }
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            bv.live.host.base.container.carried = storage.SlotStack.empty()
+            ehk_sorted_remove_u32(mut bv.host_carried_pids, HV2_PID)
+            ehk_upsert_pending_slot_write(mut bv.pending_srv_slot_writes, HV2_PID, 0u16, marrow.stack_handle_empty())
+            ehk_upsert_pending_slot_write(mut bv.pending_srv_slot_writes, HV2_PID, 1u16, marrow.stack_handle_empty())
+            bv.pending_srv_refunds.push(EhkPendingRefund { pid: HV2_PID, stack: storage.SlotStack.new(h_dirt, 5i32, 64i32, 0u32), sess_opt: .None, needs_cursor_clear: false })
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    hv2_clear_drops(sim)
+    ecr_set_faults(cfg, false, false, false, false)
+    std.sync.Shared.with_mutex<EcrFaultCfg, ()>(cfg, |mut c: EcrFaultCfg| { c.deny_slot_idx = .Some(1u16) })
+    provide { marrow.SimHost(sim) } {
+        provide { EcrUnmirroredWorldRead(sim, true, true) } {
+            provide { EcrFaultWorldWrite(sim, cfg) } { let _: u64 = on_server_tick() }
+        }
+    }
+    assert ecr_find_drop_amount(sim, h_dirt) == 0i64
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.pending_srv_slot_writes.len() == 1u64
+            assert bv.pending_srv_refunds.len() == 1u64
+            bv.pending_srv_slot_writes.clear()
+            bv.pending_srv_slot_base.clear()
+            bv.pending_srv_refunds.clear()
+            // Offline refund eviction with host_carried = 10 iron spanning 2 refunds (4 + 4) and 1 prior drop (2).
+            bv.pending_srv_refunds.push(EhkPendingRefund { pid: HV2_PID, stack: storage.SlotStack.new(h_iron, 4i32, 64i32, 0u32), sess_opt: .None, needs_cursor_clear: true })
+            bv.pending_srv_refunds.push(EhkPendingRefund { pid: HV2_PID, stack: storage.SlotStack.new(h_iron, 4i32, 64i32, 0u32), sess_opt: .None, needs_cursor_clear: true })
+            ehk_enqueue_srv_drop(mut bv.pending_srv_drops, HV2_PID, storage.SlotStack.new(h_iron, 2i32, 64i32, 0u32), .None)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    provide { marrow.SimHost(sim) } {
+        assert marrow.WorldWrite.set_carried(HV2_PID, ecr_sh(h_iron, 10i64, 0u32))
+    }
+    hv2_clear_drops(sim)
+    ecr_set_faults(cfg, true, true, false, false)
+    provide { marrow.SimHost(sim) } {
+        provide { EcrUnmirroredWorldRead(sim, true, true) } {
+            provide { EcrFaultWorldWrite(sim, cfg) } { let _: u64 = on_server_tick() }
+        }
+    }
+    assert ecr_find_drop_amount(sim, h_iron) == 0i64
 
     provide { marrow.SimHost(sim) } { on_shutdown() }
 }

@@ -1775,11 +1775,10 @@ test "eiat_generic_conduit_place_and_setblock_interact" {
     provide { marrow.SimHost(sim) } { on_init() }
     marrow.sim_set_camera_pose(sim, hv2_cam(0i32, 16.5f64, 64.0f64, 2.0f64, 0.0f32, 0.0f32))
 
-    // 1. Generic enderio:conduit placement hydrates basic energy conduit once.
-    assert hv2_place(sim, 10i32, 64i32, 0i32, "enderio:conduit")
+    // 1. Raw untyped enderio:conduit placement holds 0 strands (no phantom energy_conduit).
     assert !hv2_place(sim, 10i32, 64i32, 0i32, "enderio:conduit")
 
-    // 2. Specific held conduit item still wins; duplicate generic place does not inject energy.
+    // 2. Specific held conduit item still places; duplicate generic place does not inject energy.
     marrow.sim_set_event_context(
         sim,
         hv2_ev(
@@ -1800,26 +1799,40 @@ test "eiat_generic_conduit_place_and_setblock_interact" {
     marrow.sim_set_event_context(sim, marrow.event_context_empty())
     assert !hv2_place(sim, 12i32, 64i32, 0i32, "enderio:conduit")
 
-    // 3. Raw enderio:conduit_bundle hydrates identically to enderio:conduit (once).
-    assert hv2_place(sim, 14i32, 64i32, 0i32, "enderio:conduit_bundle")
+    // 3. Raw enderio:conduit_bundle also holds 0 strands until a typed conduit item is inserted.
     assert !hv2_place(sim, 14i32, 64i32, 0i32, "enderio:conduit_bundle")
 
-    // 4. Right-click on unhydrated generic enderio:conduit hydrates basic energy conduit and opens UI.
-    assert eiat_interact_block(sim, 16i32, 64i32, 0i32, "enderio:conduit", "", 0u32)
-    assert eiat_active_screen_id(sim) == .Some(EIO_SCREEN_CONDUIT)
-    assert eiat_interact_block(sim, 16i32, 64i32, 0i32, "enderio:conduit", "", 0u32)
-
+    // 4. Empty-hand right-click on unhydrated generic enderio:conduit keeps 0 strands;
+    //    right-clicking with a typed energy_conduit consumes 1 and installs the strand.
+    let _: bool = eiat_interact_block(sim, 16i32, 64i32, 0i32, "enderio:conduit", "", 0u32)
     let h_box: u64 = hv2_read_box_handle(sim)
     match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
-            assert bv.live.state.conduits.alive_bundles == 4u64
-            let .Some(b10) = ConduitWorld.bundle_at(bv.live.state.conduits, 0i32, graph.pack_pos(10i32, 64i32, 0i32)) else {
-                let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
-                assert false
-                return
-            }
-            assert bundle_has_type(b10, COND_ENERGY) && bundle_get_tier(b10, COND_ENERGY) == COND_TIER_BASIC
+            assert ConduitWorld.bundle_at(bv.live.state.conduits, 0i32, graph.pack_pos(10i32, 64i32, 0i32)).is_none()
+            assert ConduitWorld.bundle_at(bv.live.state.conduits, 0i32, graph.pack_pos(14i32, 64i32, 0i32)).is_none()
+            assert ConduitWorld.bundle_at(bv.live.state.conduits, 0i32, graph.pack_pos(16i32, 64i32, 0i32)).is_none()
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    let h_econd: u64 = content.id_hash_full("enderio:energy_conduit")
+    provide { marrow.SimHost(sim) } {
+        assert marrow.WorldWrite.set_player_slot(
+            HV2_PID,
+            0u16,
+            marrow.StackHandle { key: resource.key_from_bits(h_econd), amount: 1i64, aux_val: 0u64 },
+        )
+    }
+    assert eiat_interact_block(sim, 16i32, 64i32, 0i32, "enderio:conduit", "enderio:energy_conduit", 0u32)
+    assert provide { marrow.SimHost(sim) } { marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(HV2_PID, 0u16)) }
+    assert eiat_interact_block(sim, 16i32, 64i32, 0i32, "enderio:conduit", "", 0u32)
+    assert eiat_active_screen_id(sim) == .Some(EIO_SCREEN_CONDUIT)
+
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.live.state.conduits.alive_bundles == 2u64
             let .Some(b12) = ConduitWorld.bundle_at(bv.live.state.conduits, 0i32, graph.pack_pos(12i32, 64i32, 0i32)) else {
                 let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
                 assert false
@@ -1837,11 +1850,13 @@ test "eiat_generic_conduit_place_and_setblock_interact" {
         _ => { assert false; return },
     }
 
+    marrow.sim_set_vanilla_drops_suppressed(sim, false)
     assert hv2_break(sim, 16i32, 64i32, 0i32)
+    assert marrow.sim_vanilla_drops_suppressed(sim)
     match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
-            assert bv.live.state.conduits.alive_bundles == 3u64
+            assert bv.live.state.conduits.alive_bundles == 1u64
             let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
@@ -2250,11 +2265,27 @@ test "eiat_live_factory_p0_key_bridge_cap_clamp_conduit_place_and_carried_refund
     }
     assert refunded_vibrant == 3i64
 
-    // 5. /setblock enderio:conduit_bundle hydrates on interact and transfers FE!
+    // 5. /setblock enderio:conduit_bundle stays at 0 strands until a typed conduit is inserted, then transfers FE!
     eiat_move_player(sim, 11.5f64, 64.0f64, 2.0f64)
     assert eiat_interact_block(sim, 10i32, 64i32, 0i32, "enderio:stirling_generator", "", 0u32)
     assert eiat_interact_block(sim, 12i32, 64i32, 0i32, "enderio:alloy_smelter", "", 0u32)
-    assert eiat_interact_block(sim, 11i32, 64i32, 0i32, "enderio:conduit_bundle", "", 0u32)
+    let _: bool = eiat_interact_block(sim, 11i32, 64i32, 0i32, "enderio:conduit_bundle", "", 0u32)
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert ConduitWorld.bundle_at(bv.live.state.conduits, 0i32, graph.pack_pos(11i32, 64i32, 0i32)).is_none()
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    provide { marrow.SimHost(sim) } {
+        assert marrow.WorldWrite.set_player_slot(
+            HV2_PID,
+            0u16,
+            marrow.StackHandle { key: resource.key_from_bits(h_econd), amount: 1i64, aux_val: 0u64 },
+        )
+    }
+    assert eiat_interact_block(sim, 11i32, 64i32, 0i32, "enderio:conduit_bundle", "enderio:energy_conduit", 0u32)
     match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
@@ -2399,7 +2430,15 @@ test "eiat_264_wrench_dismantle_clears_block_creative_and_nonzero_screen_id" {
 
     // 4. Conduit bundle dismantle keeps block while a strand remains, clears to 0 when the last strand is removed.
     assert hv2_place(sim, 2i32, 64i32, 0i32, "enderio:energy_conduit")
+    provide { marrow.SimHost(sim) } {
+        assert marrow.WorldWrite.set_player_slot(
+            HV2_PID,
+            0u16,
+            marrow.StackHandle { key: resource.key_from_bits(content.id_hash_full("enderio:item_conduit")), amount: 1i64, aux_val: 0u64 },
+        )
+    }
     assert eiat_interact_block(sim, 2i32, 64i32, 0i32, "enderio:conduit", "enderio:item_conduit", 0u32)
+    assert provide { marrow.SimHost(sim) } { marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(HV2_PID, 0u16)) }
     provide { marrow.SimHost(sim) } { marrow.WorldWrite.set_block(0i32, 2i32, 64i32, 0i32, 79u32) }
     hv2_clear_drops(sim)
     marrow.sim_set_event_cancelled(sim, false)
@@ -2493,7 +2532,15 @@ test "eiat_264_extra_conduit_upgrade_drop_passthrough_and_aliases" {
     // Upgrade chemical -> pressurized_chemical refunds 1 basic chemical conduit and updates tier in place.
     hv2_clear_drops(sim)
     marrow.sim_set_event_cancelled(sim, false)
+    provide { marrow.SimHost(sim) } {
+        assert marrow.WorldWrite.set_player_slot(
+            HV2_PID,
+            0u16,
+            marrow.StackHandle { key: resource.key_from_bits(content.id_hash_full("enderio:pressurized_chemical_conduit")), amount: 1i64, aux_val: 0u64 },
+        )
+    }
     assert eiat_interact_block(sim, 0i32, 64i32, 0i32, "enderio:conduit", "enderio:pressurized_chemical_conduit", 0u32)
+    assert provide { marrow.SimHost(sim) } { marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(HV2_PID, 0u16)) }
     assert marrow.sim_event_cancelled(sim)
     assert hv2_drop_count(sim) == 1u64
     let h_box: u64 = hv2_read_box_handle(sim)

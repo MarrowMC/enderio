@@ -3322,3 +3322,39 @@ test "eiat_264_session_only_active_screen_and_world_load_clears_ghost" {
     assert !egst_has_node_id(sim, "eio.alloy.panel")
     provide { marrow.SimHost(sim) } { on_shutdown() }
 }
+
+test "eiat_yeta_hotkey_ignored_while_foreign_gui_screen_open" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let _: ai.EntityId = marrow.sim_add_player(sim, HV2_PID, 0i32, marrow.Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 })
+    provide { marrow.SimHost(sim) } { on_init() }
+
+    let expected_all: str = "${YETA_MASK_ALL}"
+    // Pressing Y while a foreign vanilla or mod screen is open must not cycle enderio.yeta_mask.
+    marrow.sim_set_gui_screen(sim, true, 0u32)
+    marrow.sim_set_key(sim, YETA_TOGGLE_KEY, true)
+    provide { marrow.SimHost(sim) } {
+        let _: bool = on_client_tick()
+        assert marrow.Save.cfg_get(EIO_CFG_YETA_MASK, "") == expected_all
+    }
+    marrow.sim_set_key(sim, YETA_TOGGLE_KEY, false)
+    provide { marrow.SimHost(sim) } { let _: bool = on_client_tick() }
+
+    marrow.sim_set_gui_screen(sim, true, 0x4D54u32)
+    marrow.sim_set_key(sim, YETA_TOGGLE_KEY, true)
+    provide { marrow.SimHost(sim) } {
+        let _: bool = on_client_tick()
+        assert marrow.Save.cfg_get(EIO_CFG_YETA_MASK, "") == expected_all
+    }
+    marrow.sim_set_key(sim, YETA_TOGGLE_KEY, false)
+    provide { marrow.SimHost(sim) } { let _: bool = on_client_tick() }
+
+    // Once no GUI screen is open, pressing Y cycles the Yeta Wrench mask normally.
+    marrow.sim_set_gui_screen(sim, false, 0u32)
+    marrow.sim_set_key(sim, YETA_TOGGLE_KEY, true)
+    provide { marrow.SimHost(sim) } {
+        assert on_client_tick()
+        assert marrow.Save.cfg_get(EIO_CFG_YETA_MASK, "") == "${COND_BIT_ENERGY}"
+    }
+    provide { marrow.SimHost(sim) } { on_shutdown() }
+}

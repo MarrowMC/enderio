@@ -630,6 +630,16 @@ pub fn eio_tag_shears() -> u64 {
     content.id_hash("c", "tools/shear")
 }
 
+/// Canonical tag hash accepted by SAG Mill grinding ball slots (`enderio:grinding_balls`).
+pub fn eio_tag_grinding_ball() -> u64 {
+    content.id_hash("enderio", "grinding_balls")
+}
+
+/// Canonical tag hash accepted by conduit insert/extract filter slots (`enderio:conduit_filters`).
+pub fn eio_tag_conduit_filter() -> u64 {
+    content.id_hash("enderio", "conduit_filters")
+}
+
 /// Maps a `ui.SlotEvent` into the corresponding `storage.SlotAction` and button parameter.
 @budget(max_heap_allocs: 0)
 pub fn eio_slot_event_to_action(ev: ui.SlotEvent, is_double_click: bool) -> Option<(storage.SlotAction, i32)> {
@@ -673,6 +683,38 @@ pub fn eio_register_default_item_tags(mut session: storage.ContainerSession) {
     let shears_tag: u64 = eio_tag_shears()
     storage.ContainerSession.add_item_tag(mut session, content.id_hash("minecraft", "shears"), shears_tag)
     storage.ContainerSession.add_item_tag(mut session, content.id_hash("enderio", "dark_steel_shears"), shears_tag)
+
+    let ball_tag: u64 = eio_tag_grinding_ball()
+    let ball_ids: [u32; 4] = [ID_BALL_FLINT, ID_BALL_DARK_STEEL, ID_BALL_END_STEEL, ID_BALL_SOULARIUM]
+    let bi: u64 = 0u64
+    while bi < 4u64 {
+        storage.ContainerSession.add_item_tag(mut session, resource.key_new(.Item, ball_ids[bi], 0u32).bits, ball_tag)
+        storage.ContainerSession.add_item_tag(mut session, eio_item_key(ball_ids[bi]).bits, ball_tag)
+        bi += 1u64
+    }
+    storage.ContainerSession.add_item_tag(mut session, content.id_hash("enderio", "flint_grinding_ball"), ball_tag)
+    storage.ContainerSession.add_item_tag(mut session, content.id_hash("enderio", "dark_steel_grinding_ball"), ball_tag)
+    storage.ContainerSession.add_item_tag(mut session, content.id_hash("enderio", "end_steel_grinding_ball"), ball_tag)
+    storage.ContainerSession.add_item_tag(mut session, content.id_hash("enderio", "soularium_grinding_ball"), ball_tag)
+
+    let flt_tag: u64 = eio_tag_conduit_filter()
+    let flt_names: [str; 10] = [
+        "basic_item_filter",
+        "advanced_item_filter",
+        "big_item_filter",
+        "big_advanced_item_filter",
+        "existing_item_filter",
+        "mod_item_filter",
+        "enchantment_item_filter",
+        "basic_fluid_filter",
+        "fluid_filter",
+        "limited_item_filter",
+    ]
+    let fi: u64 = 0u64
+    while fi < flt_names.len() {
+        storage.ContainerSession.add_item_tag(mut session, content.id_hash("enderio", flt_names[fi]), flt_tag)
+        fi += 1u64
+    }
 }
 
 priv fn eg_slot_group_and_tag(kind: EioSlotKind) -> (u8, i32, u64) {
@@ -680,11 +722,11 @@ priv fn eg_slot_group_and_tag(kind: EioSlotKind) -> (u8, i32, u64) {
         .Capacitor => (EIO_SLOT_GRP_CAPACITOR, 1i32, eio_tag_capacitor()),
         .ToolAxe => (EIO_SLOT_GRP_TOOL, 1i32, eio_tag_axes()),
         .ToolShears => (EIO_SLOT_GRP_TOOL, 1i32, eio_tag_shears()),
-        .GrindingBall => (EIO_SLOT_GRP_BALL, 64i32, 0u64),
+        .GrindingBall => (EIO_SLOT_GRP_BALL, 1i32, eio_tag_grinding_ball()),
         .Fuel => (EIO_SLOT_GRP_FUEL, 64i32, 0u64),
         .Output => (EIO_SLOT_GRP_OUTPUT, 64i32, 0u64),
-        .InsertFilter => (EIO_SLOT_GRP_FILTER, 1i32, 0u64),
-        .ExtractFilter => (EIO_SLOT_GRP_FILTER, 1i32, 0u64),
+        .InsertFilter => (EIO_SLOT_GRP_FILTER, 1i32, eio_tag_conduit_filter()),
+        .ExtractFilter => (EIO_SLOT_GRP_FILTER, 1i32, eio_tag_conduit_filter()),
         .Ghost => (EIO_SLOT_GRP_GHOST, 1i32, 0u64),
         .PlayerMain => (EIO_SLOT_GRP_PLAYER_MAIN, 64i32, 0u64),
         .PlayerHotbar => (EIO_SLOT_GRP_PLAYER_HOTBAR, 64i32, 0u64),

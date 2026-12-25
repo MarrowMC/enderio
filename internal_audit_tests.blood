@@ -634,17 +634,17 @@ test "eiat_missing_world_load_drains_gpu_handles_and_fe_survives_break_place" {
     })
     marrow.sim_set_event_context(sim, hv2_ev(HV2_HOOK_ITEM, 0i32, 40i32, 64i32, 0i32, FACE_UP, HV2_PID, 0u64, content.id_hash_full("enderio:yeta_wrench"), 0u32, 1u32))
     assert provide { marrow.SimHost(sim) } { on_item_action() == DS_ACTION_SUCCESS }
-    let (m_drop_n, m_meta, cap_meta): (u64, u32, u32) = std.sync.Shared.with_mutex<marrow.SimState, (u64, u32, u32)>(sim, |mut s: marrow.SimState| -> (u64, u32, u32) {
+    let (m_drop_n, m_meta, cap_key): (u64, u32, u64) = std.sync.Shared.with_mutex<marrow.SimState, (u64, u32, u64)>(sim, |mut s: marrow.SimState| -> (u64, u32, u64) {
         if s.dropped_items.len() < 2u64 {
-            return (s.dropped_items.len(), 0u32, 0u32)
+            return (s.dropped_items.len(), 0u32, 0u64)
         }
         (
             s.dropped_items.len(),
             resource.key_meta_hash(s.dropped_items[0u64].stack.key),
-            resource.key_meta_hash(s.dropped_items[1u64].stack.key),
+            s.dropped_items[1u64].stack.key.bits,
         )
     })
-    assert m_drop_n == 2u64 && m_meta != 0u32 && cap_meta == 0u32
+    assert m_drop_n == 2u64 && m_meta != 0u32 && cap_key == content.id_hash_full("enderio:basic_capacitor")
     let h_as: u64 = content.id_hash_full("enderio:alloy_smelter")
     marrow.sim_set_event_context(sim, hv2_ev(HV2_HOOK_PLACE, 0i32, 41i32, 64i32, 0i32, FACE_UP, HV2_PID, h_as, 0u64, m_meta, 0u32))
     assert provide { marrow.SimHost(sim) } { on_block_place() }

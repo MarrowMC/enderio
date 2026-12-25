@@ -3991,9 +3991,9 @@ pub fn eio_gui_sdk_apply_action(
             } else {
                 let crev: u32 = host.base.container.screen_rev
                 let res: storage.ClickResult = if host.active_ext_kind == .Some(.ImpulseHopper) {
-                    impulse_hopper_apply_click(mut host.impulse_hopper, mut host.base.container, crev, slot_id, sact, sparam, host.base.is_creative, host.base.can_reach)
+                    emh_apply_guarded_hopper_click(st.raw_item_hashes, sid, mut host.impulse_hopper, mut host.base.container, crev, slot_id, sact, sparam, host.base.is_creative, host.base.can_reach)
                 } else {
-                    storage.apply_click(mut host.base.container, crev, slot_id, sact, sparam, host.base.is_creative, host.base.can_reach)
+                    emh_apply_guarded_click(st.raw_item_hashes, sid, mut host.base.container, crev, slot_id, sact, sparam, host.base.is_creative, host.base.can_reach)
                 }
                 if !storage.SlotStack.is_empty(res.dropped) {
                     ui_st.pending_drops.push(res.dropped)

@@ -1197,6 +1197,7 @@ pub fn decode_eio_mod_save_bounded(
         conduit_view: ConduitGuiView.empty(),
         tx_view: move tx_view,
         raw_item_hashes: Map.new<u64, u64>(),
+        seeded_raw_item_keys: Map.new<u64, u8>(),
     }
     esn_restore_hopper_spatial(mut st)
     eio_sync_spatial(mut st)
@@ -1230,6 +1231,9 @@ priv const ESN_MTLV_HOPPER_POS: u16 = 21u16
 priv const ESN_MTLV_COMPONENTS: u16 = 22u16
 priv const ESN_MTLV_CREATIVE_POWER: u16 = 23u16
 priv const ESN_MTLV_STONEWORKS: u16 = 24u16
+priv const ESN_MTLV_VACUUM_STORAGE: u16 = 25u16
+priv const ESN_MTLV_RAW_ITEM_HASHES: u16 = 26u16
+priv const ESN_MAX_RAW_ITEM_HASHES: u64 = 65_536u64
 priv const ESN_MAX_EXT_BLOCKS: u64 = 1_048_576u64
 priv const ESN_MAX_COMP_REFCOUNT: u32 = 1_048_576u32
 priv const ESN_COMP_BLOB_HASH: u64 = 0x4549_4F43_4D50_0001u64
@@ -3052,14 +3056,225 @@ pub struct EioWorldExtras {
     pub stoneworks_pos: Vec<world_pool.DimPos>
     /// Placed 4-stage `StoneworksFactory` instances in lockstep with `stoneworks_pos`.
     pub stoneworks: Vec<StoneworksFactory>
+    /// Overflow slots `9..27` for placed `VacuumChest` blocks.
+    pub vacuum_storage: Vec<EioVacuumStorageEntry>
 }
 
-/// Returns an empty `EioWorldExtras` container with zero creative power or stoneworks blocks.
+/// Returns an empty `EioWorldExtras` container with zero creative power, stoneworks, or vacuum overflow blocks.
 pub fn EioWorldExtras.new() -> EioWorldExtras {
     EioWorldExtras {
         creative_power: CreativePowerPool.new(0u64),
         stoneworks_pos: Vec.new<world_pool.DimPos>(),
         stoneworks: Vec.new<StoneworksFactory>(),
+        vacuum_storage: Vec.new<EioVacuumStorageEntry>(),
+    }
+}
+
+priv fn esn_vacuum_entry_has_items(ent: EioVacuumStorageEntry) -> bool {
+    let o: u64 = 0u64
+    while o < EIO_VACUUM_OVERFLOW_SLOTS {
+        if !resource.stack_is_empty(resource.Inventory.get(ent.overflow, o)) {
+            return true
+        }
+        o += 1u64
+    }
+    false
+}
+
+priv fn esn_mtlv_write_vacuum_storage(mut w: save.SaveWriter, entries: [EioVacuumStorageEntry]) {
+    let any: bool = false
+    let i: u64 = 0u64
+    while i < entries.len() {
+        if esn_vacuum_entry_has_items(entries[i]) {
+            any = true
+            break
+        }
+        i += 1u64
+    }
+    if !any {
+        return
+    }
+    w.begin_nested(ESN_MTLV_VACUUM_STORAGE)
+    i = 0u64
+    while i < entries.len() {
+        if esn_vacuum_entry_has_items(entries[i]) {
+            w.begin_nested(1u16)
+            w.put_i64(1u16, entries[i].dim.to_i64())
+            w.put_u64(2u16, entries[i].packed_pos)
+            let o: u64 = 0u64
+            while o < EIO_VACUUM_OVERFLOW_SLOTS {
+                let stk: resource.ResourceStack = resource.Inventory.get(entries[i].overflow, o)
+                if !resource.stack_is_empty(stk) {
+                    w.begin_nested(3u16)
+                    w.put_u8(1u16, o.to_u8())
+                    w.put_u64(2u16, stk.key.bits)
+                    w.put_i64(3u16, stk.amount)
+                    w.end_nested()
+                }
+                o += 1u64
+            }
+            w.end_nested()
+        }
+        i += 1u64
+    }
+    w.end_nested()
+}
+
+priv fn esn_mtlv_decode_vacuum_storage(mut r: save.SaveReader) -> Vec<EioVacuumStorageEntry> fails { save.SaveError } {
+    let out: Vec<EioVacuumStorageEntry> = Vec.new<EioVacuumStorageEntry>()
+    while r.next_field() is .Some(f) {
+        if f.tag == 1u16 {
+            if out.len() >= ESN_MAX_EXT_INVS {
+                fail save.SaveError.TooLarge
+            }
+            let .Some(er) = r.read_nested(f) else { fail save.SaveError.BadHeader }
+            let dm: i32 = 0i32
+            let pos: u64 = 0u64
+            let has_dim: bool = false
+            let has_pos: bool = false
+            let slot_mask: u32 = 0u32
+            let inv: resource.Inventory = resource.Inventory.new(EIO_VACUUM_OVERFLOW_SLOTS, 64i64)
+            while er.next_field() is .Some(ef) {
+                if ef.tag == 1u16 {
+                    if has_dim { fail save.SaveError.DuplicateKey }
+                    let .Some(v) = er.read_i64(ef) else { fail save.SaveError.BadHeader }
+                    let .Some(iv) = esn_i64_to_i32(v) else { fail save.SaveError.BadHeader }
+                    dm = iv
+                    has_dim = true
+                } else if ef.tag == 2u16 {
+                    if has_pos { fail save.SaveError.DuplicateKey }
+                    let .Some(v) = er.read_u64(ef) else { fail save.SaveError.BadHeader }
+                    pos = v
+                    has_pos = true
+                } else if ef.tag == 3u16 {
+                    let .Some(sr) = er.read_nested(ef) else { fail save.SaveError.BadHeader }
+                    let sidx: u8 = 255u8
+                    let kbits: u64 = 0u64
+                    let amt: i64 = 0i64
+                    while sr.next_field() is .Some(sf) {
+                        if sf.tag == 1u16 {
+                            let .Some(v) = sr.read_u8(sf) else { fail save.SaveError.BadHeader }
+                            sidx = v
+                        } else if sf.tag == 2u16 {
+                            let .Some(v) = sr.read_u64(sf) else { fail save.SaveError.BadHeader }
+                            kbits = v
+                        } else if sf.tag == 3u16 {
+                            let .Some(v) = sr.read_i64(sf) else { fail save.SaveError.BadHeader }
+                            amt = v
+                        } else {
+                            sr.skip_field(sf)
+                        }
+                    }
+                    if sidx.to_u64() >= EIO_VACUUM_OVERFLOW_SLOTS || kbits == 0u64 || amt <= 0i64 || amt > 64i64 {
+                        fail save.SaveError.BadHeader
+                    }
+                    let bit: u32 = 1u32 << sidx.to_u32()
+                    if (slot_mask & bit) != 0u32 {
+                        fail save.SaveError.DuplicateKey
+                    }
+                    slot_mask = slot_mask | bit
+                    resource.Inventory.set(mut inv, sidx.to_u64(), resource.stack_new(resource.key_from_bits(kbits), amt))
+                } else {
+                    er.skip_field(ef)
+                }
+            }
+            if !has_dim || !has_pos {
+                fail save.SaveError.BadHeader
+            }
+            if eio_find_vacuum_storage(out.view_of(), dm, pos).is_some() {
+                fail save.SaveError.DuplicateKey
+            }
+            let entry: EioVacuumStorageEntry = EioVacuumStorageEntry {
+                dim: dm,
+                packed_pos: pos,
+                overflow: move inv,
+            }
+            out.push(move entry)
+        } else {
+            r.skip_field(f)
+        }
+    }
+    out
+}
+
+priv fn esn_mtlv_write_raw_item_hashes(
+    mut w: save.SaveWriter,
+    raw_hashes: Map<u64, u64>,
+    seeded: Map<u64, u8>,
+) fails { save.SaveError } {
+    let keys: [u64] = raw_hashes.keys_view()
+    let item_kind: u8 = resource.kind_to_u8(.Item)
+    let cnt: u64 = 0u64
+    let i: u64 = 0u64
+    while i < keys.len() {
+        let k: u64 = keys[i]
+        if k != 0u64
+            && seeded.lookup(k).is_none()
+            && resource.key_kind_raw(resource.key_from_bits(k)) == item_kind
+        {
+            if raw_hashes.lookup(k) is .Some(v) && v != 0u64 {
+                cnt += 1u64
+            }
+        }
+        i += 1u64
+    }
+    if cnt == 0u64 {
+        return
+    }
+    if cnt > ESN_MAX_RAW_ITEM_HASHES {
+        fail save.SaveError.TooLarge
+    }
+    w.begin_nested(ESN_MTLV_RAW_ITEM_HASHES)
+    i = 0u64
+    while i < keys.len() {
+        let k: u64 = keys[i]
+        if k != 0u64
+            && seeded.lookup(k).is_none()
+            && resource.key_kind_raw(resource.key_from_bits(k)) == item_kind
+        {
+            if raw_hashes.lookup(k) is .Some(v) && v != 0u64 {
+                w.put_u64(1u16, v)
+            }
+        }
+        i += 1u64
+    }
+    w.end_nested()
+}
+
+priv fn esn_mtlv_decode_raw_item_hashes(
+    mut r: save.SaveReader,
+    mut raw_hashes: Map<u64, u64>,
+) fails { save.SaveError } {
+    let cnt: u64 = 0u64
+    while r.next_field() is .Some(f) {
+        if f.tag == 1u16 {
+            if cnt >= ESN_MAX_RAW_ITEM_HASHES {
+                fail save.SaveError.TooLarge
+            }
+            let .Some(raw_h) = r.read_u64(f) else { fail save.SaveError.BadHeader }
+            if raw_h == 0u64 {
+                fail save.SaveError.BadHeader
+            }
+            let .Some(folded) = content.canonical_to_resource_key_bits(content.CanonicalKey.new(content.RES_KIND_ITEM, raw_h), 0u32) else {
+                fail save.SaveError.BadHeader
+            }
+            if folded == 0u64 {
+                fail save.SaveError.BadHeader
+            }
+            match raw_hashes.lookup(folded) {
+                .None => {
+                    raw_hashes.insert(folded, raw_h)
+                },
+                .Some(existing) => {
+                    if existing != raw_h {
+                        fail save.SaveError.DuplicateKey
+                    }
+                },
+            }
+            cnt += 1u64
+        } else {
+            r.skip_field(f)
+        }
     }
 }
 
@@ -3372,6 +3587,21 @@ pub fn encode_eio_mtlv_with_extras(
     stoneworks_pos: [world_pool.DimPos],
     stoneworks: [StoneworksFactory],
 ) -> Vec<u8> fails { save.SaveError } {
+    let empty_vac: [EioVacuumStorageEntry; 0] = []
+    encode_eio_mtlv_with_all_extras(st, components, creative_power, stoneworks_pos, stoneworks, empty_vac)?
+}
+
+/// Encodes `st`, `components`, `creative_power`, lockstep `(stoneworks_pos, stoneworks)`,
+/// `vacuum_storage` overflow slots (`9..27`), and dynamic `raw_item_hashes` bindings as a
+/// backward-compatible tagged `MTLV` payload. Optional sections are omitted when empty.
+pub fn encode_eio_mtlv_with_all_extras(
+    st: EnderIoModState,
+    components: component.ComponentInternTable,
+    creative_power: CreativePowerPool,
+    stoneworks_pos: [world_pool.DimPos],
+    stoneworks: [StoneworksFactory],
+    vacuum_storage: [EioVacuumStorageEntry],
+) -> Vec<u8> fails { save.SaveError } {
     if st.player_xp_points < 0i64
         || st.env.sky_light > ESN_MAX_SKY_LIGHT
         || st.tx_view.active_tab >= EIO_GUI_TX_TAB_COUNT
@@ -3458,6 +3688,8 @@ pub fn encode_eio_mtlv_with_extras(
     }
     esn_mtlv_write_creative_power(mut w, creative_power)
     esn_mtlv_write_stoneworks(mut w, stoneworks_pos, stoneworks)
+    esn_mtlv_write_vacuum_storage(mut w, vacuum_storage)
+    esn_mtlv_write_raw_item_hashes(mut w, st.raw_item_hashes, st.seeded_raw_item_keys)?
 
     match w.try_finish() {
         .Some(bytes) => move bytes,
@@ -3519,7 +3751,7 @@ pub fn decode_eio_mtlv_with_extras_warnings(
     let cond_field: Option<save.SaveField> = .None
     while r.next_field() is .Some(f) {
         let t: u16 = f.tag
-        if t >= 1u16 && t <= 24u16 {
+        if t >= 1u16 && t <= 26u16 {
             let bit: u32 = 1u32 << t.to_u32()
             if (seen_mask & bit) != 0u32 {
                 fail save.SaveError.DuplicateKey
@@ -3714,6 +3946,12 @@ pub fn decode_eio_mtlv_with_extras_warnings(
             let (swp, swf): (Vec<world_pool.DimPos>, Vec<StoneworksFactory>) = esn_mtlv_decode_stoneworks(mut swr)?
             extras.stoneworks_pos = move swp
             extras.stoneworks = move swf
+        } else if t == ESN_MTLV_VACUUM_STORAGE {
+            let .Some(vr) = r.read_nested(f) else { fail save.SaveError.BadHeader }
+            extras.vacuum_storage = esn_mtlv_decode_vacuum_storage(mut vr)?
+        } else if t == ESN_MTLV_RAW_ITEM_HASHES {
+            let .Some(rr) = r.read_nested(f) else { fail save.SaveError.BadHeader }
+            esn_mtlv_decode_raw_item_hashes(mut rr, mut st.raw_item_hashes)?
         } else {
             r.skip_field(f)
         }
@@ -3813,7 +4051,22 @@ pub fn encode_eio_world_save_with_extras(
     stoneworks: [StoneworksFactory],
     compress: bool,
 ) -> Vec<u8> fails { save.SaveError } {
-    let tlv: Vec<u8> = encode_eio_mtlv_with_extras(st, components, creative_power, stoneworks_pos, stoneworks)?
+    let empty_vac: [EioVacuumStorageEntry; 0] = []
+    encode_eio_world_save_with_all_extras(st, components, creative_power, stoneworks_pos, stoneworks, empty_vac, compress)?
+}
+
+/// Encodes `(st, components, creative_power, stoneworks, vacuum_storage)` as a
+/// BLAKE3-authenticated `WorldSaveEnvelope` wrapping `encode_eio_mtlv_with_all_extras`.
+pub fn encode_eio_world_save_with_all_extras(
+    st: EnderIoModState,
+    components: component.ComponentInternTable,
+    creative_power: CreativePowerPool,
+    stoneworks_pos: [world_pool.DimPos],
+    stoneworks: [StoneworksFactory],
+    vacuum_storage: [EioVacuumStorageEntry],
+    compress: bool,
+) -> Vec<u8> fails { save.SaveError } {
+    let tlv: Vec<u8> = encode_eio_mtlv_with_all_extras(st, components, creative_power, stoneworks_pos, stoneworks, vacuum_storage)?
     save.encode_world_save_envelope(
         EIO_WORLD_SAVE_MOD_ID,
         EIO_MTLV_ENVELOPE_VER,

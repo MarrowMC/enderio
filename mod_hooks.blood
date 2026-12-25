@@ -209,6 +209,8 @@ pub struct EnderIoModState {
     pub tx_view: TransceiverGuiView
     /// Reverse lookup mapping folded canonical base resource keys to raw 64-bit `xxh64` hashes.
     pub raw_item_hashes: Map<u64, u64>
+    /// Folded keys in `raw_item_hashes` seeded from static built-ins, recipes, or `.clot` `MCNT`.
+    priv seeded_raw_item_keys: Map<u64, u8>
 }
 
 /// Returns a zeroed `TransceiverTickStats` record.
@@ -253,6 +255,7 @@ pub fn EnderIoModState.new() -> EnderIoModState {
         conduit_view: ConduitGuiView.empty(),
         tx_view: TransceiverGuiView.empty(),
         raw_item_hashes: Map.new<u64, u64>(),
+        seeded_raw_item_keys: Map.new<u64, u8>(),
     }
 }
 
@@ -842,8 +845,8 @@ pub fn eio_load_clot_recipes_into_state(
     let tables: EioRecipeTables = EioRecipeTables.new()
     let loaded: u32 = load_enderio_clot_recipes(clot_raw, mut tables)
     if loaded > 0u32 {
-        eio_seed_known_item_hashes(mut st.raw_item_hashes)
-        eio_merge_raw_resource_hashes(mut st.raw_item_hashes, tables.raw_resource_hashes)
+        eio_seed_known_item_hashes_tracked(mut st.raw_item_hashes, mut st.seeded_raw_item_keys)
+        eio_merge_seeded_raw_resource_hashes(mut st.raw_item_hashes, mut st.seeded_raw_item_keys, tables.raw_resource_hashes)
         EioRecipeTables.apply_to_machine_pool(tables, mut st.world.machines)
         st.world.machines.sag_bonus_ids.clear()
         st.world.machines.sag_bonus_modes.clear()
@@ -923,7 +926,11 @@ priv fn emh_ball_item_key(ball: GrindingBall) -> u64 {
 }
 
 /// Resolves a `GrindingBall` from a canonical `id_hash_full`, folded canonical key, or legacy numeric key.
+/// Returns `GrindingBall.none()` for non-grinding-ball items so unknown items never transmute.
 priv fn emh_ball_from_key(key: u64) -> GrindingBall {
+    if key == 0u64 {
+        return GrindingBall.none()
+    }
     let base: u64 = resource.key_base(resource.key_from_bits(key)).bits
     if key == content.id_hash_full("enderio:dark_steel_grinding_ball")
         || base == eio_item_key(ID_BALL_DARK_STEEL).bits
@@ -940,8 +947,13 @@ priv fn emh_ball_from_key(key: u64) -> GrindingBall {
         || base == resource.key_new(.Item, ID_BALL_SOULARIUM, 0u32).bits
     {
         GrindingBall.soularium()
-    } else {
+    } else if key == content.id_hash_full("enderio:flint_grinding_ball")
+        || base == eio_item_key(ID_BALL_FLINT).bits
+        || base == resource.key_new(.Item, ID_BALL_FLINT, 0u32).bits
+    {
         GrindingBall.flint()
+    } else {
+        GrindingBall.none()
     }
 }
 
@@ -1033,6 +1045,18 @@ priv fn emh_tx_tab_to_kind(tab: u8) -> TransceiverChannelKind {
     } else {
         .Item
     }
+}
+
+/// Finds the machine of `want` kind at exact `(dim, packed_pos)` in `O(1)` via `WorldPool`,
+/// with no fallback to any other machine in the pool.
+priv fn emh_find_machine_exact(pool: MachinePool, want: MachineKind, dim: i32, packed_pos: u64) -> Option<u64> {
+    let (sx, sy, sz): (i32, i32, i32) = graph.unpack_pos(packed_pos)
+    if MachinePool.index_at(pool, dim, sx, sy, sz) is .Some(idx) {
+        if pool.kind[idx] == want {
+            return .Some(idx)
+        }
+    }
+    .None
 }
 
 /// Finds the machine of `want` kind at `(dim, packed_pos)` in `O(1)` via `WorldPool`,
@@ -1150,6 +1174,7 @@ priv fn emh_set_session_slot_quiet(mut session: storage.ContainerSession, slot_i
         && prev.item_hash == stk.item_hash
         && prev.meta_id == stk.meta_id
         && prev.max_stack > 0i32
+        && prev.max_stack >= stk.count
         && prev.max_stack < stk.max_stack
     {
         storage.SlotStack.new(stk.item_hash, stk.count, prev.max_stack, stk.meta_id)
@@ -1158,6 +1183,73 @@ priv fn emh_set_session_slot_quiet(mut session: storage.ContainerSession, slot_i
     }
     if prev != next {
         let _: bool = storage.ContainerSession.set_slot(mut session, slot_id, next)
+    }
+}
+
+/// Pulls a machine's `cap_slot` into `session[slot_id]` without overwriting an unbacked
+/// (non-capacitor, metadata-bearing, or over-stacked) item awaiting refund on close.
+priv fn emh_pull_cap_slot(mut session: storage.ContainerSession, slot_id: u16, kind: CapKind) {
+    if slot_id.to_u64() >= session.slots.len() {
+        return
+    }
+    let prev: storage.SlotStack = storage.ContainerSession.get_slot(session, slot_id)
+    if !storage.SlotStack.is_empty(prev) {
+        let pck: CapKind = emh_cap_kind_from_key(prev.item_hash)
+        if kind == .None && (prev.meta_id != 0u32 || pck == .None) {
+            return
+        }
+        if kind != .None && prev.meta_id == 0u32 && pck == kind && prev.count > 1i32 {
+            return
+        }
+    }
+    let ck: u64 = emh_cap_item_key(kind)
+    emh_set_session_slot_quiet(mut session, slot_id, if ck != 0u64 { storage.SlotStack.new(ck, 1i32, 1i32, 0u32) } else { storage.SlotStack.empty() })
+}
+
+/// Pushes `stk` into `pool.cap_slot[idx]` only when it is a plain (`meta_id == 0`) capacitor.
+/// Any non-capacitor or metadata-bearing stack clears `cap_slot` and stays in the session for refund.
+priv fn emh_push_cap_slot(mut pool: MachinePool, idx: u64, stk: storage.SlotStack) {
+    let ck: CapKind = if !storage.SlotStack.is_empty(stk) && stk.meta_id == 0u32 {
+        emh_cap_kind_from_key(stk.item_hash)
+    } else {
+        .None
+    }
+    if ck != pool.cap_slot[idx].kind {
+        MachinePool.set_capacitor(mut pool, idx, CapacitorSlot.from_kind(ck))
+    }
+}
+
+/// Pulls a SAG Mill's active `GrindingBall` into `session[slot_id]` without overwriting an
+/// unbacked or over-stacked item awaiting refund on close.
+priv fn emh_pull_ball_slot(mut session: storage.ContainerSession, slot_id: u16, ball: GrindingBall) {
+    if slot_id.to_u64() >= session.slots.len() {
+        return
+    }
+    let bk: u64 = emh_ball_item_key(ball)
+    let prev: storage.SlotStack = storage.ContainerSession.get_slot(session, slot_id)
+    if !storage.SlotStack.is_empty(prev) {
+        let pbk: u64 = emh_ball_item_key(emh_ball_from_key(prev.item_hash))
+        if bk == 0u64 && (prev.meta_id != 0u32 || pbk == 0u64) {
+            return
+        }
+        if bk != 0u64 && prev.meta_id == 0u32 && pbk == bk && prev.count > 1i32 {
+            return
+        }
+    }
+    emh_set_session_slot_quiet(mut session, slot_id, if bk != 0u64 { storage.SlotStack.new(bk, 1i32, 64i32, 0u32) } else { storage.SlotStack.empty() })
+}
+
+/// Pushes `bs` into `pool.ball[idx]` only when it is a plain (`meta_id == 0`) supported grinding ball.
+priv fn emh_push_ball_slot(mut pool: MachinePool, idx: u64, bs: storage.SlotStack) {
+    if storage.SlotStack.is_empty(bs) || bs.meta_id != 0u32 {
+        pool.ball[idx] = GrindingBall.none()
+        return
+    }
+    let nb: GrindingBall = emh_ball_from_key(bs.item_hash)
+    if !GrindingBall.is_active(nb) {
+        pool.ball[idx] = GrindingBall.none()
+    } else if emh_ball_item_key(pool.ball[idx]) != emh_ball_item_key(nb) {
+        pool.ball[idx] = nb
     }
 }
 
@@ -1189,12 +1281,14 @@ priv fn emh_apply_machine_io_and_rs(
     }
 }
 
-/// Synchronizes machine/conduit slots from `st` into `session` without clearing player slots.
+/// Synchronizes backed machine slots from `st` at `session`'s exact coordinates into `session`
+/// without clearing player slots or unbacked session-only slots.
 pub fn eio_pull_session_from_state(st: EnderIoModState, screen_id: u8, mut session: storage.ContainerSession) {
+    let sdim: i32 = session.dim
+    let spos: u64 = graph.pack_pos(session.bx, session.by, session.bz)
     if screen_id == EIO_SCREEN_ALLOY_SMELTER {
-        if emh_find_machine(st.world.machines, .AlloySmelter, st.selected_dim, st.selected_block_pos) is .Some(idx) {
-            let ck: u64 = emh_cap_item_key(st.world.machines.cap_slot[idx].kind)
-            emh_set_session_slot_quiet(mut session, 0u16, if ck != 0u64 { storage.SlotStack.new(ck, 1i32, 1i32, 0u32) } else { storage.SlotStack.empty() })
+        if emh_find_machine_exact(st.world.machines, .AlloySmelter, sdim, spos) is .Some(idx) {
+            emh_pull_cap_slot(mut session, 0u16, st.world.machines.cap_slot[idx].kind)
             let s: u64 = 0u64
             while s < 3u64 {
                 emh_set_session_slot_quiet(mut session, (1u64 + s).to_u16(), emh_rstack_to_slot(st.raw_item_hashes, MachinePool.get_input(st.world.machines, idx, s), 64i32))
@@ -1203,28 +1297,24 @@ pub fn eio_pull_session_from_state(st: EnderIoModState, screen_id: u8, mut sessi
             emh_set_session_slot_quiet(mut session, 4u16, emh_rstack_to_slot(st.raw_item_hashes, MachinePool.get_output(st.world.machines, idx, 0u64), 64i32))
         }
     } else if screen_id == EIO_SCREEN_SAG_MILL {
-        if emh_find_machine(st.world.machines, .SagMill, st.selected_dim, st.selected_block_pos) is .Some(idx) {
-            let ck: u64 = emh_cap_item_key(st.world.machines.cap_slot[idx].kind)
-            emh_set_session_slot_quiet(mut session, 0u16, if ck != 0u64 { storage.SlotStack.new(ck, 1i32, 1i32, 0u32) } else { storage.SlotStack.empty() })
+        if emh_find_machine_exact(st.world.machines, .SagMill, sdim, spos) is .Some(idx) {
+            emh_pull_cap_slot(mut session, 0u16, st.world.machines.cap_slot[idx].kind)
             emh_set_session_slot_quiet(mut session, 1u16, emh_rstack_to_slot(st.raw_item_hashes, MachinePool.get_input(st.world.machines, idx, 0u64), 64i32))
             let s: u64 = 0u64
             while s < 4u64 {
                 emh_set_session_slot_quiet(mut session, (2u64 + s).to_u16(), emh_rstack_to_slot(st.raw_item_hashes, MachinePool.get_output(st.world.machines, idx, s), 64i32))
                 s += 1u64
             }
-            let bk: u64 = emh_ball_item_key(st.world.machines.ball[idx])
-            emh_set_session_slot_quiet(mut session, 6u16, if bk != 0u64 { storage.SlotStack.new(bk, 1i32, 64i32, 0u32) } else { storage.SlotStack.empty() })
+            emh_pull_ball_slot(mut session, 6u16, st.world.machines.ball[idx])
         }
     } else if screen_id == EIO_SCREEN_STIRLING_GENERATOR {
-        if emh_find_machine(st.world.machines, .StirlingGenerator, st.selected_dim, st.selected_block_pos) is .Some(idx) {
-            let ck: u64 = emh_cap_item_key(st.world.machines.cap_slot[idx].kind)
-            emh_set_session_slot_quiet(mut session, 0u16, if ck != 0u64 { storage.SlotStack.new(ck, 1i32, 1i32, 0u32) } else { storage.SlotStack.empty() })
+        if emh_find_machine_exact(st.world.machines, .StirlingGenerator, sdim, spos) is .Some(idx) {
+            emh_pull_cap_slot(mut session, 0u16, st.world.machines.cap_slot[idx].kind)
             emh_set_session_slot_quiet(mut session, 1u16, emh_rstack_to_slot(st.raw_item_hashes, MachinePool.get_input(st.world.machines, idx, 0u64), 64i32))
         }
     } else if screen_id == EIO_SCREEN_SLICE_N_SPLICE {
-        if emh_find_machine(st.world.machines, .SliceNSplice, st.selected_dim, st.selected_block_pos) is .Some(idx) {
-            let ck: u64 = emh_cap_item_key(st.world.machines.cap_slot[idx].kind)
-            emh_set_session_slot_quiet(mut session, 0u16, if ck != 0u64 { storage.SlotStack.new(ck, 1i32, 1i32, 0u32) } else { storage.SlotStack.empty() })
+        if emh_find_machine_exact(st.world.machines, .SliceNSplice, sdim, spos) is .Some(idx) {
+            emh_pull_cap_slot(mut session, 0u16, st.world.machines.cap_slot[idx].kind)
             let s: u64 = 0u64
             while s < 6u64 {
                 emh_set_session_slot_quiet(mut session, (3u64 + s).to_u16(), emh_rstack_to_slot(st.raw_item_hashes, MachinePool.get_input(st.world.machines, idx, s), 64i32))
@@ -1233,44 +1323,38 @@ pub fn eio_pull_session_from_state(st: EnderIoModState, screen_id: u8, mut sessi
             emh_set_session_slot_quiet(mut session, 9u16, emh_rstack_to_slot(st.raw_item_hashes, MachinePool.get_output(st.world.machines, idx, 0u64), 64i32))
         }
     } else if screen_id == EIO_SCREEN_SOUL_BINDER {
-        if emh_find_machine(st.world.machines, .SoulBinder, st.selected_dim, st.selected_block_pos) is .Some(idx) {
-            let ck: u64 = emh_cap_item_key(st.world.machines.cap_slot[idx].kind)
-            emh_set_session_slot_quiet(mut session, 0u16, if ck != 0u64 { storage.SlotStack.new(ck, 1i32, 1i32, 0u32) } else { storage.SlotStack.empty() })
-            emh_set_session_slot_quiet(mut session, 1u16, emh_rstack_to_slot(st.raw_item_hashes, MachinePool.get_input(st.world.machines, idx, 0u64), 16i32))
+        if emh_find_machine_exact(st.world.machines, .SoulBinder, sdim, spos) is .Some(idx) {
+            emh_pull_cap_slot(mut session, 0u16, st.world.machines.cap_slot[idx].kind)
+            emh_set_session_slot_quiet(mut session, 1u16, emh_rstack_to_slot(st.raw_item_hashes, MachinePool.get_input(st.world.machines, idx, 0u64), 64i32))
             emh_set_session_slot_quiet(mut session, 2u16, emh_rstack_to_slot(st.raw_item_hashes, MachinePool.get_input(st.world.machines, idx, 1u64), 64i32))
-            emh_set_session_slot_quiet(mut session, 3u16, emh_rstack_to_slot(st.raw_item_hashes, MachinePool.get_output(st.world.machines, idx, 0u64), 16i32))
+            emh_set_session_slot_quiet(mut session, 3u16, emh_rstack_to_slot(st.raw_item_hashes, MachinePool.get_output(st.world.machines, idx, 0u64), 64i32))
             emh_set_session_slot_quiet(mut session, 4u16, emh_rstack_to_slot(st.raw_item_hashes, MachinePool.get_output(st.world.machines, idx, 1u64), 64i32))
         }
     } else if screen_id == EIO_SCREEN_ENCHANTER {
-        if emh_find_machine(st.world.machines, .Enchanter, st.selected_dim, st.selected_block_pos) is .Some(idx) {
+        if emh_find_machine_exact(st.world.machines, .Enchanter, sdim, spos) is .Some(idx) {
             emh_set_session_slot_quiet(mut session, 0u16, emh_rstack_to_slot(st.raw_item_hashes, MachinePool.get_input(st.world.machines, idx, 0u64), 64i32))
             emh_set_session_slot_quiet(mut session, 1u16, emh_rstack_to_slot(st.raw_item_hashes, MachinePool.get_input(st.world.machines, idx, 1u64), 64i32))
             emh_set_session_slot_quiet(mut session, 2u16, emh_rstack_to_slot(st.raw_item_hashes, MachinePool.get_input(st.world.machines, idx, 2u64), 64i32))
             emh_set_session_slot_quiet(mut session, 3u16, emh_rstack_to_slot(st.raw_item_hashes, MachinePool.get_output(st.world.machines, idx, 0u64), 1i32))
         }
     } else if screen_id == EIO_SCREEN_POWERED_SPAWNER {
-        if emh_find_machine(st.world.machines, .PoweredSpawner, st.selected_dim, st.selected_block_pos) is .Some(idx) {
-            let ck: u64 = emh_cap_item_key(st.world.machines.cap_slot[idx].kind)
-            emh_set_session_slot_quiet(mut session, 0u16, if ck != 0u64 { storage.SlotStack.new(ck, 1i32, 1i32, 0u32) } else { storage.SlotStack.empty() })
-            emh_set_session_slot_quiet(mut session, 1u16, emh_rstack_to_slot(st.raw_item_hashes, MachinePool.get_input(st.world.machines, idx, 0u64), 16i32))
-            emh_set_session_slot_quiet(mut session, 2u16, emh_rstack_to_slot(st.raw_item_hashes, MachinePool.get_output(st.world.machines, idx, 0u64), 16i32))
+        if emh_find_machine_exact(st.world.machines, .PoweredSpawner, sdim, spos) is .Some(idx) {
+            emh_pull_cap_slot(mut session, 0u16, st.world.machines.cap_slot[idx].kind)
+            emh_set_session_slot_quiet(mut session, 1u16, emh_rstack_to_slot(st.raw_item_hashes, MachinePool.get_input(st.world.machines, idx, 0u64), 64i32))
+            emh_set_session_slot_quiet(mut session, 2u16, emh_rstack_to_slot(st.raw_item_hashes, MachinePool.get_output(st.world.machines, idx, 0u64), 64i32))
         }
-    } else if screen_id == EIO_SCREEN_CONDUIT && session.defs.len() >= 38u64 {
-        let ext_k: u64 = st.conduit_view.extract_filter_key
-        let ins_k: u64 = st.conduit_view.insert_filter_key
-        emh_set_session_slot_quiet(mut session, 0u16, if ext_k != 0u64 { storage.SlotStack.new(ext_k, 1i32, 1i32, 0u32) } else { storage.SlotStack.empty() })
-        emh_set_session_slot_quiet(mut session, 1u16, if ins_k != 0u64 { storage.SlotStack.new(ins_k, 1i32, 1i32, 0u32) } else { storage.SlotStack.empty() })
     }
+    // EIO_SCREEN_CONDUIT filter slots (0, 1) are session-only (not stored per-bundle or dropped on
+    // break); never pull from conduit_view, which lacks meta_id and would overwrite or respawn items.
 }
 
-/// Writes mutated machine/conduit slots from `session` back into `st`.
+/// Writes mutated machine/conduit slots from `session` back into `st` at `session`'s exact coordinates.
 pub fn eio_push_session_to_state(mut st: EnderIoModState, screen_id: u8, session: storage.ContainerSession) {
+    let sdim: i32 = session.dim
+    let spos: u64 = graph.pack_pos(session.bx, session.by, session.bz)
     if screen_id == EIO_SCREEN_ALLOY_SMELTER {
-        if emh_find_machine(st.world.machines, .AlloySmelter, st.selected_dim, st.selected_block_pos) is .Some(idx) {
-            let ck: CapKind = emh_cap_kind_from_key(storage.ContainerSession.get_slot(session, 0u16).item_hash)
-            if ck != st.world.machines.cap_slot[idx].kind {
-                MachinePool.set_capacitor(mut st.world.machines, idx, CapacitorSlot.from_kind(ck))
-            }
+        if emh_find_machine_exact(st.world.machines, .AlloySmelter, sdim, spos) is .Some(idx) {
+            emh_push_cap_slot(mut st.world.machines, idx, storage.ContainerSession.get_slot(session, 0u16))
             let in_base: u64 = idx * MACHINE_IN_STRIDE
             let s: u64 = 0u64
             while s < 3u64 {
@@ -1282,11 +1366,8 @@ pub fn eio_push_session_to_state(mut st: EnderIoModState, screen_id: u8, session
             resource.Inventory.set(mut st.world.machines.out_inv, idx * MACHINE_OUT_STRIDE, ros)
         }
     } else if screen_id == EIO_SCREEN_SAG_MILL {
-        if emh_find_machine(st.world.machines, .SagMill, st.selected_dim, st.selected_block_pos) is .Some(idx) {
-            let ck: CapKind = emh_cap_kind_from_key(storage.ContainerSession.get_slot(session, 0u16).item_hash)
-            if ck != st.world.machines.cap_slot[idx].kind {
-                MachinePool.set_capacitor(mut st.world.machines, idx, CapacitorSlot.from_kind(ck))
-            }
+        if emh_find_machine_exact(st.world.machines, .SagMill, sdim, spos) is .Some(idx) {
+            emh_push_cap_slot(mut st.world.machines, idx, storage.ContainerSession.get_slot(session, 0u16))
             let ris: resource.ResourceStack = emh_slot_to_rstack(mut st.raw_item_hashes, storage.ContainerSession.get_slot(session, 1u16))
             resource.Inventory.set(mut st.world.machines.in_inv, idx * MACHINE_IN_STRIDE, ris)
             let out_base: u64 = idx * MACHINE_OUT_STRIDE
@@ -1296,28 +1377,17 @@ pub fn eio_push_session_to_state(mut st: EnderIoModState, screen_id: u8, session
                 resource.Inventory.set(mut st.world.machines.out_inv, out_base + s, ros)
                 s += 1u64
             }
-            let bs: storage.SlotStack = storage.ContainerSession.get_slot(session, 6u16)
-            if storage.SlotStack.is_empty(bs) {
-                st.world.machines.ball[idx] = GrindingBall.none()
-            } else if !GrindingBall.is_active(st.world.machines.ball[idx]) {
-                st.world.machines.ball[idx] = emh_ball_from_key(bs.item_hash)
-            }
+            emh_push_ball_slot(mut st.world.machines, idx, storage.ContainerSession.get_slot(session, 6u16))
         }
     } else if screen_id == EIO_SCREEN_STIRLING_GENERATOR {
-        if emh_find_machine(st.world.machines, .StirlingGenerator, st.selected_dim, st.selected_block_pos) is .Some(idx) {
-            let ck: CapKind = emh_cap_kind_from_key(storage.ContainerSession.get_slot(session, 0u16).item_hash)
-            if ck != st.world.machines.cap_slot[idx].kind {
-                MachinePool.set_capacitor(mut st.world.machines, idx, CapacitorSlot.from_kind(ck))
-            }
+        if emh_find_machine_exact(st.world.machines, .StirlingGenerator, sdim, spos) is .Some(idx) {
+            emh_push_cap_slot(mut st.world.machines, idx, storage.ContainerSession.get_slot(session, 0u16))
             let ris: resource.ResourceStack = emh_slot_to_rstack(mut st.raw_item_hashes, storage.ContainerSession.get_slot(session, 1u16))
             resource.Inventory.set(mut st.world.machines.in_inv, idx * MACHINE_IN_STRIDE, ris)
         }
     } else if screen_id == EIO_SCREEN_SLICE_N_SPLICE {
-        if emh_find_machine(st.world.machines, .SliceNSplice, st.selected_dim, st.selected_block_pos) is .Some(idx) {
-            let ck: CapKind = emh_cap_kind_from_key(storage.ContainerSession.get_slot(session, 0u16).item_hash)
-            if ck != st.world.machines.cap_slot[idx].kind {
-                MachinePool.set_capacitor(mut st.world.machines, idx, CapacitorSlot.from_kind(ck))
-            }
+        if emh_find_machine_exact(st.world.machines, .SliceNSplice, sdim, spos) is .Some(idx) {
+            emh_push_cap_slot(mut st.world.machines, idx, storage.ContainerSession.get_slot(session, 0u16))
             let in_base: u64 = idx * MACHINE_IN_STRIDE
             let s: u64 = 0u64
             while s < 6u64 {
@@ -1329,11 +1399,8 @@ pub fn eio_push_session_to_state(mut st: EnderIoModState, screen_id: u8, session
             resource.Inventory.set(mut st.world.machines.out_inv, idx * MACHINE_OUT_STRIDE, ros)
         }
     } else if screen_id == EIO_SCREEN_SOUL_BINDER {
-        if emh_find_machine(st.world.machines, .SoulBinder, st.selected_dim, st.selected_block_pos) is .Some(idx) {
-            let ck: CapKind = emh_cap_kind_from_key(storage.ContainerSession.get_slot(session, 0u16).item_hash)
-            if ck != st.world.machines.cap_slot[idx].kind {
-                MachinePool.set_capacitor(mut st.world.machines, idx, CapacitorSlot.from_kind(ck))
-            }
+        if emh_find_machine_exact(st.world.machines, .SoulBinder, sdim, spos) is .Some(idx) {
+            emh_push_cap_slot(mut st.world.machines, idx, storage.ContainerSession.get_slot(session, 0u16))
             let in_base: u64 = idx * MACHINE_IN_STRIDE
             let r1: resource.ResourceStack = emh_slot_to_rstack(mut st.raw_item_hashes, storage.ContainerSession.get_slot(session, 1u16))
             let r2: resource.ResourceStack = emh_slot_to_rstack(mut st.raw_item_hashes, storage.ContainerSession.get_slot(session, 2u16))
@@ -1346,7 +1413,7 @@ pub fn eio_push_session_to_state(mut st: EnderIoModState, screen_id: u8, session
             resource.Inventory.set(mut st.world.machines.out_inv, out_base + 1u64, r4)
         }
     } else if screen_id == EIO_SCREEN_ENCHANTER {
-        if emh_find_machine(st.world.machines, .Enchanter, st.selected_dim, st.selected_block_pos) is .Some(idx) {
+        if emh_find_machine_exact(st.world.machines, .Enchanter, sdim, spos) is .Some(idx) {
             let in_base: u64 = idx * MACHINE_IN_STRIDE
             let r0: resource.ResourceStack = emh_slot_to_rstack(mut st.raw_item_hashes, storage.ContainerSession.get_slot(session, 0u16))
             let r1: resource.ResourceStack = emh_slot_to_rstack(mut st.raw_item_hashes, storage.ContainerSession.get_slot(session, 1u16))
@@ -1358,11 +1425,8 @@ pub fn eio_push_session_to_state(mut st: EnderIoModState, screen_id: u8, session
             resource.Inventory.set(mut st.world.machines.out_inv, idx * MACHINE_OUT_STRIDE, r3)
         }
     } else if screen_id == EIO_SCREEN_POWERED_SPAWNER {
-        if emh_find_machine(st.world.machines, .PoweredSpawner, st.selected_dim, st.selected_block_pos) is .Some(idx) {
-            let ck: CapKind = emh_cap_kind_from_key(storage.ContainerSession.get_slot(session, 0u16).item_hash)
-            if ck != st.world.machines.cap_slot[idx].kind {
-                MachinePool.set_capacitor(mut st.world.machines, idx, CapacitorSlot.from_kind(ck))
-            }
+        if emh_find_machine_exact(st.world.machines, .PoweredSpawner, sdim, spos) is .Some(idx) {
+            emh_push_cap_slot(mut st.world.machines, idx, storage.ContainerSession.get_slot(session, 0u16))
             let r1: resource.ResourceStack = emh_slot_to_rstack(mut st.raw_item_hashes, storage.ContainerSession.get_slot(session, 1u16))
             let r2: resource.ResourceStack = emh_slot_to_rstack(mut st.raw_item_hashes, storage.ContainerSession.get_slot(session, 2u16))
             resource.Inventory.set(mut st.world.machines.in_inv, idx * MACHINE_IN_STRIDE, r1)
@@ -1372,6 +1436,350 @@ pub fn eio_push_session_to_state(mut st: EnderIoModState, screen_id: u8, session
         st.conduit_view.extract_filter_key = storage.ContainerSession.get_slot(session, 0u16).item_hash
         st.conduit_view.insert_filter_key = storage.ContainerSession.get_slot(session, 1u16).item_hash
     }
+}
+
+/// Returns `true` when `(sid, slot_id)` is backed by `MachinePool.cap_slot` (single plain capacitor).
+priv fn emh_slot_is_backed_cap(sid: u8, slot_id: u16) -> bool {
+    if sid == EIO_SCREEN_ALLOY_SMELTER
+        || sid == EIO_SCREEN_SAG_MILL
+        || sid == EIO_SCREEN_STIRLING_GENERATOR
+        || sid == EIO_SCREEN_SLICE_N_SPLICE
+        || sid == EIO_SCREEN_SOUL_BINDER
+        || sid == EIO_SCREEN_POWERED_SPAWNER
+    {
+        return slot_id == 0u16
+    }
+    match ext_screen_kind_from_u8(sid) {
+        .Some(.WiredCharger) => slot_id == WC_SLOT_CAPACITOR,
+        .Some(.Crafter) => slot_id == CRAFTER_SLOT_CAPACITOR,
+        .Some(.PaintingMachine) => slot_id == PM_SLOT_CAPACITOR,
+        _ => false,
+    }
+}
+
+/// Returns `true` when `(sid, slot_id)` is backed by a 28-bit `resource.ResourceKey` inventory slot.
+priv fn emh_slot_is_backed_rkey(sid: u8, slot_id: u16) -> bool {
+    if sid == EIO_SCREEN_ALLOY_SMELTER { return slot_id >= 1u16 && slot_id <= 4u16 }
+    if sid == EIO_SCREEN_SAG_MILL { return slot_id >= 1u16 && slot_id <= 5u16 }
+    if sid == EIO_SCREEN_STIRLING_GENERATOR { return slot_id == 1u16 }
+    if sid == EIO_SCREEN_SLICE_N_SPLICE { return slot_id >= 3u16 && slot_id <= 9u16 }
+    if sid == EIO_SCREEN_SOUL_BINDER { return slot_id >= 1u16 && slot_id <= 4u16 }
+    if sid == EIO_SCREEN_ENCHANTER { return slot_id <= 3u16 }
+    if sid == EIO_SCREEN_POWERED_SPAWNER { return slot_id == 1u16 || slot_id == 2u16 }
+    match ext_screen_kind_from_u8(sid) {
+        .Some(.FluidTank) | .Some(.PressurizedFluidTank) => {
+            slot_id == FT_SLOT_FILL_IN || slot_id == FT_SLOT_FILL_OUT
+                || slot_id == FT_SLOT_DRAIN_IN || slot_id == FT_SLOT_DRAIN_OUT
+        },
+        .Some(.VacuumChest) => slot_id < (MACHINE_IN_STRIDE + EIO_VACUUM_OVERFLOW_SLOTS).to_u16(),
+        .Some(.WiredCharger) => slot_id == WC_SLOT_INPUT || slot_id == WC_SLOT_OUTPUT,
+        .Some(.Crafter) => (slot_id >= CRAFTER_SLOT_INPUT_START && slot_id < CRAFTER_SLOT_INPUT_START + 9u16)
+            || slot_id == CRAFTER_SLOT_OUTPUT,
+        .Some(.PaintingMachine) => slot_id == PM_SLOT_PAINT_SOURCE || slot_id == PM_SLOT_TARGET || slot_id == PM_SLOT_OUTPUT,
+        .Some(.ImpulseHopper) => {
+            let n: u16 = IMPULSE_HOPPER_SLOTS.to_u16()
+            (slot_id >= IH_SLOT_INPUT_START && slot_id < IH_SLOT_INPUT_START + n)
+                || (slot_id >= IH_SLOT_OUTPUT_START && slot_id < IH_SLOT_OUTPUT_START + n)
+        },
+        _ => false,
+    }
+}
+
+/// Returns the `MachineKind` expected to back `sid`, or `.None` for non-`MachinePool` screens.
+priv fn emh_backing_machine_kind(sid: u8) -> Option<MachineKind> {
+    if sid == EIO_SCREEN_ALLOY_SMELTER { return .Some(.AlloySmelter) }
+    if sid == EIO_SCREEN_SAG_MILL { return .Some(.SagMill) }
+    if sid == EIO_SCREEN_STIRLING_GENERATOR { return .Some(.StirlingGenerator) }
+    if sid == EIO_SCREEN_SLICE_N_SPLICE { return .Some(.SliceNSplice) }
+    if sid == EIO_SCREEN_SOUL_BINDER { return .Some(.SoulBinder) }
+    if sid == EIO_SCREEN_ENCHANTER { return .Some(.Enchanter) }
+    if sid == EIO_SCREEN_POWERED_SPAWNER { return .Some(.PoweredSpawner) }
+    match ext_screen_kind_from_u8(sid) {
+        .Some(.FluidTank) | .Some(.PressurizedFluidTank) => .Some(.FluidTank),
+        .Some(.VacuumChest) => .Some(.VacuumChest),
+        .Some(.WiredCharger) => .Some(.WiredCharger),
+        .Some(.Crafter) => .Some(.Crafter),
+        .Some(.PaintingMachine) => .Some(.PaintingMachine),
+        _ => .None,
+    }
+}
+
+/// Returns how many items of `stk` in `session` slot `def` are actually backed by persistent
+/// block storage at `session`'s exact coordinates. Player and ghost slots report `stk.count`
+/// so close-time refund draining skips them; any remainder (`stk.count - backed`) is unbacked.
+priv fn emh_session_slot_backed_count(
+    st: EnderIoModState,
+    sid: u8,
+    session: storage.ContainerSession,
+    def: storage.SlotDef,
+    stk: storage.SlotStack,
+) -> i32 {
+    if storage.SlotStack.is_empty(stk) {
+        return 0i32
+    }
+    if def.kind == .PlayerMain || def.kind == .PlayerHotbar || def.kind == .GhostFilter {
+        return stk.count
+    }
+    if ext_screen_kind_from_u8(sid) == .Some(.ImpulseHopper) {
+        if emh_slot_is_backed_rkey(sid, def.id)
+            && elh_find_impulse_hopper(st, session.dim, session.bx, session.by, session.bz).is_some()
+        {
+            return stk.count
+        }
+        return 0i32
+    }
+    let .Some(mk) = emh_backing_machine_kind(sid) else {
+        return 0i32
+    }
+    let spos: u64 = graph.pack_pos(session.bx, session.by, session.bz)
+    let .Some(idx) = emh_find_machine_exact(st.world.machines, mk, session.dim, spos) else {
+        return 0i32
+    }
+    if emh_slot_is_backed_cap(sid, def.id) {
+        let ck: CapKind = emh_cap_kind_from_key(stk.item_hash)
+        if stk.meta_id == 0u32 && ck != .None && st.world.machines.cap_slot[idx].kind == ck {
+            return 1i32
+        }
+        return 0i32
+    }
+    if sid == EIO_SCREEN_SAG_MILL && def.id == 6u16 {
+        let nb: GrindingBall = emh_ball_from_key(stk.item_hash)
+        let cur: GrindingBall = st.world.machines.ball[idx]
+        if stk.meta_id == 0u32
+            && GrindingBall.is_active(nb)
+            && GrindingBall.is_active(cur)
+            && emh_ball_item_key(cur) == emh_ball_item_key(nb)
+        {
+            return 1i32
+        }
+        return 0i32
+    }
+    if emh_slot_is_backed_rkey(sid, def.id) {
+        return stk.count
+    }
+    0i32
+}
+
+/// Returns `true` when `stk` can be stored losslessly in `def` of screen `sid`.
+priv fn emh_slot_accepts_stack(
+    raw_hashes: Map<u64, u64>,
+    sid: u8,
+    def: storage.SlotDef,
+    stk: storage.SlotStack,
+) -> bool {
+    if storage.SlotStack.is_empty(stk) {
+        return true
+    }
+    if def.kind == .PlayerMain || def.kind == .PlayerHotbar || def.kind == .GhostFilter {
+        return true
+    }
+    if stk.meta_id == storage.META_ID_INVALID {
+        return false
+    }
+    if emh_slot_is_backed_cap(sid, def.id) {
+        return stk.meta_id == 0u32 && stk.count == 1i32 && emh_cap_kind_from_key(stk.item_hash) != .None
+    }
+    if sid == EIO_SCREEN_SAG_MILL && def.id == 6u16 {
+        return stk.meta_id == 0u32 && stk.count == 1i32 && GrindingBall.is_active(emh_ball_from_key(stk.item_hash))
+    }
+    if emh_slot_is_backed_rkey(sid, def.id) {
+        return eio_can_fold_raw_item_hash(raw_hashes, stk.item_hash, stk.meta_id)
+    }
+    true
+}
+
+priv fn emh_click_no_change(rev: u32) -> storage.ClickResult {
+    storage.ClickResult {
+        status: .NoChange,
+        changed: false,
+        carried_changed: false,
+        dirty_count: 0u32,
+        dropped: storage.SlotStack.empty(),
+        new_rev: rev,
+    }
+}
+
+priv fn emh_copy_slots(src: [storage.SlotStack]) -> Vec<storage.SlotStack> {
+    let out: Vec<storage.SlotStack> = Vec.with_capacity<storage.SlotStack>(src.len())
+    let i: u64 = 0u64
+    while i < src.len() {
+        out.push(src[i])
+        i += 1u64
+    }
+    out
+}
+
+priv fn emh_copy_u16s(src: [u16]) -> Vec<u16> {
+    let out: Vec<u16> = Vec.with_capacity<u16>(src.len())
+    let i: u64 = 0u64
+    while i < src.len() {
+        out.push(src[i])
+        i += 1u64
+    }
+    out
+}
+
+priv fn emh_changed_slots_valid(
+    raw_hashes: Map<u64, u64>,
+    sid: u8,
+    session: storage.ContainerSession,
+    prev_slots: [storage.SlotStack],
+) -> bool {
+    let n: u64 = session.slots.len()
+    let i: u64 = 0u64
+    while i < n && i < session.defs.len() && i < prev_slots.len() {
+        if session.slots[i] != prev_slots[i] {
+            if !emh_slot_accepts_stack(raw_hashes, sid, session.defs[i], session.slots[i]) {
+                return false
+            }
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn emh_restore_session_click(
+    mut session: storage.ContainerSession,
+    move prev_slots: Vec<storage.SlotStack>,
+    prev_carried: storage.SlotStack,
+    prev_rev: u32,
+    move prev_dirty: Vec<u16>,
+    prev_dropped_len: u64,
+    prev_drag_mode: storage.DragMode,
+    prev_drag_active: bool,
+    move prev_drag_slots: Vec<u16>,
+    clear_drag: bool,
+) {
+    session.slots = move prev_slots
+    session.carried = prev_carried
+    session.screen_rev = prev_rev
+    session.dirty_slots = move prev_dirty
+    while session.dropped_items.len() > prev_dropped_len {
+        let _ = try session.dropped_items.pop()
+    }
+    if clear_drag {
+        session.drag_state.mode = .None
+        session.drag_state.active = false
+        session.drag_state.slots.clear()
+    } else {
+        session.drag_state.mode = prev_drag_mode
+        session.drag_state.active = prev_drag_active
+        session.drag_state.slots = move prev_drag_slots
+    }
+}
+
+/// Applies a `storage.apply_click` while rejecting and rolling back any change that would place
+/// a metadata-bearing/invalid item into a lossy capacitor or grinding-ball slot, or fold a
+/// colliding 64-bit item hash into an already-bound 28-bit `ResourceKey` slot.
+priv fn emh_apply_guarded_click(
+    raw_hashes: Map<u64, u64>,
+    sid: u8,
+    mut session: storage.ContainerSession,
+    rev: u32,
+    slot_id: i32,
+    action: storage.SlotAction,
+    param: i32,
+    is_creative: bool,
+    can_reach: bool,
+) -> storage.ClickResult {
+    if can_reach
+        && action == .QuickCraft
+        && slot_id >= 0i32
+        && slot_id.to_u64() < session.defs.len()
+        && !storage.SlotStack.is_empty(session.carried)
+    {
+        let probe: storage.SlotStack = storage.SlotStack.new(
+            session.carried.item_hash,
+            1i32,
+            session.carried.max_stack,
+            session.carried.meta_id,
+        )
+        if !emh_slot_accepts_stack(raw_hashes, sid, session.defs[slot_id.to_u64()], probe) {
+            return emh_click_no_change(session.screen_rev)
+        }
+    }
+    let prev_slots: Vec<storage.SlotStack> = emh_copy_slots(session.slots.view_of())
+    let prev_carried: storage.SlotStack = session.carried
+    let prev_rev: u32 = session.screen_rev
+    let prev_dirty: Vec<u16> = emh_copy_u16s(session.dirty_slots.view_of())
+    let prev_dropped_len: u64 = session.dropped_items.len()
+    let prev_drag_mode: storage.DragMode = session.drag_state.mode
+    let prev_drag_active: bool = session.drag_state.active
+    let prev_drag_slots: Vec<u16> = emh_copy_u16s(session.drag_state.slots.view_of())
+    let res: storage.ClickResult = storage.apply_click(mut session, rev, slot_id, action, param, is_creative, can_reach)
+    if res.changed && !emh_changed_slots_valid(raw_hashes, sid, session, prev_slots.view_of()) {
+        emh_restore_session_click(
+            mut session,
+            move prev_slots,
+            prev_carried,
+            prev_rev,
+            move prev_dirty,
+            prev_dropped_len,
+            prev_drag_mode,
+            prev_drag_active,
+            move prev_drag_slots,
+            action == .QuickCraft,
+        )
+        return emh_click_no_change(prev_rev)
+    }
+    res
+}
+
+/// Guarded `impulse_hopper_apply_click` enforcing the same lossless-slot and `id28`-collision rules.
+priv fn emh_apply_guarded_hopper_click(
+    raw_hashes: Map<u64, u64>,
+    sid: u8,
+    mut ih_st: ImpulseHopperScreenState,
+    mut session: storage.ContainerSession,
+    rev: u32,
+    slot_id: i32,
+    action: storage.SlotAction,
+    param: i32,
+    is_creative: bool,
+    can_reach: bool,
+) -> storage.ClickResult {
+    if can_reach
+        && action == .QuickCraft
+        && slot_id >= 0i32
+        && slot_id.to_u64() < session.defs.len()
+        && !storage.SlotStack.is_empty(session.carried)
+    {
+        let probe: storage.SlotStack = storage.SlotStack.new(
+            session.carried.item_hash,
+            1i32,
+            session.carried.max_stack,
+            session.carried.meta_id,
+        )
+        if !emh_slot_accepts_stack(raw_hashes, sid, session.defs[slot_id.to_u64()], probe) {
+            return emh_click_no_change(session.screen_rev)
+        }
+    }
+    let prev_slots: Vec<storage.SlotStack> = emh_copy_slots(session.slots.view_of())
+    let prev_carried: storage.SlotStack = session.carried
+    let prev_rev: u32 = session.screen_rev
+    let prev_dirty: Vec<u16> = emh_copy_u16s(session.dirty_slots.view_of())
+    let prev_dropped_len: u64 = session.dropped_items.len()
+    let prev_drag_mode: storage.DragMode = session.drag_state.mode
+    let prev_drag_active: bool = session.drag_state.active
+    let prev_drag_slots: Vec<u16> = emh_copy_u16s(session.drag_state.slots.view_of())
+    let res: storage.ClickResult = impulse_hopper_apply_click(mut ih_st, mut session, rev, slot_id, action, param, is_creative, can_reach)
+    if res.changed && !emh_changed_slots_valid(raw_hashes, sid, session, prev_slots.view_of()) {
+        emh_restore_session_click(
+            mut session,
+            move prev_slots,
+            prev_carried,
+            prev_rev,
+            move prev_dirty,
+            prev_dropped_len,
+            prev_drag_mode,
+            prev_drag_active,
+            move prev_drag_slots,
+            action == .QuickCraft,
+        )
+        impulse_hopper_refresh_masks(mut ih_st, session)
+        return emh_click_no_change(prev_rev)
+    }
+    res
 }
 
 priv fn emh_add_i64(mut s: net.SyncSchema, name: str, writable: bool) fails { net.SyncErr } {
@@ -1800,6 +2208,8 @@ pub fn eio_host_close_screen(mut host: EioScreenHost, mut st: EnderIoModState) {
     let _: bool = net.ScreenSessionTable.close(mut host.sessions, host.player_id)
     host.active_screen_id = .None
     host.ext_screen = .None
+    st.conduit_view.extract_filter_key = 0u64
+    st.conduit_view.insert_filter_key = 0u64
     close_screen(mut st)
 }
 
@@ -1821,7 +2231,10 @@ pub fn eio_host_apply_click(
     param: i32,
 ) -> storage.ClickResult {
     let rev: u32 = host.container.screen_rev
-    let res: storage.ClickResult = storage.apply_click(mut host.container, rev, slot_id, action, param, host.is_creative, host.can_reach)
+    let res: storage.ClickResult = match host.active_screen_id {
+        .Some(sid) => emh_apply_guarded_click(st.raw_item_hashes, sid, mut host.container, rev, slot_id, action, param, host.is_creative, host.can_reach),
+        .None => storage.apply_click(mut host.container, rev, slot_id, action, param, host.is_creative, host.can_reach),
+    }
     if res.changed {
         if host.active_screen_id is .Some(sid) {
             eio_push_session_to_state(mut st, sid, host.container)

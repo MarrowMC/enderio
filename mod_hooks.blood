@@ -1141,8 +1141,23 @@ priv fn emh_rstack_to_slot(raw_hashes: Map<u64, u64>, stk: resource.ResourceStac
 }
 
 priv fn emh_set_session_slot_quiet(mut session: storage.ContainerSession, slot_id: u16, stk: storage.SlotStack) {
-    if slot_id.to_u64() < session.slots.len() && storage.ContainerSession.get_slot(session, slot_id) != stk {
-        let _: bool = storage.ContainerSession.set_slot(mut session, slot_id, stk)
+    if slot_id.to_u64() >= session.slots.len() {
+        return
+    }
+    let prev: storage.SlotStack = storage.ContainerSession.get_slot(session, slot_id)
+    let next: storage.SlotStack = if !storage.SlotStack.is_empty(prev)
+        && !storage.SlotStack.is_empty(stk)
+        && prev.item_hash == stk.item_hash
+        && prev.meta_id == stk.meta_id
+        && prev.max_stack > 0i32
+        && prev.max_stack < stk.max_stack
+    {
+        storage.SlotStack.new(stk.item_hash, stk.count, prev.max_stack, stk.meta_id)
+    } else {
+        stk
+    }
+    if prev != next {
+        let _: bool = storage.ContainerSession.set_slot(mut session, slot_id, next)
     }
 }
 

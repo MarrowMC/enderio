@@ -107,6 +107,50 @@ priv fn hv2_break(
     ok
 }
 
+priv fn hv2_move_player_to_block(
+    s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> (marrow.Vec3d, i32, bool) {
+    std.sync.Shared.with_mutex<marrow.SimState, (marrow.Vec3d, i32, bool)>(s, |mut st: marrow.SimState| -> (marrow.Vec3d, i32, bool) {
+        let i: u64 = 0u64
+        while i < st.players.len() {
+            if st.players[i].id == HV2_PID {
+                let prev_pos: marrow.Vec3d = st.players[i].pos
+                let prev_dim: i32 = st.players[i].dim
+                st.players[i].pos = marrow.Vec3d { x: x.to_f64() + 0.5f64, y: y.to_f64() + 1.0f64, z: z.to_f64() + 0.5f64 }
+                st.players[i].dim = 0i32
+                return (prev_pos, prev_dim, true)
+            }
+            i += 1u64
+        }
+        (marrow.Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 }, 0i32, false)
+    })
+}
+
+priv fn hv2_restore_player(
+    s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    prev_pos: marrow.Vec3d,
+    prev_dim: i32,
+    moved: bool,
+) {
+    if !moved {
+        return
+    }
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+        let i: u64 = 0u64
+        while i < st.players.len() {
+            if st.players[i].id == HV2_PID {
+                st.players[i].pos = prev_pos
+                st.players[i].dim = prev_dim
+                return
+            }
+            i += 1u64
+        }
+    })
+}
+
 priv fn hv2_interact(
     s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
     x: i32,
@@ -117,12 +161,14 @@ priv fn hv2_interact(
     flags: u32,
 ) -> bool {
     let ih: u64 = if item_id.len() > 0u64 { content.id_hash_full(item_id) } else { 0u64 }
+    let prev: (marrow.Vec3d, i32, bool) = hv2_move_player_to_block(s, x, y, z)
     marrow.sim_set_event_context(
         s,
         hv2_ev(HV2_HOOK_INTERACT, 0i32, x, y, z, face, HV2_PID, 0u64, ih, 0u32, flags),
     )
     let ok: bool = provide { marrow.SimHost(s) } { on_block_interact() }
     marrow.sim_set_event_context(s, marrow.event_context_empty())
+    hv2_restore_player(s, prev.0, prev.1, prev.2)
     ok
 }
 
@@ -1660,7 +1706,10 @@ test "hv2_client_tick_polls_toggle_magnet_and_travel_staff_keybinds" {
     }
     marrow.sim_set_key(s, EIO_KEY_TRAVEL_STAFF, true)
     provide { marrow.SimHost(s) } {
-        assert !on_client_tick()
+        assert on_client_tick()
+        let _: u64 = on_server_tick()
+        let tp_none: [u8; 36] = [0u8; 36]
+        assert marrow.Save.load_blob(EIO_SAVE_KEY_STAFF_TELEPORT, mut tp_none) != 36i64
     }
     marrow.sim_set_key(s, EIO_KEY_TRAVEL_STAFF, false)
     provide { marrow.SimHost(s) } { let _ = on_client_tick() }
@@ -1677,7 +1726,12 @@ test "hv2_client_tick_polls_toggle_magnet_and_travel_staff_keybinds" {
         _ => { assert false; return },
     }
     marrow.sim_set_key(s, EIO_KEY_TRAVEL_STAFF, true)
-    provide { marrow.SimHost(s) } { assert !on_client_tick() }
+    provide { marrow.SimHost(s) } {
+        assert on_client_tick()
+        let _: u64 = on_server_tick()
+        let tp_none: [u8; 36] = [0u8; 36]
+        assert marrow.Save.load_blob(EIO_SAVE_KEY_STAFF_TELEPORT, mut tp_none) != 36i64
+    }
     marrow.sim_set_key(s, EIO_KEY_TRAVEL_STAFF, false)
     provide { marrow.SimHost(s) } { let _ = on_client_tick() }
 
@@ -1686,6 +1740,7 @@ test "hv2_client_tick_polls_toggle_magnet_and_travel_staff_keybinds" {
     marrow.sim_set_key(s, EIO_KEY_TRAVEL_STAFF, true)
     provide { marrow.SimHost(s) } {
         assert on_client_tick()
+        let _: u64 = on_server_tick()
         let tp: [u8; 36] = [0u8; 36]
         assert marrow.Save.load_blob(EIO_SAVE_KEY_STAFF_TELEPORT, mut tp) == 36i64
         // Holding V does not re-trigger.
@@ -1699,7 +1754,7 @@ test "hv2_promoted_11_extended_machines_lifecycle_and_save" {
     let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
     defer marrow.sim_close(move s)
     marrow.sim_set_active_mod_slot(s, HV2_SLOT_EIO)
-    let _ = marrow.sim_add_player(s, HV2_PID, 0i32, marrow.Vec3d { x: 8.5f64, y: 64.0f64, z: 20.5f64 })
+    let _ = marrow.sim_add_player(s, HV2_PID, 0i32, marrow.Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 })
     std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
         st.viewport_w = 1280i32
         st.viewport_h = 720i32
@@ -1931,9 +1986,11 @@ priv fn hv2_interact_hand(
     let ih: u64 = if item_id.len() > 0u64 { content.id_hash_full(item_id) } else { 0u64 }
     let ev: marrow.EventContext = hv2_ev(HV2_HOOK_INTERACT, 0i32, x, y, z, face, HV2_PID, 0u64, ih, 0u32, flags)
     ev.hand = hand
+    let prev: (marrow.Vec3d, i32, bool) = hv2_move_player_to_block(s, x, y, z)
     marrow.sim_set_event_context(s, ev)
     let ok: bool = provide { marrow.SimHost(s) } { on_block_interact() }
     marrow.sim_set_event_context(s, marrow.event_context_empty())
+    hv2_restore_player(s, prev.0, prev.1, prev.2)
     ok
 }
 
@@ -1944,133 +2001,14 @@ priv fn hv2_reject_slots_enabled(flag: std.sync.Shared<std.sync.Mutex<bool>>) ->
 priv layer Hv2RejectSlotWrite(
     s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
     reject: std.sync.Shared<std.sync.Mutex<bool>>,
-): marrow.WorldWrite {
-    fn set_block(dim: i32, x: i32, y: i32, z: i32, state_id: u32) {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.set_block(dim, x, y, z, state_id) }
-    }
-    fn fill_box(dim: i32, x0: i32, y0: i32, z0: i32, x1: i32, y1: i32, z1: i32, state_id: u32) {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.fill_box(dim, x0, y0, z0, x1, y1, z1, state_id) }
-    }
-    fn spawn_entity(def_id: u32, dim: i32, pos: marrow.Vec3d, half_w: f32, height: f32, max_hp: f32) -> ai.EntityId {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.spawn_entity(def_id, dim, pos, half_w, height, max_hp) }
-    }
-    fn apply_damage(target: ai.EntityId, damage_type: u64, amount: f32, attacker: ai.EntityId) -> marrow.DamageEvent {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.apply_damage(target, damage_type, amount, attacker) }
-    }
-    fn play_sound(sound_hash: u64, voice_id: u64, dim: i32, pos: marrow.Vec3d, volume: f32, pitch: f32, flags: u16) {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.play_sound(sound_hash, voice_id, dim, pos, volume, pitch, flags) }
-    }
+): marrow.WorldWrite needs { marrow.WorldWrite } {
     fn set_player_slot(player_id: u32, slot: u16, stack: marrow.StackHandle) -> bool {
         if hv2_reject_slots_enabled(reject) {
             return false
         }
         provide { marrow.SimHost(s) } { marrow.WorldWrite.set_player_slot(player_id, slot, stack) }
     }
-    fn set_carried(player_id: u32, stack: marrow.StackHandle) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.set_carried(player_id, stack) }
-    }
-    fn drop_item(dim: i32, pos: marrow.Vec3d, stack: resource.ResourceStack) -> ai.EntityId {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.drop_item(dim, pos, stack) }
-    }
-    fn storage_transfer(
-        dim: i32,
-        x: i32,
-        y: i32,
-        z: i32,
-        face: u8,
-        key: resource.ResourceKey,
-        signed_delta: i64,
-        simulate: bool,
-    ) -> marrow.TransferResult {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.storage_transfer(dim, x, y, z, face, key, signed_delta, simulate) }
-    }
-    fn mark_section_dirty(dim: i32, sx: i32, sy: i32, sz: i32) {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.mark_section_dirty(dim, sx, sy, sz) }
-    }
-    fn open_screen(player_id: u32, screen_id: u16, dim: i32, x: i32, y: i32, z: i32) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.open_screen(player_id, screen_id, dim, x, y, z) }
-    }
-    fn port_register(dim: i32, x: i32, y: i32, z: i32, face: u8, domain: u8, access: u8, capacity: i64) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_register(dim, x, y, z, face, domain, access, capacity) }
-    }
-    fn port_unregister(dim: i32, x: i32, y: i32, z: i32, face: u8, domain: u8) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_unregister(dim, x, y, z, face, domain) }
-    }
-    fn port_insert(
-        dim: i32,
-        x: i32,
-        y: i32,
-        z: i32,
-        face: u8,
-        domain: u8,
-        resource_hash: u64,
-        meta_id: u32,
-        amount: i64,
-        simulate: bool,
-    ) -> i64 {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_insert(dim, x, y, z, face, domain, resource_hash, meta_id, amount, simulate) }
-    }
-    fn port_extract(
-        dim: i32,
-        x: i32,
-        y: i32,
-        z: i32,
-        face: u8,
-        domain: u8,
-        resource_hash: u64,
-        meta_id: u32,
-        max_amount: i64,
-        simulate: bool,
-    ) -> i64 {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_extract(dim, x, y, z, face, domain, resource_hash, meta_id, max_amount, simulate) }
-    }
-    fn port_transfer(
-        src_dim: i32,
-        sx: i32,
-        sy: i32,
-        sz: i32,
-        sface: u8,
-        dst_dim: i32,
-        dx: i32,
-        dy: i32,
-        dz: i32,
-        dface: u8,
-        domain: u8,
-        resource_hash: u64,
-        meta_id: u32,
-        max_amount: i64,
-    ) -> i64 {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_transfer(src_dim, sx, sy, sz, sface, dst_dim, dx, dy, dz, dface, domain, resource_hash, meta_id, max_amount) }
-    }
-    fn player_effect(
-        player_entity_id: u64,
-        effect_hash: u64,
-        duration_ticks: i32,
-        amplifier: u8,
-        ambient: bool,
-        show_particles: bool,
-    ) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.player_effect(player_entity_id, effect_hash, duration_ticks, amplifier, ambient, show_particles) }
-    }
-    fn port_sync_state(
-        dim: i32,
-        x: i32,
-        y: i32,
-        z: i32,
-        face: u8,
-        domain: u8,
-        resource_hash: u64,
-        meta_id: u32,
-        amount: i64,
-    ) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_sync_state(dim, x, y, z, face, domain, resource_hash, meta_id, amount) }
-    }
-    fn close_screen() -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.close_screen(marrow.LOCAL_PLAYER_ID) }
-    }
-    fn component_intern(meta_id: u32, payload: [u8]) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.component_intern(meta_id, payload) }
-    }
+    ..
 }
 
 priv fn hv2_farm_seed_total(fm: EhkFarmingStation) -> i64 {
@@ -2126,7 +2064,7 @@ test "hv2_ext_right_click_capacitor_debits_hand_and_prevents_dupe" {
     let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
     defer marrow.sim_close(move s)
     marrow.sim_set_active_mod_slot(s, HV2_SLOT_EIO)
-    let _ = marrow.sim_add_player(s, HV2_PID, 0i32, marrow.Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 })
+    let _ = marrow.sim_add_player(s, HV2_PID, 0i32, marrow.Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 })
     provide { marrow.SimHost(s) } { on_init() }
 
     assert hv2_place(s, 0i32, 64i32, 0i32, "enderio:vat")
@@ -2245,7 +2183,36 @@ test "hv2_ext_right_click_capacitor_debits_hand_and_prevents_dupe" {
     provide { marrow.SimHost(s) } { on_shutdown() }
 }
 
-test "hv2_vat_reagent_click_rejected_slot_write_leaves_both_unchanged" {
+/// Clicks hotbar slot 0 in the open Vat screen while `rej` decides over the slot write.
+priv fn hv2_vat_click_hotbar0(
+    s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    rej: std.sync.Shared<std.sync.Mutex<bool>>,
+) {
+    // Hotbar slot 0 maps to Vat GUI slot_id = 3 + 27 = 30.
+    marrow.sim_advance_frame(s)
+    marrow.sim_click(s, "eio.vat.inv_30")
+    provide { marrow.SimHost(s) } {
+        provide { Hv2RejectSlotWrite(s, rej) } { let _ = on_hud_2d() }
+    }
+}
+
+/// Amounts in player slot 0, vat reagent slot 0 and vat reagent slot 1.
+priv fn hv2_vat_amounts(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) -> (i64, i64, i64) {
+    let held: i64 = provide { marrow.SimHost(s) } { marrow.WorldRead.player_slot_get(HV2_PID, 0u16).amount }
+    let h0: u64 = hv2_read_box_handle(s)
+    match ehk_test_try_claim(h0) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let a: i64 = VatPool.get_reagent(bv.ext.vats, 0u64, 0u64).amount
+            let b: i64 = VatPool.get_reagent(bv.ext.vats, 0u64, 1u64).amount
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h0, move bv)
+            (held, a, b)
+        },
+        _ => (-1i64, -1i64, -1i64),
+    }
+}
+
+test "a vat reagent click whose slot write is refused is paid once, by the next server tick" {
     let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
     defer marrow.sim_close(move s)
     hv2_set_viewport(s, 1280i32, 720i32)
@@ -2259,124 +2226,43 @@ test "hv2_vat_reagent_click_rejected_slot_write_leaves_both_unchanged" {
     provide { marrow.SimHost(s) } { let _ = on_hud_2d() }
 
     let sugar_k: resource.ResourceKey = resource.key_from_bits(content.id_hash_full("minecraft:sugar"))
-    let sugar_rk: resource.ResourceKey = resource.key_from_bits(ehk_drop_hash(sugar_k.bits))
     let flesh_k: resource.ResourceKey = resource.key_from_bits(content.id_hash_full("minecraft:rotten_flesh"))
-    provide { marrow.SimHost(s) } {
-        assert marrow.WorldWrite.set_player_slot(HV2_PID, 0u16, marrow.StackHandle { key: sugar_k, amount: 16i64, aux_val: 0u64 })
-    }
-
     let rej: std.sync.Shared<std.sync.Mutex<bool>> = std.sync.Shared.new_mutex<bool>(true)
     defer std.sync.Shared.release_mutex<bool>(move rej)
 
-    // Hotbar slot 0 maps to Vat GUI slot_id = 3 + 27 = 30 ("eio.vat.inv_30").
-    marrow.sim_advance_frame(s)
-    marrow.sim_click(s, "eio.vat.inv_30")
-    provide { marrow.SimHost(s) } {
-        provide { Hv2RejectSlotWrite(s, rej) } { let _ = on_hud_2d() }
-    }
-    provide { marrow.SimHost(s) } {
-        assert marrow.WorldRead.player_slot_get(HV2_PID, 0u16).amount == 16i64
-    }
-    let h0: u64 = hv2_read_box_handle(s)
-    match ehk_test_try_claim(h0) {
-        .Claimed { value } => {
-            let bv: EhkLiveBox = move value
-            assert resource.stack_is_empty(VatPool.get_reagent(bv.ext.vats, 0u64, 0u64))
-            assert resource.stack_is_empty(VatPool.get_reagent(bv.ext.vats, 0u64, 1u64))
-            let _: Option<EhkLiveBox> = ehk_test_try_put(h0, move bv)
-        },
-        _ => { assert false; return },
+    // (item, amount held, held after the click, reagent slot 0, reagent slot 1)
+    let clicks: [(resource.ResourceKey, i64, i64, i64, i64); 3] = [
+        (sugar_k, 50i64, 0i64, 50i64, 0i64),
+        // Only 14 more fit in slot 0.
+        (sugar_k, 20i64, 6i64, 64i64, 0i64),
+        // Another reagent goes to slot 1.
+        (flesh_k, 8i64, 0i64, 64i64, 8i64),
+    ]
+    for (key, held, left, slot0, slot1) in clicks {
+        provide { marrow.SimHost(s) } {
+            assert marrow.WorldWrite.set_player_slot(HV2_PID, 0u16, marrow.StackHandle { key: key, amount: held, aux_val: 0u64 })
+        }
+        std.sync.Shared.with_mutex<bool, ()>(rej, |mut v: bool| { v = true })
+        hv2_vat_click_hotbar0(s, rej)
+        assert hv2_vat_amounts(s) == (held, slot0, slot1)
+
+        std.sync.Shared.with_mutex<bool, ()>(rej, |mut v: bool| { v = false })
+        provide { marrow.SimHost(s) } {
+            provide { Hv2RejectSlotWrite(s, rej) } { let _: u64 = on_server_tick() }
+        }
+        assert hv2_vat_amounts(s) == (left, slot0, slot1)
     }
 
-    // Allowing the write commits all 16 to reagent slot 0 and clears player slot 0.
-    std.sync.Shared.with_mutex<bool, ()>(rej, |mut v: bool| { v = false })
-    marrow.sim_advance_frame(s)
-    marrow.sim_click(s, "eio.vat.inv_30")
+    // While the write is owed, a second click finds the slot empty and adds nothing.
     provide { marrow.SimHost(s) } {
-        provide { Hv2RejectSlotWrite(s, rej) } { let _ = on_hud_2d() }
-    }
-    provide { marrow.SimHost(s) } {
-        assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(HV2_PID, 0u16))
-    }
-    match ehk_test_try_claim(h0) {
-        .Claimed { value } => {
-            let bv: EhkLiveBox = move value
-            assert VatPool.get_reagent(bv.ext.vats, 0u64, 0u64).amount == 16i64
-            // Fill slot 0 to 60 and put 10 in player slot 0 for a partial transfer test.
-            assert VatPool.insert_reagent(mut bv.ext.vats, 0u64, 0u64, sugar_rk, 44i64, false) == 44i64
-            let _: Option<EhkLiveBox> = ehk_test_try_put(h0, move bv)
-        },
-        _ => { assert false; return },
-    }
-    provide { marrow.SimHost(s) } {
-        assert marrow.WorldWrite.set_player_slot(HV2_PID, 0u16, marrow.StackHandle { key: sugar_k, amount: 10i64, aux_val: 0u64 })
-    }
-    std.sync.Shared.with_mutex<bool, ()>(rej, |mut v: bool| { v = true })
-    marrow.sim_advance_frame(s)
-    marrow.sim_click(s, "eio.vat.inv_30")
-    provide { marrow.SimHost(s) } {
-        provide { Hv2RejectSlotWrite(s, rej) } { let _ = on_hud_2d() }
-    }
-    provide { marrow.SimHost(s) } {
-        assert marrow.WorldRead.player_slot_get(HV2_PID, 0u16).amount == 10i64
-    }
-    match ehk_test_try_claim(h0) {
-        .Claimed { value } => {
-            let bv: EhkLiveBox = move value
-            assert VatPool.get_reagent(bv.ext.vats, 0u64, 0u64).amount == 60i64
-            assert resource.stack_is_empty(VatPool.get_reagent(bv.ext.vats, 0u64, 1u64))
-            let _: Option<EhkLiveBox> = ehk_test_try_put(h0, move bv)
-        },
-        _ => { assert false; return },
-    }
-    std.sync.Shared.with_mutex<bool, ()>(rej, |mut v: bool| { v = false })
-    marrow.sim_advance_frame(s)
-    marrow.sim_click(s, "eio.vat.inv_30")
-    provide { marrow.SimHost(s) } {
-        provide { Hv2RejectSlotWrite(s, rej) } { let _ = on_hud_2d() }
-    }
-    provide { marrow.SimHost(s) } {
-        assert marrow.WorldRead.player_slot_get(HV2_PID, 0u16).amount == 6i64
-        // Fallback to reagent slot 1 when slot 0 is occupied by a different reagent.
         assert marrow.WorldWrite.set_player_slot(HV2_PID, 0u16, marrow.StackHandle { key: flesh_k, amount: 8i64, aux_val: 0u64 })
     }
-    match ehk_test_try_claim(h0) {
-        .Claimed { value } => {
-            let bv: EhkLiveBox = move value
-            assert VatPool.get_reagent(bv.ext.vats, 0u64, 0u64).amount == 64i64
-            let _: Option<EhkLiveBox> = ehk_test_try_put(h0, move bv)
-        },
-        _ => { assert false; return },
-    }
     std.sync.Shared.with_mutex<bool, ()>(rej, |mut v: bool| { v = true })
-    marrow.sim_advance_frame(s)
-    marrow.sim_click(s, "eio.vat.inv_30")
-    provide { marrow.SimHost(s) } {
-        provide { Hv2RejectSlotWrite(s, rej) } { let _ = on_hud_2d() }
-    }
-    provide { marrow.SimHost(s) } {
-        assert marrow.WorldRead.player_slot_get(HV2_PID, 0u16).amount == 8i64
-    }
-    std.sync.Shared.with_mutex<bool, ()>(rej, |mut v: bool| { v = false })
-    marrow.sim_advance_frame(s)
-    marrow.sim_click(s, "eio.vat.inv_30")
-    provide { marrow.SimHost(s) } {
-        provide { Hv2RejectSlotWrite(s, rej) } { let _ = on_hud_2d() }
-    }
-    provide { marrow.SimHost(s) } {
-        assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(HV2_PID, 0u16))
-    }
-    match ehk_test_try_claim(h0) {
-        .Claimed { value } => {
-            let bv: EhkLiveBox = move value
-            assert VatPool.get_reagent(bv.ext.vats, 0u64, 1u64).amount == 8i64
-            let _: Option<EhkLiveBox> = ehk_test_try_put(h0, move bv)
-        },
-        _ => { assert false; return },
-    }
+    hv2_vat_click_hotbar0(s, rej)
+    hv2_vat_click_hotbar0(s, rej)
+    assert hv2_vat_amounts(s) == (8i64, 64i64, 16i64)
     provide { marrow.SimHost(s) } { on_shutdown() }
 }
-
 test "hv2_farming_station_portbus_items_reclaimed_and_overflow_persisted" {
     let seed_h: u64 = content.id_hash_full("minecraft:wheat_seeds")
     let wkey: u64 = ehk_world_blob_key()
@@ -2551,6 +2437,7 @@ test "hv2_travel_staff_writes_reduced_charge_and_clears_zero_meta" {
     let _ = marrow.sim_add_player(s, 1u32, 0i32, marrow.Vec3d { x: 0.5f64, y: 63.0f64, z: 0.5f64 })
     marrow.sim_set_camera_pose(s, hv2_cam(0i32, 0.5f64, 63.0f64, 0.5f64, 0.0f32, 0.0f32))
     provide { marrow.SimHost(s) } { on_init() }
+    assert hv2_place(s, 0i32, 64i32, 0i32, "enderio:travel_anchor")
 
     // 1. 4,000 FE interned on slot-0 staff: Shift+V 16-block blink drains to 0 and clears metadata.
     let mid_4k: u32 = hv2_equip_staff_with_fe(s, 1u32, 0u16, 4_000i64, false)
@@ -2559,6 +2446,7 @@ test "hv2_travel_staff_writes_reduced_charge_and_clears_zero_meta" {
     marrow.sim_set_key(s, EIO_KEY_TRAVEL_STAFF, true)
     provide { marrow.SimHost(s) } {
         assert on_client_tick()
+        let _: u64 = on_server_tick()
         let tp: [u8; 36] = [0u8; 36]
         assert marrow.Save.load_blob(EIO_SAVE_KEY_STAFF_TELEPORT, mut tp) == 36i64
         let sh: marrow.StackHandle = marrow.WorldRead.player_slot_get(1u32, 0u16)
@@ -2585,7 +2473,8 @@ test "hv2_travel_staff_writes_reduced_charge_and_clears_zero_meta" {
     // Second Shift+V after cooldown must fail and not write a teleport blob.
     marrow.sim_set_key(s, EIO_KEY_TRAVEL_STAFF, true)
     provide { marrow.SimHost(s) } {
-        assert !on_client_tick()
+        assert on_client_tick()
+        let _: u64 = on_server_tick()
         let tp_chk: [u8; 36] = [0u8; 36]
         assert marrow.Save.load_blob(EIO_SAVE_KEY_STAFF_TELEPORT, mut tp_chk) == 4i64
     }
@@ -2603,6 +2492,7 @@ test "hv2_travel_staff_writes_reduced_charge_and_clears_zero_meta" {
     marrow.sim_set_key(s, EIO_KEY_TRAVEL_STAFF, true)
     provide { marrow.SimHost(s) } {
         assert on_client_tick()
+        let _: u64 = on_server_tick()
         assert marrow.WorldRead.player_slot_get(1u32, 0u16).aux_val == 0u64
         assert marrow.Save.save_blob(EIO_SAVE_KEY_STAFF_TELEPORT, [0u8; 4])
     }
@@ -2614,14 +2504,22 @@ test "hv2_travel_staff_writes_reduced_charge_and_clears_zero_meta" {
         t += 1u32
     }
     marrow.sim_set_key(s, EIO_KEY_TRAVEL_STAFF, true)
-    provide { marrow.SimHost(s) } { assert !on_client_tick() }
+    provide { marrow.SimHost(s) } {
+        assert on_client_tick()
+        let _: u64 = on_server_tick()
+        let tp_chk: [u8; 36] = [0u8; 36]
+        assert marrow.Save.load_blob(EIO_SAVE_KEY_STAFF_TELEPORT, mut tp_chk) == 4i64
+    }
     marrow.sim_set_key(s, EIO_KEY_TRAVEL_STAFF, false)
     provide { marrow.SimHost(s) } { let _ = on_client_tick() }
 
     // 3. Partial drain with packed ResourceKey (10,000 -> 6,000 -> 2,000 -> rejected).
     let mid_10k: u32 = hv2_equip_staff_with_fe(s, 1u32, 0u16, 10_000i64, true)
     marrow.sim_set_key(s, EIO_KEY_TRAVEL_STAFF, true)
-    provide { marrow.SimHost(s) } { assert on_client_tick() }
+    provide { marrow.SimHost(s) } {
+        assert on_client_tick()
+        let _: u64 = on_server_tick()
+    }
     let sh_6k: marrow.StackHandle = provide { marrow.SimHost(s) } { marrow.WorldRead.player_slot_get(1u32, 0u16) }
     assert sh_6k.aux_val != 0u64
     assert resource.key_meta_hash(sh_6k.key) == sh_6k.aux_val.to_u32()
@@ -2643,7 +2541,10 @@ test "hv2_travel_staff_writes_reduced_charge_and_clears_zero_meta" {
         t += 1u32
     }
     marrow.sim_set_key(s, EIO_KEY_TRAVEL_STAFF, true)
-    provide { marrow.SimHost(s) } { assert on_client_tick() }
+    provide { marrow.SimHost(s) } {
+        assert on_client_tick()
+        let _: u64 = on_server_tick()
+    }
     let sh_2k: marrow.StackHandle = provide { marrow.SimHost(s) } { marrow.WorldRead.player_slot_get(1u32, 0u16) }
     match ehk_test_try_claim(h0) {
         .Claimed { value } => {
@@ -2661,8 +2562,14 @@ test "hv2_travel_staff_writes_reduced_charge_and_clears_zero_meta" {
         provide { marrow.SimHost(s) } { let _ = on_server_tick() }
         t += 1u32
     }
+    provide { marrow.SimHost(s) } { assert marrow.Save.save_blob(EIO_SAVE_KEY_STAFF_TELEPORT, [0u8; 4]) }
     marrow.sim_set_key(s, EIO_KEY_TRAVEL_STAFF, true)
-    provide { marrow.SimHost(s) } { assert !on_client_tick() }
+    provide { marrow.SimHost(s) } {
+        assert on_client_tick()
+        let _: u64 = on_server_tick()
+        let tp_chk: [u8; 36] = [0u8; 36]
+        assert marrow.Save.load_blob(EIO_SAVE_KEY_STAFF_TELEPORT, mut tp_chk) == 4i64
+    }
     marrow.sim_set_key(s, EIO_KEY_TRAVEL_STAFF, false)
     provide { marrow.SimHost(s) } { let _ = on_client_tick() }
 
@@ -2674,10 +2581,11 @@ test "hv2_travel_staff_writes_reduced_charge_and_clears_zero_meta" {
     let rej: std.sync.Shared<std.sync.Mutex<bool>> = std.sync.Shared.new_mutex<bool>(true)
     defer std.sync.Shared.release_mutex<bool>(move rej)
     marrow.sim_set_key(s, EIO_KEY_TRAVEL_STAFF, true)
-    let rej_tp: bool = provide { marrow.SimHost(s) } {
-        provide { Hv2RejectSlotWrite(s, rej) } { on_client_tick() }
+    let rej_queued: bool = provide { marrow.SimHost(s) } { on_client_tick() }
+    assert rej_queued
+    provide { marrow.SimHost(s) } {
+        provide { Hv2RejectSlotWrite(s, rej) } { let _: u64 = on_server_tick() }
     }
-    assert !rej_tp
     provide { marrow.SimHost(s) } {
         assert marrow.WorldRead.player_slot_get(1u32, 0u16).aux_val == mid_rej.to_u64()
         let tp_chk: [u8; 36] = [0u8; 36]
@@ -2699,7 +2607,10 @@ test "hv2_travel_staff_writes_reduced_charge_and_clears_zero_meta" {
     }
     let _: u32 = hv2_equip_staff_with_fe(s, 1u32, 0u16, 0i64, false)
     marrow.sim_set_key(s, EIO_KEY_TRAVEL_STAFF, true)
-    provide { marrow.SimHost(s) } { assert !on_client_tick() }
+    provide { marrow.SimHost(s) } {
+        assert on_client_tick()
+        let _: u64 = on_server_tick()
+    }
     match ehk_test_try_claim(h0) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
@@ -2871,22 +2782,7 @@ priv fn hv2_intern_fault_new() -> Hv2InternFaultCfg {
 priv layer Hv2InternOrderWorldWrite(
     s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
     cfg: std.sync.Shared<std.sync.Mutex<Hv2InternFaultCfg>>,
-): marrow.WorldWrite {
-    fn set_block(dim: i32, x: i32, y: i32, z: i32, state_id: u32) {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.set_block(dim, x, y, z, state_id) }
-    }
-    fn fill_box(dim: i32, x0: i32, y0: i32, z0: i32, x1: i32, y1: i32, z1: i32, state_id: u32) {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.fill_box(dim, x0, y0, z0, x1, y1, z1, state_id) }
-    }
-    fn spawn_entity(def_id: u32, dim: i32, pos: marrow.Vec3d, half_w: f32, height: f32, max_hp: f32) -> ai.EntityId {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.spawn_entity(def_id, dim, pos, half_w, height, max_hp) }
-    }
-    fn apply_damage(target: ai.EntityId, damage_type: u64, amount: f32, attacker: ai.EntityId) -> marrow.DamageEvent {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.apply_damage(target, damage_type, amount, attacker) }
-    }
-    fn play_sound(sound_hash: u64, voice_id: u64, dim: i32, pos: marrow.Vec3d, volume: f32, pitch: f32, flags: u16) {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.play_sound(sound_hash, voice_id, dim, pos, volume, pitch, flags) }
-    }
+): marrow.WorldWrite needs { marrow.WorldWrite } {
     fn set_player_slot(player_id: u32, slot: u16, stack: marrow.StackHandle) -> bool {
         let mid: u32 = if stack.aux_val != 0u64 {
             (stack.aux_val & 0xFFFF_FFFFu64).to_u32()
@@ -2920,108 +2816,6 @@ priv layer Hv2InternOrderWorldWrite(
         }
         provide { marrow.SimHost(s) } { marrow.WorldWrite.drop_item(dim, pos, stack) }
     }
-    fn storage_transfer(
-        dim: i32,
-        x: i32,
-        y: i32,
-        z: i32,
-        face: u8,
-        key: resource.ResourceKey,
-        signed_delta: i64,
-        simulate: bool,
-    ) -> marrow.TransferResult {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.storage_transfer(dim, x, y, z, face, key, signed_delta, simulate) }
-    }
-    fn mark_section_dirty(dim: i32, sx: i32, sy: i32, sz: i32) {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.mark_section_dirty(dim, sx, sy, sz) }
-    }
-    fn open_screen(player_id: u32, screen_id: u16, dim: i32, x: i32, y: i32, z: i32) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.open_screen(player_id, screen_id, dim, x, y, z) }
-    }
-    fn port_register(dim: i32, x: i32, y: i32, z: i32, face: u8, domain: u64, access: u8, capacity: i64) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_register(dim, x, y, z, face, domain, access, capacity) }
-    }
-    fn port_unregister(dim: i32, x: i32, y: i32, z: i32, face: u8, domain: u64) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_unregister(dim, x, y, z, face, domain) }
-    }
-    fn port_insert(
-        dim: i32,
-        x: i32,
-        y: i32,
-        z: i32,
-        face: u8,
-        domain: u64,
-        resource_hash: u64,
-        meta_id: u32,
-        amount: i64,
-        simulate: bool,
-    ) -> i64 {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_insert(dim, x, y, z, face, domain, resource_hash, meta_id, amount, simulate) }
-    }
-    fn port_extract(
-        dim: i32,
-        x: i32,
-        y: i32,
-        z: i32,
-        face: u8,
-        domain: u64,
-        resource_hash: u64,
-        meta_id: u32,
-        max_amount: i64,
-        simulate: bool,
-    ) -> i64 {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_extract(dim, x, y, z, face, domain, resource_hash, meta_id, max_amount, simulate) }
-    }
-    fn port_transfer(
-        src_dim: i32,
-        sx: i32,
-        sy: i32,
-        sz: i32,
-        sface: u8,
-        dst_dim: i32,
-        dx: i32,
-        dy: i32,
-        dz: i32,
-        dface: u8,
-        domain: u64,
-        resource_hash: u64,
-        meta_id: u32,
-        max_amount: i64,
-    ) -> i64 {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_transfer(src_dim, sx, sy, sz, sface, dst_dim, dx, dy, dz, dface, domain, resource_hash, meta_id, max_amount) }
-    }
-    fn player_effect(
-        player_entity_id: u64,
-        effect_hash: u64,
-        duration_ticks: i32,
-        amplifier: u8,
-        ambient: bool,
-        show_particles: bool,
-    ) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.player_effect(player_entity_id, effect_hash, duration_ticks, amplifier, ambient, show_particles) }
-    }
-    fn port_sync_state(
-        dim: i32,
-        x: i32,
-        y: i32,
-        z: i32,
-        face: u8,
-        domain: u64,
-        resource_hash: u64,
-        meta_id: u32,
-        amount: i64,
-    ) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_sync_state(dim, x, y, z, face, domain, resource_hash, meta_id, amount) }
-    }
-    fn close_screen(player_id: u32) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.close_screen(player_id) }
-    }
-    fn set_damage_out(amount: f32) {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.set_damage_out(amount) }
-    }
-    fn chunk_force(dim: i32, cx: i32, cz: i32, force: bool) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.chunk_force(dim, cx, cz, force) }
-    }
     fn component_intern(meta_id: u32, payload: [u8]) -> bool {
         let deny: bool = std.sync.Shared.with_mutex<Hv2InternFaultCfg, bool>(cfg, |mut c: Hv2InternFaultCfg| -> bool {
             c.events.push(HV2_EV_TAG_INTERN | meta_id.to_u64())
@@ -3032,45 +2826,8 @@ priv layer Hv2InternOrderWorldWrite(
         }
         provide { marrow.SimHost(s) } { marrow.WorldWrite.component_intern(meta_id, payload) }
     }
-    fn player_add_xp(player_id: u32, delta_points: i32) -> i32 {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.player_add_xp(player_id, delta_points) }
-    }
-    fn player_teleport(player_id: u32, dim: i32, pos: marrow.Vec3d, yaw: f32, pitch: f32) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.player_teleport(player_id, dim, pos, yaw, pitch) }
-    }
-    fn player_set_move(
-        player_id: u32,
-        flags: u32,
-        fly_speed: f32,
-        walk_mult: f32,
-        step_h: f32,
-        vx: f32,
-        vy: f32,
-        vz: f32,
-    ) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.player_set_move(player_id, flags, fly_speed, walk_mult, step_h, vx, vy, vz) }
-    }
-    fn entity_despawn(id: ai.EntityId) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.entity_despawn(id) }
-    }
-    fn redstone_set(dim: i32, x: i32, y: i32, z: i32, power: u8) {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.redstone_set(dim, x, y, z, power) }
-    }
-    fn entity_mount(rider: ai.EntityId, vehicle: ai.EntityId, seat: u32) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.entity_mount(rider, vehicle, seat) }
-    }
-    fn entity_dismount(rider: ai.EntityId) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.entity_dismount(rider) }
-    }
-    fn entity_set_pose(entity: ai.EntityId, x: f64, y: f64, z: f64, yaw: f32, pitch: f32) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.entity_set_pose(entity, x, y, z, yaw, pitch) }
-    }
-    fn act(player_id: u32, a: marrow.Act) -> marrow.ActReply {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.act(player_id, a) }
-    }
-    fn entity_set_velocity(entity: ai.EntityId, vx: f32, vy: f32, vz: f32) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.entity_set_velocity(entity, vx, vy, vz) }
-    }
+
+    ..
 }
 
 priv fn hv2_find_ev_idx(
@@ -3210,7 +2967,8 @@ test "hv2_blood_range_component_intern_and_suppress_vanilla_drops" {
     provide { marrow.SimHost(s) } {
         assert marrow.Save.save_blob(EIO_SAVE_KEY_STAFF_TELEPORT, [0u8; 4])
         provide { Hv2InternOrderWorldWrite(s, cfg) } {
-            assert !on_client_tick()
+            assert on_client_tick()
+            let _: u64 = on_server_tick()
         }
         assert marrow.WorldRead.player_slot_get(1u32, 4u16).aux_val == mid_staff.to_u64()
         assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(1u32, 0u16))
@@ -3227,6 +2985,7 @@ test "hv2_blood_range_component_intern_and_suppress_vanilla_drops" {
     provide { marrow.SimHost(s) } {
         provide { Hv2InternOrderWorldWrite(s, cfg) } {
             assert on_client_tick()
+            let _: u64 = on_server_tick()
         }
         next_staff_mid = (marrow.WorldRead.player_slot_get(1u32, 4u16).aux_val & 0xFFFF_FFFFu64).to_u32()
         assert marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(1u32, 0u16))

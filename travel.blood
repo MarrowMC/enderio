@@ -931,9 +931,7 @@ pub fn staff_teleport_to_anchor(
     let .Some((pos, yaw, pitch)) = marrow.WorldRead.player_pose(player_id) else {
         return trv_action_fail(.InvalidPlayer, STAFF_ACTION_FAIL, 0u64)
     }
-    let .Some(dim) = marrow.WorldRead.player_dim(player_id) else {
-        return trv_action_fail(.InvalidPlayer, STAFF_ACTION_FAIL, 0u64)
-    }
+    let dim: i32 = marrow.WorldRead.player_dim(player_id)
     let (p_hi, p_lo): (u64, u64) = marrow.WorldRead.player_uuid(player_id) ?? (0u64, 0u64)
     let .Some(idx) = trv_find_anchor_idx(anchors, anchor_id) else {
         return trv_action_fail(.NoTarget, STAFF_ACTION_FAIL, 0u64)
@@ -1017,9 +1015,7 @@ pub fn staff_blink(
     let .Some((pos, yaw, pitch)) = marrow.WorldRead.player_pose(player_id) else {
         return trv_action_fail(.InvalidPlayer, STAFF_ACTION_FAIL, 0u64)
     }
-    let .Some(dim) = marrow.WorldRead.player_dim(player_id) else {
-        return trv_action_fail(.InvalidPlayer, STAFF_ACTION_FAIL, 0u64)
-    }
+    let dim: i32 = marrow.WorldRead.player_dim(player_id)
     if !std.f32.is_finite(yaw) || !std.f32.is_finite(pitch) {
         return trv_action_fail(.InvalidInput, STAFF_ACTION_FAIL, 0u64)
     }
@@ -1122,9 +1118,7 @@ pub fn on_staff_item_action(
     let .Some((pos, yaw, pitch)) = marrow.WorldRead.player_pose(player_id) else {
         return trv_action_fail(.InvalidPlayer, STAFF_ACTION_FAIL, 0u64)
     }
-    let .Some(dim) = marrow.WorldRead.player_dim(player_id) else {
-        return trv_action_fail(.InvalidPlayer, STAFF_ACTION_FAIL, 0u64)
-    }
+    let dim: i32 = marrow.WorldRead.player_dim(player_id)
     let .Some(dir) = staff_look_dir(yaw.to_f64(), pitch.to_f64()) else {
         return trv_action_fail(.InvalidInput, STAFF_ACTION_FAIL, 0u64)
     }
@@ -1393,9 +1387,7 @@ pub fn anchor_elevator_teleport(
     let .Some((pos, yaw, pitch)) = marrow.WorldRead.player_pose(player_id) else {
         return trv_action_fail(.InvalidPlayer, STAFF_ACTION_FAIL, 0u64)
     }
-    let .Some(dim) = marrow.WorldRead.player_dim(player_id) else {
-        return trv_action_fail(.InvalidPlayer, STAFF_ACTION_FAIL, 0u64)
-    }
+    let dim: i32 = marrow.WorldRead.player_dim(player_id)
     let .Some(src_id) = find_standing_anchor(anchors, dim, pos.x, pos.y, pos.z) else {
         return trv_action_fail(.NoTarget, STAFF_ACTION_PASS, 0u64)
     }
@@ -1428,9 +1420,7 @@ pub fn anchor_standing_aim_teleport(
     let .Some((pos, yaw, pitch)) = marrow.WorldRead.player_pose(player_id) else {
         return trv_action_fail(.InvalidPlayer, STAFF_ACTION_FAIL, 0u64)
     }
-    let .Some(dim) = marrow.WorldRead.player_dim(player_id) else {
-        return trv_action_fail(.InvalidPlayer, STAFF_ACTION_FAIL, 0u64)
-    }
+    let dim: i32 = marrow.WorldRead.player_dim(player_id)
     let .Some(src_id) = find_standing_anchor(anchors, dim, pos.x, pos.y, pos.z) else {
         return trv_action_fail(.NoTarget, STAFF_ACTION_PASS, 0u64)
     }
@@ -1693,12 +1683,13 @@ pub fn tick_staff_of_levity_world(
     let res: LevityStepResult = step_staff_of_levity(mut st, sneaking, cur_vy)
     let sx: f32 = if std.f32.is_finite(cur_vx) { cur_vx } else { 0.0f32 }
     let sz: f32 = if std.f32.is_finite(cur_vz) { cur_vz } else { 0.0f32 }
+    let levity_hash: u64 = content.id_hash_full("minecraft:levitation")
     if res.levitating {
         let flags: u32 = marrow.MOVE_SET_THRUST | marrow.MOVE_NO_FALL_DAMAGE
         let _: bool = marrow.WorldWrite.player_set_move(player_id, flags, 0.05f32, 1.0f32, 0.6f32, sx, res.vy, sz)
-        let _: bool = marrow.WorldWrite.player_effect(player_id, STAFF_OF_LEVITY_EFFECT_ID, 0u8, STAFF_OF_LEVITY_EFFECT_TICKS)
+        let _: bool = marrow.WorldWrite.player_effect(player_id.to_u64(), levity_hash, STAFF_OF_LEVITY_EFFECT_TICKS, 0u8, true, false)
     } else if was_active {
-        let _: bool = marrow.WorldWrite.player_effect(player_id, STAFF_OF_LEVITY_EFFECT_ID, 0u8, 0i32)
+        let _: bool = marrow.WorldWrite.player_effect(player_id.to_u64(), levity_hash, 0i32, 0u8, true, false)
     }
     res
 }

@@ -809,6 +809,7 @@ test "darksteel_anvil_shield_glider_and_night_vision" {
     let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
     defer marrow.sim_close(move s)
     let _: ai.EntityId = marrow.sim_add_player(s, 1u32, 0i32, marrow.Vec3d { x: 0.0f64, y: 70.0f64, z: 0.0f64 })
+    marrow.sim_register_def(s, content.TBL_EFFECT.to_u8(), content.id_hash_full("minecraft:night_vision"), DS_EFFECT_NIGHT_VISION.to_u32())
     let toggle: DarkSteelToggleState = DarkSteelToggleState.new()
     assert on_darksteel_item_action(DS_ACTION_TOGGLE_NIGHT_VISION, mut toggle, helm, chest) == DS_ACTION_SUCCESS
     assert toggle.night_vision.enabled

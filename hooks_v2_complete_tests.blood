@@ -3012,7 +3012,7 @@ test "hv2_blood_range_component_intern_and_suppress_vanilla_drops" {
         assert marrow.WorldRead.player_slot_get(HV2_PID, 4u16).amount == 1i64
     }
 
-    // 6. Legacy < 0x8000_0000 Ender IO-owned IDs remap into Ender IO's Blood range while genuine host IDs stay intact.
+    // 6. Legacy < 0x8000_0000 Ender IO-owned IDs remap into Ender IO's Blood range, and so do host IDs, which end with the session.
     let legacy_mid: u32 = 42u32
     let host_mid: u32 = 19u32
     let leg_buf: [u8; 8] = [0u8; 8]
@@ -3046,7 +3046,7 @@ test "hv2_blood_range_component_intern_and_suppress_vanilla_drops" {
             let .Some(remapped_mid) = component.ComponentInternTable.lookup_id_by_bytes(bv.live.host.components, leg_raw.view_of()) else { assert false; return }
             assert remapped_mid >= EIO_BLOOD_META_ID_MIN && remapped_mid <= EIO_BLOOD_META_ID_MAX
             assert ehk_decode_energy_meta(bv.live.host.components, remapped_mid) == 7_777i64
-            assert component.ComponentInternTable.contains(bv.live.host.components, host_mid)
+            assert !component.ComponentInternTable.contains(bv.live.host.components, host_mid)
             assert bv.live.dirty
             let .Some(fresh_mid) = eio_intern_energy_meta(mut bv.live.host.components, 8_888i64) else { assert false; return }
             assert fresh_mid >= EIO_BLOOD_META_ID_MIN && fresh_mid <= EIO_BLOOD_META_ID_MAX
@@ -3266,14 +3266,19 @@ test "hv2_capbank_drop_full_cancels_and_custom_data_wrap_disjoint_range" {
             let bv: EhkLiveBox = move value
             assert !component.ComponentInternTable.contains(bv.live.host.components, 17u32)
             assert !component.ComponentInternTable.contains(bv.live.host.components, 0x8000_0000u32)
-            assert component.ComponentInternTable.contains(bv.live.host.components, 21u32)
-            assert component.ComponentInternTable.contains(bv.live.host.components, 0x8000_0005u32)
+            // Foreign patches go back to the host under the ID it uses for them now.
+            assert !component.ComponentInternTable.contains(bv.live.host.components, 21u32)
+            assert !component.ComponentInternTable.contains(bv.live.host.components, 0x8000_0005u32)
             let .Some(m_low) = component.ComponentInternTable.lookup_id_by_bytes(bv.live.host.components, raw_low.view_of()) else { assert false; return }
             let .Some(m_oldb) = component.ComponentInternTable.lookup_id_by_bytes(bv.live.host.components, raw_oldb.view_of()) else { assert false; return }
             assert ehk_is_eio_blood_id(m_low) && ehk_is_eio_blood_id(m_oldb) && m_low != m_oldb
             assert resource.key_meta_hash(resource.key_from_bits(bv.live.state.world.machines.in_inv.keys[0u64])) == m_low
             assert resource.key_meta_hash(resource.key_from_bits(bv.live.state.world.machines.in_inv.keys[1u64])) == m_oldb
-            assert resource.key_meta_hash(resource.key_from_bits(bv.live.state.world.machines.in_inv.keys[2u64])) == 21u32
+            let host21: u32 = resource.key_meta_hash(resource.key_from_bits(bv.live.state.world.machines.in_inv.keys[2u64]))
+            let buf21: [u8; 256] = [0u8; 256]
+            let n21: i64 = provide { marrow.SimHost(s) } { marrow.WorldRead.component_export(host21, mut buf21) }
+            assert n21 == raw_host.len().to_i64()
+            assert std.bytes.eq(buf21[0u64..n21.to_u64()], raw_host.view_of())
             let _: Option<EhkLiveBox> = ehk_test_try_put(h_b2, move bv)
         },
         _ => { assert false; return },
@@ -3460,8 +3465,8 @@ test "hv2_custom_data_wrapper_utf8_order_and_partition_boundaries" {
             assert !component.ComponentInternTable.contains(bv.live.host.components, 0x8FFF_FFFFu32)
             assert !component.ComponentInternTable.contains(bv.live.host.components, 0xA000_0000u32)
             assert !component.ComponentInternTable.contains(bv.live.host.components, 0xB000_0000u32)
-            assert component.ComponentInternTable.contains(bv.live.host.components, 0xA000_0001u32)
-            assert component.ComponentInternTable.contains(bv.live.host.components, 0xB000_0001u32)
+            assert !component.ComponentInternTable.contains(bv.live.host.components, 0xA000_0001u32)
+            assert !component.ComponentInternTable.contains(bv.live.host.components, 0xB000_0001u32)
             let .Some(m1) = component.ComponentInternTable.lookup_id_by_bytes(bv.live.host.components, e1.view_of()) else { assert false; return }
             let .Some(m2) = component.ComponentInternTable.lookup_id_by_bytes(bv.live.host.components, e2.view_of()) else { assert false; return }
             let .Some(m3) = component.ComponentInternTable.lookup_id_by_bytes(bv.live.host.components, e3.view_of()) else { assert false; return }
@@ -3544,7 +3549,7 @@ test "hv2_shared_wrapper_and_unsorted_custom_data_canonicalization" {
     assert component.ComponentPatch.has_key(combo_up, EIO_COMP_KEY_ENERGY)
     assert component.ComponentPatch.has_key(combo_up, "laserio:wrench_bound")
 
-    // World reload migrates shared-wrapped Ender IO energy and leaves foreign shared wrapper untouched.
+    // World reload migrates shared-wrapped Ender IO energy and hands a foreign shared wrapper back to the host.
     let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
     defer marrow.sim_close(move s)
     marrow.sim_set_active_mod_slot(s, HV2_SLOT_EIO)
@@ -3573,8 +3578,8 @@ test "hv2_shared_wrapper_and_unsorted_custom_data_canonicalization" {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             assert !component.ComponentInternTable.contains(bv.live.host.components, 0x8000_0010u32)
-            let .Some(got_for) = component.ComponentInternTable.lookup_by_id(bv.live.host.components, 0xA000_0010u32) else { assert false; return }
-            assert std.bytes.eq(got_for, lio_shared.view_of())
+            assert !component.ComponentInternTable.contains(bv.live.host.components, 0xA000_0010u32)
+            assert component.ComponentInternTable.lookup_id_by_bytes(bv.live.host.components, lio_shared.view_of()).is_none()
             let .Some(mig_id) = component.ComponentInternTable.lookup_id_by_bytes(bv.live.host.components, fe_raw.view_of()) else { assert false; return }
             assert ehk_is_eio_blood_id(mig_id)
             assert eio_read_energy_meta(bv.live.host.components, mig_id) == 100i64

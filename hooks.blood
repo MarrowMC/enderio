@@ -651,14 +651,15 @@ priv fn ehk_alloc_eio_blood_id(
     .None
 }
 
-priv fn ehk_remap_meta_u32(mid: u32, remap: Map<u32, u32>) -> u32 {
+priv fn ehk_remap_meta_u32(mid: u32, remap: Map<u32, u32>, mut seen: Set<u32>) -> u32 {
     if mid == component.META_ID_EMPTY {
         return mid
     }
+    let _: bool = seen.insert(mid)
     remap.lookup(mid) ?? mid
 }
 
-priv fn ehk_remap_key_bits(bits: u64, remap: Map<u32, u32>) -> u64 {
+priv fn ehk_remap_key_bits(bits: u64, remap: Map<u32, u32>, mut seen: Set<u32>) -> u64 {
     if bits == 0u64 {
         return 0u64
     }
@@ -667,13 +668,14 @@ priv fn ehk_remap_key_bits(bits: u64, remap: Map<u32, u32>) -> u64 {
     if mid == component.META_ID_EMPTY {
         return bits
     }
+    let _: bool = seen.insert(mid)
     match remap.lookup(mid) {
         .Some(nmid) => resource.key_with_meta(rk, nmid).bits,
         .None => bits,
     }
 }
 
-priv fn ehk_remap_rkey(rk: resource.ResourceKey, remap: Map<u32, u32>) -> resource.ResourceKey {
+priv fn ehk_remap_rkey(rk: resource.ResourceKey, remap: Map<u32, u32>, mut seen: Set<u32>) -> resource.ResourceKey {
     if resource.key_is_empty(rk) {
         return rk
     }
@@ -681,16 +683,17 @@ priv fn ehk_remap_rkey(rk: resource.ResourceKey, remap: Map<u32, u32>) -> resour
     if mid == component.META_ID_EMPTY {
         return rk
     }
+    let _: bool = seen.insert(mid)
     match remap.lookup(mid) {
         .Some(nmid) => resource.key_with_meta(rk, nmid),
         .None => rk,
     }
 }
 
-priv fn ehk_remap_inventory(mut inv: resource.Inventory, remap: Map<u32, u32>) {
+priv fn ehk_remap_inventory(mut inv: resource.Inventory, remap: Map<u32, u32>, mut seen: Set<u32>) {
     let i: u64 = 0u64
     while i < inv.keys.len() {
-        let nb: u64 = ehk_remap_key_bits(inv.keys[i], remap)
+        let nb: u64 = ehk_remap_key_bits(inv.keys[i], remap, mut seen)
         if nb != inv.keys[i] {
             inv.keys[i] = nb
         }
@@ -698,10 +701,10 @@ priv fn ehk_remap_inventory(mut inv: resource.Inventory, remap: Map<u32, u32>) {
     }
 }
 
-priv fn ehk_remap_u64_keys(mut keys: Vec<u64>, remap: Map<u32, u32>) {
+priv fn ehk_remap_u64_keys(mut keys: Vec<u64>, remap: Map<u32, u32>, mut seen: Set<u32>) {
     let i: u64 = 0u64
     while i < keys.len() {
-        let nb: u64 = ehk_remap_key_bits(keys[i], remap)
+        let nb: u64 = ehk_remap_key_bits(keys[i], remap, mut seen)
         if nb != keys[i] {
             keys[i] = nb
         }
@@ -709,12 +712,12 @@ priv fn ehk_remap_u64_keys(mut keys: Vec<u64>, remap: Map<u32, u32>) {
     }
 }
 
-priv fn ehk_remap_resource_filters(mut filters: Vec<resource.ResourceFilter>, remap: Map<u32, u32>) {
+priv fn ehk_remap_resource_filters(mut filters: Vec<resource.ResourceFilter>, remap: Map<u32, u32>, mut seen: Set<u32>) {
     let fi: u64 = 0u64
     while fi < filters.len() {
         let ki: u64 = 0u64
         while ki < filters[fi].keys.len() {
-            let nk: resource.ResourceKey = ehk_remap_rkey(filters[fi].keys[ki], remap)
+            let nk: resource.ResourceKey = ehk_remap_rkey(filters[fi].keys[ki], remap, mut seen)
             if nk.bits != filters[fi].keys[ki].bits {
                 filters[fi].keys[ki] = nk
             }
@@ -724,33 +727,32 @@ priv fn ehk_remap_resource_filters(mut filters: Vec<resource.ResourceFilter>, re
     }
 }
 
-priv fn ehk_remap_mod_state_refs(mut st: EnderIoModState, remap: Map<u32, u32>) {
-    if remap.len() == 0u64 {
-        return
-    }
-    ehk_remap_inventory(mut st.world.machines.in_inv, remap)
-    ehk_remap_inventory(mut st.world.machines.out_inv, remap)
-    ehk_remap_u64_keys(mut st.world.machines.fluid_key, remap)
-    ehk_remap_u64_keys(mut st.world.machines.fuel_keys, remap)
-    ehk_remap_u64_keys(mut st.world.machines.bucket_items, remap)
-    ehk_remap_u64_keys(mut st.world.machines.bucket_fluids, remap)
-    ehk_remap_u64_keys(mut st.world.machines.paint_source_keys, remap)
-    ehk_remap_resource_filters(mut st.world.machines.filters, remap)
+/// Rewrites every stored `meta_id` through `remap` and records each one it meets in `seen`, so the
+/// same walk both remaps references on load and finds the components a save has to carry.
+priv fn ehk_remap_mod_state_refs(mut st: EnderIoModState, remap: Map<u32, u32>, mut seen: Set<u32>) {
+    ehk_remap_inventory(mut st.world.machines.in_inv, remap, mut seen)
+    ehk_remap_inventory(mut st.world.machines.out_inv, remap, mut seen)
+    ehk_remap_u64_keys(mut st.world.machines.fluid_key, remap, mut seen)
+    ehk_remap_u64_keys(mut st.world.machines.fuel_keys, remap, mut seen)
+    ehk_remap_u64_keys(mut st.world.machines.bucket_items, remap, mut seen)
+    ehk_remap_u64_keys(mut st.world.machines.bucket_fluids, remap, mut seen)
+    ehk_remap_u64_keys(mut st.world.machines.paint_source_keys, remap, mut seen)
+    ehk_remap_resource_filters(mut st.world.machines.filters, remap, mut seen)
     let ri: u64 = 0u64
     while ri < st.world.machines.row_ext.len() {
         let re: MachineRowExt = st.world.machines.row_ext[ri]
-        re.spawner_vial_meta = ehk_remap_meta_u32(re.spawner_vial_meta, remap)
-        re.paint_meta_id = ehk_remap_meta_u32(re.paint_meta_id, remap)
-        re.last_soul_meta = ehk_remap_meta_u32(re.last_soul_meta, remap)
+        re.spawner_vial_meta = ehk_remap_meta_u32(re.spawner_vial_meta, remap, mut seen)
+        re.paint_meta_id = ehk_remap_meta_u32(re.paint_meta_id, remap, mut seen)
+        re.last_soul_meta = ehk_remap_meta_u32(re.last_soul_meta, remap, mut seen)
         st.world.machines.row_ext[ri] = re
         ri += 1u64
     }
-    ehk_remap_resource_filters(mut st.conduits.filters, remap)
+    ehk_remap_resource_filters(mut st.conduits.filters, remap, mut seen)
     let ci: u64 = 0u64
     while ci < st.conduits.conduit_filters.len() {
         let ki: u64 = 0u64
         while ki < 15u64 {
-            let nb: u64 = ehk_remap_key_bits(st.conduits.conduit_filters[ci].keys[ki], remap)
+            let nb: u64 = ehk_remap_key_bits(st.conduits.conduit_filters[ci].keys[ki], remap, mut seen)
             if nb != st.conduits.conduit_filters[ci].keys[ki] {
                 st.conduits.conduit_filters[ci].keys[ki] = nb
             }
@@ -760,37 +762,37 @@ priv fn ehk_remap_mod_state_refs(mut st: EnderIoModState, remap: Map<u32, u32>) 
     }
     let mi: u64 = 0u64
     while mi < st.conduits.meta_ench_ids.len() {
-        st.conduits.meta_ench_ids[mi] = ehk_remap_meta_u32(st.conduits.meta_ench_ids[mi], remap)
+        st.conduits.meta_ench_ids[mi] = ehk_remap_meta_u32(st.conduits.meta_ench_ids[mi], remap, mut seen)
         mi += 1u64
     }
     mi = 0u64
     while mi < st.conduits.meta_damage_ids.len() {
-        st.conduits.meta_damage_ids[mi] = ehk_remap_meta_u32(st.conduits.meta_damage_ids[mi], remap)
+        st.conduits.meta_damage_ids[mi] = ehk_remap_meta_u32(st.conduits.meta_damage_ids[mi], remap, mut seen)
         mi += 1u64
     }
     mi = 0u64
     while mi < st.conduits.meta_indexed_ids.len() {
-        st.conduits.meta_indexed_ids[mi] = ehk_remap_meta_u32(st.conduits.meta_indexed_ids[mi], remap)
+        st.conduits.meta_indexed_ids[mi] = ehk_remap_meta_u32(st.conduits.meta_indexed_ids[mi], remap, mut seen)
         mi += 1u64
     }
     let ii: u64 = 0u64
     while ii < st.conduit_item_invs.len() {
-        ehk_remap_inventory(mut st.conduit_item_invs[ii], remap)
+        ehk_remap_inventory(mut st.conduit_item_invs[ii], remap, mut seen)
         ii += 1u64
     }
     ii = 0u64
     while ii < st.conduit_fluid_tanks.len() {
-        ehk_remap_inventory(mut st.conduit_fluid_tanks[ii], remap)
+        ehk_remap_inventory(mut st.conduit_fluid_tanks[ii], remap, mut seen)
         ii += 1u64
     }
     let hi: u64 = 0u64
     while hi < st.obelisks.hoppers.len() {
-        ehk_remap_inventory(mut st.obelisks.hoppers[hi].input, remap)
-        ehk_remap_inventory(mut st.obelisks.hoppers[hi].output, remap)
+        ehk_remap_inventory(mut st.obelisks.hoppers[hi].input, remap, mut seen)
+        ehk_remap_inventory(mut st.obelisks.hoppers[hi].output, remap, mut seen)
         let gi: u64 = 0u64
         while gi < 6u64 {
             let gs: resource.ResourceStack = st.obelisks.hoppers[hi].ghost[gi]
-            gs.key = ehk_remap_rkey(gs.key, remap)
+            gs.key = ehk_remap_rkey(gs.key, remap, mut seen)
             st.obelisks.hoppers[hi].ghost[gi] = gs
             gi += 1u64
         }
@@ -798,13 +800,13 @@ priv fn ehk_remap_mod_state_refs(mut st: EnderIoModState, remap: Map<u32, u32>) 
     }
     let ti: u64 = 0u64
     while ti < st.transceivers.nodes.len() {
-        ehk_remap_inventory(mut st.transceivers.nodes[ti].send_items, remap)
-        ehk_remap_inventory(mut st.transceivers.nodes[ti].recv_items, remap)
+        ehk_remap_inventory(mut st.transceivers.nodes[ti].send_items, remap, mut seen)
+        ehk_remap_inventory(mut st.transceivers.nodes[ti].recv_items, remap, mut seen)
         let sf: resource.ResourceStack = st.transceivers.nodes[ti].send_fluid
-        sf.key = ehk_remap_rkey(sf.key, remap)
+        sf.key = ehk_remap_rkey(sf.key, remap, mut seen)
         st.transceivers.nodes[ti].send_fluid = sf
         let rf: resource.ResourceStack = st.transceivers.nodes[ti].recv_fluid
-        rf.key = ehk_remap_rkey(rf.key, remap)
+        rf.key = ehk_remap_rkey(rf.key, remap, mut seen)
         st.transceivers.nodes[ti].recv_fluid = rf
         ti += 1u64
     }
@@ -812,29 +814,29 @@ priv fn ehk_remap_mod_state_refs(mut st: EnderIoModState, remap: Map<u32, u32>) 
     while oi < st.obelisk_slots.len() {
         let os: u64 = 0u64
         while os < EIO_OBELISK_MAX_SLOTS {
-            st.obelisk_slots[oi].slots[os] = ehk_remap_slot_stack(st.obelisk_slots[oi].slots[os], remap)
+            st.obelisk_slots[oi].slots[os] = ehk_remap_slot_stack(st.obelisk_slots[oi].slots[os], remap, mut seen)
             os += 1u64
         }
         oi += 1u64
     }
     let cfi: u64 = 0u64
     while cfi < st.conduit_filter_items.len() {
-        st.conduit_filter_items[cfi].extract_filter = ehk_remap_slot_stack(st.conduit_filter_items[cfi].extract_filter, remap)
-        st.conduit_filter_items[cfi].insert_filter = ehk_remap_slot_stack(st.conduit_filter_items[cfi].insert_filter, remap)
+        st.conduit_filter_items[cfi].extract_filter = ehk_remap_slot_stack(st.conduit_filter_items[cfi].extract_filter, remap, mut seen)
+        st.conduit_filter_items[cfi].insert_filter = ehk_remap_slot_stack(st.conduit_filter_items[cfi].insert_filter, remap, mut seen)
         cfi += 1u64
     }
     let hci: u64 = 0u64
     while hci < st.hopper_caps.len() {
-        st.hopper_caps[hci].slot = ehk_remap_slot_stack(st.hopper_caps[hci].slot, remap)
+        st.hopper_caps[hci].slot = ehk_remap_slot_stack(st.hopper_caps[hci].slot, remap, mut seen)
         hci += 1u64
     }
 }
 
-priv fn ehk_remap_slot_stack(stk: storage.SlotStack, remap: Map<u32, u32>) -> storage.SlotStack {
+priv fn ehk_remap_slot_stack(stk: storage.SlotStack, remap: Map<u32, u32>, mut seen: Set<u32>) -> storage.SlotStack {
     if storage.SlotStack.is_empty(stk) || stk.meta_id == component.META_ID_EMPTY {
         return stk
     }
-    let nmid: u32 = ehk_remap_meta_u32(stk.meta_id, remap)
+    let nmid: u32 = ehk_remap_meta_u32(stk.meta_id, remap, mut seen)
     if nmid == stk.meta_id {
         stk
     } else {
@@ -845,16 +847,15 @@ priv fn ehk_remap_slot_stack(stk: storage.SlotStack, remap: Map<u32, u32>) -> st
 priv fn ehk_remap_pending_reclaim_list(
     mut list: Vec<EhkPendingReclaim>,
     remap: Map<u32, u32>,
+    mut seen: Set<u32>,
 ) -> bool {
-    if remap.len() == 0u64 {
-        return false
-    }
     let changed: bool = false
     let i: u64 = 0u64
     while i < list.len() {
         let entry: EhkPendingReclaim = list[i]
         let old_m: u32 = entry.meta_id
         if old_m != component.META_ID_EMPTY {
+            let _: bool = seen.insert(old_m)
             if remap.lookup(old_m) is .Some(nmid) {
                 entry.meta_id = nmid
                 if entry.resource_hash != 0u64 {
@@ -869,7 +870,7 @@ priv fn ehk_remap_pending_reclaim_list(
         } else if entry.key.face != mesh.FACE_NONE && entry.resource_hash != 0u64 {
             let rk: resource.ResourceKey = resource.key_from_bits(entry.resource_hash)
             if resource.key_is_valid(rk) {
-                let nb: u64 = ehk_remap_key_bits(entry.resource_hash, remap)
+                let nb: u64 = ehk_remap_key_bits(entry.resource_hash, remap, mut seen)
                 if nb != entry.resource_hash {
                     entry.resource_hash = nb
                     list[i] = entry
@@ -915,7 +916,9 @@ priv fn ehk_migrate_components_and_remap(
             ehk_clone_u8_slice(raw)
         }
         let entry: EhkCompEntry = EhkCompEntry { id: mid, rc: rc, raw: move canon }
-        if owned && !ehk_is_eio_blood_id(mid) {
+        // Foreign components (vanilla enchantments, names, damage, other mods) are saved under the
+        // `meta_id` of the closed session, which the host hands out again after a reload.
+        if !ehk_is_eio_blood_id(mid) {
             move_list.push(move entry)
         } else {
             keep.push(move entry)
@@ -969,8 +972,154 @@ priv fn ehk_migrate_components_and_remap(
         changed_out = true
         i += 1u64
     }
-    ehk_remap_mod_state_refs(mut st, remap_out)
+    if remap_out.len() > 0u64 {
+        let seen: Set<u32> = Set.new<u32>()
+        ehk_remap_mod_state_refs(mut st, remap_out, mut seen)
+    }
     .Some(move dst)
+}
+
+/// Longest foreign component patch copied into a world save (same bound the host accepts back).
+priv const EHK_FOREIGN_MCP1_MAX_BYTES: u64 = marrow.CMD_COMPONENT_INTERN_MAX_BYTES
+
+priv fn ehk_export_host_mcp1(meta_id: u32) -> Option<Vec<u8>> needs { marrow.WorldRead } {
+    let probe: [u8; 0] = []
+    let total: i64 = marrow.WorldRead.component_export(meta_id, mut probe)
+    if total <= 0i64 || total.to_u64() > EHK_FOREIGN_MCP1_MAX_BYTES {
+        return .None
+    }
+    let buf: Vec<u8> = Vec.filled<u8>(total.to_u64(), 0u8)
+    if marrow.WorldRead.component_export(meta_id, mut buf.view_of_mut()) != total {
+        return .None
+    }
+    .Some(move buf)
+}
+
+/// Runs the reference walk over the world state plus the vacuum chests kept beside it.
+priv fn ehk_remap_live_refs(mut live: EioLiveState, remap: Map<u32, u32>, mut seen: Set<u32>) {
+    ehk_remap_mod_state_refs(mut live.state, remap, mut seen)
+    let vi: u64 = 0u64
+    while vi < live.host.vacuum_storage.len() {
+        ehk_remap_inventory(mut live.host.vacuum_storage[vi].overflow, remap, mut seen)
+        live.host.vacuum_storage[vi].filter_slot = ehk_remap_slot_stack(live.host.vacuum_storage[vi].filter_slot, remap, mut seen)
+        vi += 1u64
+    }
+}
+
+/// Copies the host's component bytes of every stored item that Ender IO did not intern itself into
+/// `live.host.components` for the length of one save. Without them only the session's `meta_id`
+/// would be saved, and after a reload that number belongs to some other item.
+///
+/// Returns the added IDs and whether the pending or vat blobs (not the world blob) use any of them.
+priv fn ehk_attach_foreign_components(
+    mut box_val: EhkLiveBox,
+    mut pending: Vec<EhkPendingReclaim>,
+) -> (Vec<u32>, bool) needs { marrow.WorldRead } {
+    let none: Map<u32, u32> = Map.new<u32, u32>()
+    let outside: Set<u32> = Set.new<u32>()
+    let _: bool = ehk_remap_pending_reclaim_list(mut pending, none, mut outside)
+    ehk_remap_inventory(mut box_val.ext.vats.reagents, none, mut outside)
+    let world: Set<u32> = Set.new<u32>()
+    ehk_remap_live_refs(mut box_val.live, none, mut world)
+    let added: Vec<u32> = Vec.new<u32>()
+    let used_outside: bool = false
+    let same: Map<u32, u32> = Map.new<u32, u32>()
+    let round: u64 = 0u64
+    while round < 2u64 {
+        let ids: [u32] = if round == 0u64 { outside.items_view() } else { world.items_view() }
+        let i: u64 = 0u64
+        while i < ids.len() {
+            let mid: u32 = ids[i]
+            if mid != EHK_META_ID_INVALID
+                && !ehk_is_eio_blood_id(mid)
+                && !component.ComponentInternTable.contains(box_val.live.host.components, mid)
+            {
+                if ehk_export_host_mcp1(mid) is .Some(raw) {
+                    if component.ComponentInternTable.insert_with_id(mut box_val.live.host.components, mid, raw.view_of()) {
+                        added.push(mid)
+                        if round == 0u64 {
+                            used_outside = true
+                        }
+                    } else if component.ComponentInternTable.lookup_id_by_bytes(box_val.live.host.components, raw.view_of()) is .Some(own) {
+                        same.insert(mid, own)
+                    }
+                }
+            }
+            i += 1u64
+        }
+        round += 1u64
+    }
+    if same.len() > 0u64 {
+        // The host lists one patch under two IDs; the save keeps the one Ender IO already carries.
+        let seen: Set<u32> = Set.new<u32>()
+        ehk_remap_live_refs(mut box_val.live, same, mut seen)
+        let _: bool = ehk_remap_pending_reclaim_list(mut pending, same, mut seen)
+        box_val.live.dirty = true
+    }
+    (move added, used_outside)
+}
+
+priv fn ehk_detach_foreign_components(mut components: component.ComponentInternTable, ids: [u32]) {
+    let i: u64 = 0u64
+    while i < ids.len() {
+        let _: bool = component.ComponentInternTable.release(mut components, ids[i])
+        i += 1u64
+    }
+}
+
+/// Points loaded items with foreign components at the `meta_id` the host itself uses for them. The
+/// host keeps one ID per component patch, so two mods holding the same enchanted tool must not each
+/// bring their own. Items stay on their Ender IO ID when the host cannot answer.
+priv fn ehk_adopt_host_foreign_ids(mut live: EioLiveState, mut load_remap: Map<u32, u32>) needs { marrow.WorldWrite } {
+    let ids: Vec<u32> = component.ComponentInternTable.iter_ids_sorted(live.host.components)
+    let adopted: Map<u32, u32> = Map.new<u32, u32>()
+    let i: u64 = 0u64
+    while i < ids.len() {
+        let mid: u32 = ids[i]
+        i += 1u64
+        let .Some((_, raw)) = component.ComponentInternTable.lookup_owned(live.host.components, mid) else { continue }
+        if eio_is_owned_mcp1(raw.view_of()) {
+            continue
+        }
+        let host_id: u32 = marrow.WorldWrite.component_merge(component.META_ID_EMPTY, raw.view_of())
+        if host_id != component.META_ID_EMPTY && host_id != EHK_META_ID_INVALID && host_id != mid {
+            adopted.insert(mid, host_id)
+        }
+    }
+    if adopted.len() == 0u64 {
+        return
+    }
+    let seen: Set<u32> = Set.new<u32>()
+    ehk_remap_live_refs(mut live, adopted, mut seen)
+    let olds: Vec<u32> = Vec.new<u32>()
+    let kv: [u32] = load_remap.keys_view()
+    let ki: u64 = 0u64
+    while ki < kv.len() {
+        olds.push(kv[ki])
+        ki += 1u64
+    }
+    let oi: u64 = 0u64
+    while oi < olds.len() {
+        if load_remap.lookup(olds[oi]) is .Some(mid) {
+            if adopted.lookup(mid) is .Some(host_id) {
+                load_remap.insert(olds[oi], host_id)
+            }
+        }
+        oi += 1u64
+    }
+    i = 0u64
+    while i < ids.len() {
+        if adopted.contains(ids[i]) {
+            let rc: u32 = component.ComponentInternTable.refcount(live.host.components, ids[i])
+            let k: u32 = 0u32
+            while k < rc {
+                let _: bool = component.ComponentInternTable.release(mut live.host.components, ids[i])
+                k += 1u32
+            }
+        }
+        i += 1u64
+    }
+    live.dirty = true
 }
 
 priv fn ehk_stack_handle_aux_meta(sh: marrow.StackHandle) -> u32 {
@@ -1979,10 +2128,11 @@ priv fn ehk_load_world_blob_full_status_remap(
                 Vec.new<EioVacuumStorageEntry>(),
             )
             if out_remap.len() > 0u64 {
+                let seen: Set<u32> = Set.new<u32>()
                 let vi: u64 = 0u64
                 while vi < vac_list.len() {
-                    ehk_remap_inventory(mut vac_list[vi].overflow, out_remap)
-                    vac_list[vi].filter_slot = ehk_remap_slot_stack(vac_list[vi].filter_slot, out_remap)
+                    ehk_remap_inventory(mut vac_list[vi].overflow, out_remap, mut seen)
+                    vac_list[vi].filter_slot = ehk_remap_slot_stack(vac_list[vi].filter_slot, out_remap, mut seen)
                     vi += 1u64
                 }
             }
@@ -2057,10 +2207,11 @@ priv fn ehk_load_world_blob(mut live: EioLiveState) -> bool needs { marrow.Save 
                 Vec.new<EioVacuumStorageEntry>(),
             )
             if remap.len() > 0u64 {
+                let seen: Set<u32> = Set.new<u32>()
                 let vi: u64 = 0u64
                 while vi < vac_list.len() {
-                    ehk_remap_inventory(mut vac_list[vi].overflow, remap)
-                    vac_list[vi].filter_slot = ehk_remap_slot_stack(vac_list[vi].filter_slot, remap)
+                    ehk_remap_inventory(mut vac_list[vi].overflow, remap, mut seen)
+                    vac_list[vi].filter_slot = ehk_remap_slot_stack(vac_list[vi].filter_slot, remap, mut seen)
                     vi += 1u64
                 }
             }
@@ -2369,9 +2520,10 @@ priv fn ehk_ensure_world_hydrated(mut box_val: EhkLiveBox) -> bool needs { marro
                 box_val.host_screen_seen_open = false
                 box_val.clot_recipes_loaded = false
                 if load_remap.len() > 0u64 {
-                    box_val.last_item_meta = ehk_remap_meta_u32(box_val.last_item_meta, load_remap)
-                    let _: bool = ehk_remap_pending_reclaim_list(mut box_val.pending_reclaim, load_remap)
-                    ehk_remap_inventory(mut box_val.ext.vats.reagents, load_remap)
+                    let seen: Set<u32> = Set.new<u32>()
+                    box_val.last_item_meta = ehk_remap_meta_u32(box_val.last_item_meta, load_remap, mut seen)
+                    let _: bool = ehk_remap_pending_reclaim_list(mut box_val.pending_reclaim, load_remap, mut seen)
+                    ehk_remap_inventory(mut box_val.ext.vats.reagents, load_remap, mut seen)
                     box_val.pending_meta_remap = move load_remap
                 }
                 if box_val.live.dirty {
@@ -2398,7 +2550,8 @@ priv fn ehk_ensure_world_hydrated(mut box_val: EhkLiveBox) -> bool needs { marro
         match pst {
             .Loaded => {
                 let remapped_list: Vec<EhkPendingReclaim> = move plist
-                if ehk_remap_pending_reclaim_list(mut remapped_list, box_val.pending_meta_remap) {
+                let seen: Set<u32> = Set.new<u32>()
+                if ehk_remap_pending_reclaim_list(mut remapped_list, box_val.pending_meta_remap, mut seen) {
                     box_val.live.dirty = true
                     marrow.Save.mark_dirty()
                 }
@@ -2427,7 +2580,8 @@ priv fn ehk_ensure_world_hydrated(mut box_val: EhkLiveBox) -> bool needs { marro
             .Loaded => {
                 box_val.ext = move loaded_ext
                 if box_val.pending_meta_remap.len() > 0u64 {
-                    ehk_remap_inventory(mut box_val.ext.vats.reagents, box_val.pending_meta_remap)
+                    let seen: Set<u32> = Set.new<u32>()
+                    ehk_remap_inventory(mut box_val.ext.vats.reagents, box_val.pending_meta_remap, mut seen)
                 }
                 box_val.extras_ports_ready = false
                 box_val.ext_status = EhkWorldStatus.Loaded
@@ -16532,7 +16686,11 @@ pub fn on_world_load() -> bool needs { marrow.Core, marrow.WorldRead, marrow.Wor
     let load_remap: Map<u32, u32> = Map.new<u32, u32>()
     let load_st: EhkWorldLoadStatus = {
         let nl_sl: [EioLiveState] = std.Box.view_of_mut<EioLiveState>(mut next_live_bx)
-        ehk_load_world_blob_full_status_remap(mut nl_sl[0u64], mut extras, mut load_remap)
+        let st: EhkWorldLoadStatus = ehk_load_world_blob_full_status_remap(mut nl_sl[0u64], mut extras, mut load_remap)
+        if st == .Loaded {
+            ehk_adopt_host_foreign_ids(mut nl_sl[0u64], mut load_remap)
+        }
+        st
     }
     match load_st {
         .Loaded => {},
@@ -16620,7 +16778,8 @@ priv fn ehk_world_load_finish(
         return false
     }
     let remapped_list: Vec<EhkPendingReclaim> = move plist
-    if ehk_remap_pending_reclaim_list(mut remapped_list, load_remap) {
+    let seen: Set<u32> = Set.new<u32>()
+    if ehk_remap_pending_reclaim_list(mut remapped_list, load_remap, mut seen) {
         box_val.live.dirty = true
     }
     box_val.pending_reclaim = move remapped_list
@@ -16628,7 +16787,7 @@ priv fn ehk_world_load_finish(
     if est == .Loaded {
         box_val.ext = move loaded_ext
         if load_remap.len() > 0u64 {
-            ehk_remap_inventory(mut box_val.ext.vats.reagents, load_remap)
+            ehk_remap_inventory(mut box_val.ext.vats.reagents, load_remap, mut seen)
         }
         box_val.ext_status = EhkWorldStatus.Loaded
     } else {
@@ -16773,6 +16932,12 @@ priv fn ehk_on_world_save_body(mut box_val: EhkLiveBox) -> bool needs { marrow.C
         box_val.live.dirty = true
     }
     let snap_pending: Vec<EhkPendingReclaim> = ehk_collect_pending_reclaim(box_val)
+    let (foreign_ids, foreign_outside): (Vec<u32>, bool) = ehk_attach_foreign_components(mut box_val, mut snap_pending)
+    defer ehk_detach_foreign_components(mut box_val.live.host.components, foreign_ids.view_of())
+    if foreign_outside {
+        // Their bytes live in the world blob, so it has to be written together with the other two.
+        box_val.live.dirty = true
+    }
     let (pending_ok, _): (bool, bool) = if box_val.has_world || snap_pending.len() > 0u64 {
         ehk_write_pending_reclaim(snap_pending.view_of())
     } else {

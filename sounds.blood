@@ -1,8 +1,10 @@
 namespace enderio
 
 // Clean-room procedural replacement audio for all 5 excluded upstream `CC BY-NC 3.0`
-// `.ogg` sound files, synthesized deterministically via `marrow/audio` and encoded as
-// canonical RIFF/WAVE PCM16LE clips.
+// `.ogg` sound files, synthesized deterministically via `marrow/audio` as canonical
+// RIFF/WAVE PCM16LE source clips. Because Minecraft only loads Ogg Vorbis, the shipped
+// `assets/enderio/sounds/**/*.ogg` files are transcoded from `build_sound_bank(22050)`
+// (mono, 22,050 Hz, `libvorbis -q:a 5`) and paired with `assets/enderio/sounds.json`.
 
 /// Number of clean-room replacement sound clips.
 pub const SOUND_COUNT: u32 = 5u32

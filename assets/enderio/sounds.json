@@ -1,0 +1,57 @@
+{
+  "item.wrench_click": {
+    "subtitle": "subtitles.enderio.item.wrench_click",
+    "sounds": [
+      {
+        "name": "enderio:item/wrench_click",
+        "volume": 0.8,
+        "pitch": 1,
+        "stream": false
+      }
+    ]
+  },
+  "machine.alloy_smelter": {
+    "subtitle": "subtitles.enderio.machine.alloy_smelter",
+    "sounds": [
+      {
+        "name": "enderio:machine/alloy_smelter",
+        "volume": 0.55,
+        "pitch": 1,
+        "stream": false
+      }
+    ]
+  },
+  "machine.generator": {
+    "subtitle": "subtitles.enderio.machine.generator",
+    "sounds": [
+      {
+        "name": "enderio:machine/generator",
+        "volume": 0.65,
+        "pitch": 1,
+        "stream": false
+      }
+    ]
+  },
+  "machine.sag_mill": {
+    "subtitle": "subtitles.enderio.machine.sag_mill",
+    "sounds": [
+      {
+        "name": "enderio:machine/sag_mill",
+        "volume": 0.6,
+        "pitch": 1,
+        "stream": false
+      }
+    ]
+  },
+  "machine.zlogic_zap": {
+    "subtitle": "subtitles.enderio.machine.zlogic_zap",
+    "sounds": [
+      {
+        "name": "enderio:machine/zlogic_zap",
+        "volume": 0.7,
+        "pitch": 1,
+        "stream": false
+      }
+    ]
+  }
+}

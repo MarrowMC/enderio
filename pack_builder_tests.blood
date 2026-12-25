@@ -760,8 +760,9 @@ test "epb_exhaustive_vfs_scan_valid_json_no_loaders_no_textures" {
     let raw: [u8] = clot.view_of()
 
     let n: u64 = pack.asset_count(raw).to_u64()
-    // 1 pack.mcmeta + 1 enderio_marrow en_us.json overlay + 27 blockstates + 30 block models + 13 marrow_fallback models + 61 item models + 1 sounds.json + 5 WAVs + EIO_TOTAL_ITEM_COUNT client item defs.
-    assert n == 139u64 + EIO_TOTAL_ITEM_COUNT.to_u64()
+    // 1 pack.mcmeta + 1 enderio_marrow en_us.json overlay + 27 blockstates + 30 block models + 13 marrow_fallback models + 61 item models + EIO_TOTAL_ITEM_COUNT client item defs.
+    // Clean-room `sounds.json` and the 5 `.ogg` clips live under `assets/enderio/` (not in the auto-exported `.clot`).
+    assert n == 133u64 + EIO_TOTAL_ITEM_COUNT.to_u64()
 
     let sec: [u8] = pack.section_slice(raw, pack.SECT_ASSET_VFS)
     let arena: [u8] = pack.section_slice(raw, pack.SECT_DATA_ARENA)
@@ -772,8 +773,6 @@ test "epb_exhaustive_vfs_scan_valid_json_no_loaders_no_textures" {
     let bm_count: u64 = 0u64
     let fb_count: u64 = 0u64
     let im_count: u64 = 0u64
-    let wav_count: u64 = 0u64
-    let sounds_json_count: u64 = 0u64
     let lang_count: u64 = 0u64
     let item_def_count: u64 = 0u64
 
@@ -799,22 +798,15 @@ test "epb_exhaustive_vfs_scan_valid_json_no_loaders_no_textures" {
         assert !already_seen
         seen.insert(move path_s, true)
 
-        // Zero textures, upstream .ogg files, or shadowed enderio language files.
+        // Zero textures, .wav/.ogg audio files, dangling sounds.json, or shadowed enderio language files.
         assert !epb_t_ends_with(path_b, ".png")
+        assert !epb_t_ends_with(path_b, ".wav")
         assert !epb_t_ends_with(path_b, ".ogg")
+        assert !epb_t_starts_with(path_b, "assets/enderio/sounds/")
+        assert !std.bytes.eq(path_b, "assets/enderio/sounds.json")
         assert !epb_t_contains(path_b, "/textures/")
         if epb_t_contains(path_b, "/lang/") {
             assert std.bytes.eq(path_b, EPB_LANG_OVERLAY_PATH)
-        }
-
-        if epb_t_starts_with(path_b, "assets/enderio/sounds/") {
-            assert epb_t_ends_with(path_b, ".wav")
-            assert data_b.len() >= 44u64
-            assert std.bytes.eq(data_b[0u64..4u64], "RIFF")
-            assert std.bytes.eq(data_b[8u64..12u64], "WAVE")
-            wav_count += 1u64
-            i += 1u64
-            continue
         }
 
         // Zero non-vanilla loader identifiers or `_combined` references anywhere in JSON assets.
@@ -828,7 +820,7 @@ test "epb_exhaustive_vfs_scan_valid_json_no_loaders_no_textures" {
         assert !epb_t_contains(data_b, "\"loader\"")
         assert !epb_t_contains(data_b, "builtin/entity")
 
-        // Every emitted non-WAV asset is a single valid JSON object.
+        // Every emitted asset is a single valid JSON object.
         assert epb_t_is_valid_json_object(data_b)
 
         if epb_t_starts_with(path_b, "assets/enderio/blockstates/") {
@@ -845,8 +837,6 @@ test "epb_exhaustive_vfs_scan_valid_json_no_loaders_no_textures" {
             im_count += 1u64
         } else if epb_t_starts_with(path_b, "assets/enderio/items/") {
             item_def_count += 1u64
-        } else if std.bytes.eq(path_b, "assets/enderio/sounds.json") {
-            sounds_json_count += 1u64
         } else if std.bytes.eq(path_b, EPB_LANG_OVERLAY_PATH) {
             lang_count += 1u64
         } else {
@@ -859,9 +849,7 @@ test "epb_exhaustive_vfs_scan_valid_json_no_loaders_no_textures" {
     assert bm_count == 30u64
     assert fb_count == 13u64
     assert im_count == 61u64
-    assert sounds_json_count == 1u64
     assert lang_count == 1u64
-    assert wav_count == 5u64
     assert item_def_count == EIO_TOTAL_ITEM_COUNT.to_u64()
 }
 

@@ -35,8 +35,9 @@ Marrow's clean-room code notice.
   excluded.
 - **Zero upstream `.ogg` audio files included:** Upstream's 5 Freesound-derived `.ogg`
   files (`tumble`, `slice`, `grind`, `burn`, `gurgle`) and `sounds.json` are excluded due to
-  ambiguous `CC BY-NC 3.0` licensing and replaced with clean-room procedural WAV clips generated
-  via `marrow/audio` (`sounds.blood`).
+  ambiguous `CC BY-NC 3.0` licensing and replaced with clean-room procedural clips synthesized
+  via `marrow/audio` (`sounds.blood`) and transcoded to mono 22,050 Hz Ogg Vorbis (`.ogg`)
+  under `assets/enderio/sounds/` alongside `assets/enderio/sounds.json`.
 - **Zero third-party non-CC0 files included:** No non-`en_us` Crowdin translations,
   `athena/` CTM JSONs, Patchouli code, or promotional banners are included.
 

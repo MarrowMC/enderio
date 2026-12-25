@@ -5404,9 +5404,67 @@ priv fn esn_sound_clip_spec(
     audio.SoundClipSpec.from_clip(move event, clip)
 }
 
-/// Bundles all 5 clean-room procedural Ender IO WAV replacement clips together with
-/// `assets/enderio/sounds.json` via `audio.bundle_sound_pack`.
+priv fn esn_sound_event_specs() -> Vec<audio.SoundEventSpec> {
+    let events: Vec<audio.SoundEventSpec> = Vec.with_capacity<audio.SoundEventSpec>(SOUND_COUNT.to_u64())
+    events.push(audio.SoundEventSpec {
+        event_name: "machine.sag_mill",
+        sound_id: "enderio:machine/sag_mill",
+        volume: 0.6f32,
+        pitch: 1.0f32,
+        stream: false,
+        subtitle_key: "subtitles.enderio.machine.sag_mill",
+    })
+    events.push(audio.SoundEventSpec {
+        event_name: "machine.alloy_smelter",
+        sound_id: "enderio:machine/alloy_smelter",
+        volume: 0.55f32,
+        pitch: 1.0f32,
+        stream: false,
+        subtitle_key: "subtitles.enderio.machine.alloy_smelter",
+    })
+    events.push(audio.SoundEventSpec {
+        event_name: "machine.generator",
+        sound_id: "enderio:machine/generator",
+        volume: 0.65f32,
+        pitch: 1.0f32,
+        stream: false,
+        subtitle_key: "subtitles.enderio.machine.generator",
+    })
+    events.push(audio.SoundEventSpec {
+        event_name: "item.wrench_click",
+        sound_id: "enderio:item/wrench_click",
+        volume: 0.8f32,
+        pitch: 1.0f32,
+        stream: false,
+        subtitle_key: "subtitles.enderio.item.wrench_click",
+    })
+    events.push(audio.SoundEventSpec {
+        event_name: "machine.zlogic_zap",
+        sound_id: "enderio:machine/zlogic_zap",
+        volume: 0.7f32,
+        pitch: 1.0f32,
+        stream: false,
+        subtitle_key: "subtitles.enderio.machine.zlogic_zap",
+    })
+    events
+}
+
+/// Builds the canonical deterministic `assets/enderio/sounds.json` manifest for all 5
+/// clean-room Ender IO sound events via `audio.build_sounds_json`.
 ///
+/// The matching Ogg Vorbis `.ogg` clips are stored under `assets/enderio/sounds/` and
+/// packed together with `assets/enderio/sounds.json` in the assets layer.
+pub fn build_enderio_sounds_json() -> str {
+    let events: Vec<audio.SoundEventSpec> = esn_sound_event_specs()
+    audio.build_sounds_json(events.view_of())
+}
+
+/// Bundles all 5 clean-room procedural Ender IO source WAV clips together with
+/// `assets/enderio/sounds.json` via `audio.bundle_sound_pack` for offline transcoding
+/// to Ogg Vorbis (`.ogg`).
+///
+/// Do not embed these `.wav` entries directly into a shipped `.clot`: Minecraft's sound
+/// engine only loads Ogg Vorbis (`.ogg`), which is shipped under `assets/enderio/sounds/`.
 /// Returned `audio.SoundPackAsset` entries are deterministic and sorted by `path`:
 /// - `assets/enderio/sounds.json`
 /// - `assets/enderio/sounds/item/wrench_click.wav`
@@ -5415,41 +5473,19 @@ priv fn esn_sound_clip_spec(
 /// - `assets/enderio/sounds/machine/sag_mill.wav`
 /// - `assets/enderio/sounds/machine/zlogic_zap.wav`
 pub fn build_enderio_sound_pack_assets() -> Vec<audio.SoundPackAsset> {
+    let ids: [SoundId; 5] = [.SagMill, .AlloySmelter, .Generator, .WrenchClick, .ZlogicZap]
+    let events: Vec<audio.SoundEventSpec> = esn_sound_event_specs()
     let clips: Vec<audio.SoundClipSpec> = Vec.with_capacity<audio.SoundClipSpec>(SOUND_COUNT.to_u64())
-    clips.push(esn_sound_clip_spec(
-        .SagMill,
-        "machine.sag_mill",
-        "enderio:machine/sag_mill",
-        "subtitles.enderio.machine.sag_mill",
-        0.6f32,
-    ))
-    clips.push(esn_sound_clip_spec(
-        .AlloySmelter,
-        "machine.alloy_smelter",
-        "enderio:machine/alloy_smelter",
-        "subtitles.enderio.machine.alloy_smelter",
-        0.55f32,
-    ))
-    clips.push(esn_sound_clip_spec(
-        .Generator,
-        "machine.generator",
-        "enderio:machine/generator",
-        "subtitles.enderio.machine.generator",
-        0.65f32,
-    ))
-    clips.push(esn_sound_clip_spec(
-        .WrenchClick,
-        "item.wrench_click",
-        "enderio:item/wrench_click",
-        "subtitles.enderio.item.wrench_click",
-        0.8f32,
-    ))
-    clips.push(esn_sound_clip_spec(
-        .ZlogicZap,
-        "machine.zlogic_zap",
-        "enderio:machine/zlogic_zap",
-        "subtitles.enderio.machine.zlogic_zap",
-        0.7f32,
-    ))
+    let i: u64 = 0u64
+    while i < events.len() {
+        clips.push(esn_sound_clip_spec(
+            ids[i],
+            events[i].event_name,
+            events[i].sound_id,
+            events[i].subtitle_key,
+            events[i].volume,
+        ))
+        i += 1u64
+    }
     audio.bundle_sound_pack(EIO_MOD_ID, clips.view_of())
 }

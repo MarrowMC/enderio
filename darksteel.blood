@@ -1118,15 +1118,11 @@ pub fn tick_darksteel_night_vision_world(
 ) -> i64 needs { marrow.WorldRead, marrow.WorldWrite } {
     let was_active: bool = nv.active
     let drained: i64 = tick_darksteel_night_vision(mut nv, mut helm)
+    let nv_hash: u64 = content.id_hash_full("minecraft:night_vision")
     if nv.active {
-        let _: bool = marrow.WorldWrite.player_effect(
-            player_id,
-            DS_EFFECT_NIGHT_VISION,
-            0u8,
-            DS_NIGHT_VISION_DURATION_TICKS,
-        )
+        let _: bool = marrow.WorldWrite.player_effect(player_id.to_u64(), nv_hash, DS_NIGHT_VISION_DURATION_TICKS, 0u8, true, false)
     } else if was_active {
-        let _: bool = marrow.WorldWrite.player_effect(player_id, DS_EFFECT_NIGHT_VISION, 0u8, 0i32)
+        let _: bool = marrow.WorldWrite.player_effect(player_id.to_u64(), nv_hash, 0i32, 0u8, true, false)
     }
     drained
 }

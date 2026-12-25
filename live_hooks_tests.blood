@@ -1288,6 +1288,7 @@ test "elh_item_actions_soul_vial_staff_and_darksteel" {
     let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
     defer marrow.sim_close(move s)
     let _: ai.EntityId = marrow.sim_add_player(s, 7u32, dim, marrow.Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 })
+    marrow.sim_register_def(s, content.TBL_EFFECT.to_u8(), content.id_hash_full("minecraft:night_vision"), DS_EFFECT_NIGHT_VISION.to_u32())
     elh_test_set_player_pose(s, 7u32, dim, 0.5f64, 64.0f64, 0.5f64, 0.0f32, 0.0f32)
     eio_live_set_staff_state(mut host, 7u32, StaffState.new(50_000i64))
     st.tick = 100u64
@@ -1346,6 +1347,7 @@ test "elh_item_actions_soul_vial_staff_and_darksteel" {
         assert r_ns.status == .NotStaff
 
         // 3. DarkSteel toggles + movement world application + night vision drain.
+        elh_test_set_player_pose(s, 7u32, dim, 0.5f64, 64.0f64, 0.5f64, 0.0f32, 0.0f32)
         let plain_helm: DarkSteelItem = DarkSteelItem.new(.DarkSteel)
         let plain_chest: DarkSteelItem = DarkSteelItem.new(.DarkSteel)
         assert eio_live_darksteel_action(mut host, 7u32, DS_ACTION_TOGGLE_GLIDER, plain_helm, plain_chest) == DS_ACTION_PASS

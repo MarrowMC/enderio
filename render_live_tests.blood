@@ -863,7 +863,7 @@ priv fn erw_t_read_counts(c: std.sync.Shared<std.sync.Mutex<ErwGpuCounts>>) -> E
     std.sync.Shared.with_mutex<ErwGpuCounts, ErwGpuCounts>(c, |mut st: ErwGpuCounts| -> ErwGpuCounts { st })
 }
 
-priv layer ErwCountingGpu(c: std.sync.Shared<std.sync.Mutex<ErwGpuCounts>>): marrow.Gpu {
+priv layer ErwCountingGpu(c: std.sync.Shared<std.sync.Mutex<ErwGpuCounts>>): marrow.Gpu needs { marrow.Gpu } {
     fn mesh_register(_asset_hash: u64) -> u32 {
         std.sync.Shared.with_mutex<ErwGpuCounts, u32>(c, |mut st: ErwGpuCounts| -> u32 {
             st.register_calls += 1u32
@@ -923,6 +923,7 @@ priv layer ErwCountingGpu(c: std.sync.Shared<std.sync.Mutex<ErwGpuCounts>>): mar
             true
         })
     }
+    ..
 }
 
 @budget(max_heap_allocs: 0)
@@ -936,6 +937,8 @@ priv fn erw_t_zero_alloc_submit(
 }
 
 test "erw_mesh_upload_v32_flags_refusal_eviction_and_release" {
+    let host: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move host)
     let counts = std.sync.Shared.new_mutex<ErwGpuCounts>(erw_t_counts_new(true))
     defer std.sync.Shared.release_mutex(move counts)
 
@@ -976,7 +979,7 @@ test "erw_mesh_upload_v32_flags_refusal_eviction_and_release" {
     let cache: EioRenderCache = EioRenderCache.new()
     let frame: EioRenderFrame = EioRenderFrame.new(0i32, 4.0f64, 65.0f64, 8.0f64)
 
-    provide { ErwCountingGpu(counts) } {
+    provide { marrow.SimHost(host), ErwCountingGpu(counts) } {
         // Refusal: builds meshes, skips all draws, 0 registrations.
         let r_ref: EioRenderStats = eio_submit_world_render(mut cache, st, atlas, frame)
         assert r_ref.bundle_rebuilds == 4u32
@@ -1162,6 +1165,8 @@ test "erw_atlas_manifest_parse_clot_load_and_distinct_strand_uvs" {
 }
 
 test "erw_bundle_sig_and_cache_invalidate_on_strand_uv_reload" {
+    let host: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move host)
     let counts = std.sync.Shared.new_mutex<ErwGpuCounts>(erw_t_counts_new(false))
     defer std.sync.Shared.release_mutex(move counts)
 
@@ -1211,7 +1216,7 @@ test "erw_bundle_sig_and_cache_invalidate_on_strand_uv_reload" {
     assert sig_a != sig_b
 
     let cache: EioRenderCache = EioRenderCache.new()
-    provide { marrow.Gpu = ErwCountingGpu(counts) } {
+    provide { marrow.SimHost(host), marrow.Gpu = ErwCountingGpu(counts) } {
         // Warm both far and near bundles (plus obelisk head) under `atlas_a`.
         let _ = eio_submit_world_render(mut cache, st, atlas_a, f_far)
         let _ = eio_submit_world_render(mut cache, st, atlas_a, f_near)
@@ -1596,19 +1601,29 @@ test "erw_texture_identity_lookup_page_move_and_draw_binding" {
         let .Some(ei_en) = EioRenderCache.find_bundle_entry(cache, 0i32, p_en) else { assert false; return }
         let .Some(ei_mix) = EioRenderCache.find_bundle_entry(cache, 0i32, p_mix) else { assert false; return }
         let mid_item: u32 = cache.bundles[ei_item].opaque.mesh_id
-        let mid_ef: u32 = cache.bundles[ei_ef].opaque.mesh_id
+        let mid_ef: u32 = cache.bundles[ei_ef].cutout.mesh_id
         let mid_en0: u32 = cache.bundles[ei_en].opaque.mesh_id
-
         assert mid_item != 0u32 && mid_ef != 0u32 && mid_item != mid_ef
         assert marrow.sim_mesh_texture(sim, mid_item) == t_item
         assert marrow.sim_mesh_texture(sim, mid_ef) == t_ef
         assert marrow.sim_mesh_texture(sim, mid_en0) == t_p0
 
         // Connected mixed bundle spans 3 distinct textures (item, ender_fluid, connector on page 0) -> split sub-meshes.
-        let ptex_mix: u32 = marrow.sim_mesh_texture(sim, cache.bundles[ei_mix].opaque.mesh_id)
-        let saw_item: bool = ptex_mix == t_item
-        let saw_ef: bool = ptex_mix == t_ef
-        let saw_hub: bool = ptex_mix == t_p0
+        let saw_item: bool = false
+        let saw_ef: bool = false
+        let saw_hub: bool = false
+        if cache.bundles[ei_mix].opaque.mesh_id != 0u32 {
+            let t_o: u32 = marrow.sim_mesh_texture(sim, cache.bundles[ei_mix].opaque.mesh_id)
+            if t_o == t_item { saw_item = true }
+            if t_o == t_ef { saw_ef = true }
+            if t_o == t_p0 { saw_hub = true }
+        }
+        if cache.bundles[ei_mix].cutout.mesh_id != 0u32 {
+            let t_c: u32 = marrow.sim_mesh_texture(sim, cache.bundles[ei_mix].cutout.mesh_id)
+            if t_c == t_item { saw_item = true }
+            if t_c == t_ef { saw_ef = true }
+            if t_c == t_p0 { saw_hub = true }
+        }
         let li: u64 = 0u64
         while li < cache.bundles[ei_mix].extra_layers.len() {
             let lmid: u32 = cache.bundles[ei_mix].extra_layers[li].mesh_id
@@ -1639,7 +1654,7 @@ test "erw_texture_identity_lookup_page_move_and_draw_binding" {
         // Detaching a binding reverts to the default atlas (`0`) and deletes the owned texture.
         EioRenderCache.set_texture_binding(mut cache, tex_ef, 0u32)
         let _ = eio_submit_world_render(mut cache, st, atlas1, frame)
-        assert marrow.sim_mesh_texture(sim, cache.bundles[ei_ef].opaque.mesh_id) == 0u32
+        assert marrow.sim_mesh_texture(sim, cache.bundles[ei_ef].cutout.mesh_id) == 0u32
         assert marrow.sim_live_custom_tex_count(sim) == 3u32
 
         // Transferring handles across cache replacement deletes owned textures on drain.
@@ -1656,7 +1671,7 @@ test "erw_texture_identity_lookup_page_move_and_draw_binding" {
     EioRenderCache.set_texture_binding(mut wcache, tex_item, 11u32)
     EioRenderCache.set_texture_binding(mut wcache, tex_ef, 12u32)
     EioRenderCache.set_texture_binding(mut wcache, tex_p0, 13u32)
-    provide { marrow.Gpu = ErwCountingGpu(counts) } {
+    provide { marrow.SimHost(sim), marrow.Gpu = ErwCountingGpu(counts) } {
         let _ = eio_submit_world_render(mut wcache, st, atlas0, frame)
         let c1: ErwGpuCounts = erw_t_read_counts(counts)
         assert c1.set_tex_calls > 0u32
@@ -1675,7 +1690,7 @@ test "erw_texture_identity_lookup_page_move_and_draw_binding" {
     }
     let .Some(ui_item) = EioRenderCache.find_bundle_entry(ucache, 0i32, p_item) else { assert false; return }
     let .Some(ui_ef) = EioRenderCache.find_bundle_entry(ucache, 0i32, p_ef) else { assert false; return }
-    assert ucache.bundles[ui_item].opaque.mesh_id != ucache.bundles[ui_ef].opaque.mesh_id
+    assert ucache.bundles[ui_item].opaque.mesh_id != ucache.bundles[ui_ef].cutout.mesh_id
     assert EioRenderAtlas.sprite_asset_path(atlas0, content.id_hash_full("enderio:block/conduit/item"))
         == .Some("assets/enderio/textures/block/conduit/item.png")
     assert EioRenderAtlas.sprite_asset_path(atlas0, content.id_hash_full("enderio:block/conduit/ender_fluid"))

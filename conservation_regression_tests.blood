@@ -86,22 +86,7 @@ priv fn ecr_find_event_tag(cfg: std.sync.Shared<std.sync.Mutex<EcrFaultCfg>>, ta
 priv layer EcrFaultWorldWrite(
     s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
     cfg: std.sync.Shared<std.sync.Mutex<EcrFaultCfg>>,
-): marrow.WorldWrite {
-    fn set_block(dim: i32, x: i32, y: i32, z: i32, state_id: u32) {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.set_block(dim, x, y, z, state_id) }
-    }
-    fn fill_box(dim: i32, x0: i32, y0: i32, z0: i32, x1: i32, y1: i32, z1: i32, state_id: u32) {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.fill_box(dim, x0, y0, z0, x1, y1, z1, state_id) }
-    }
-    fn spawn_entity(def_id: u32, dim: i32, pos: marrow.Vec3d, half_w: f32, height: f32, max_hp: f32) -> ai.EntityId {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.spawn_entity(def_id, dim, pos, half_w, height, max_hp) }
-    }
-    fn apply_damage(target: ai.EntityId, damage_type: u64, amount: f32, attacker: ai.EntityId) -> marrow.DamageEvent {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.apply_damage(target, damage_type, amount, attacker) }
-    }
-    fn play_sound(sound_hash: u64, voice_id: u64, dim: i32, pos: marrow.Vec3d, volume: f32, pitch: f32, flags: u16) {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.play_sound(sound_hash, voice_id, dim, pos, volume, pitch, flags) }
-    }
+): marrow.WorldWrite needs { marrow.WorldWrite } {
     fn set_player_slot(player_id: u32, slot: u16, stack: marrow.StackHandle) -> bool {
         let deny: bool = std.sync.Shared.with_mutex<EcrFaultCfg, bool>(cfg, |mut c: EcrFaultCfg| -> bool {
             c.slot_writes += 1u32
@@ -144,101 +129,11 @@ priv layer EcrFaultWorldWrite(
         }
         provide { marrow.SimHost(s) } { marrow.WorldWrite.drop_item(dim, pos, stack) }
     }
-    fn storage_transfer(
-        dim: i32,
-        x: i32,
-        y: i32,
-        z: i32,
-        face: u8,
-        key: resource.ResourceKey,
-        signed_delta: i64,
-        simulate: bool,
-    ) -> marrow.TransferResult {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.storage_transfer(dim, x, y, z, face, key, signed_delta, simulate) }
-    }
-    fn mark_section_dirty(dim: i32, sx: i32, sy: i32, sz: i32) {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.mark_section_dirty(dim, sx, sy, sz) }
-    }
-    fn open_screen(player_id: u32, screen_id: u16, dim: i32, x: i32, y: i32, z: i32) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.open_screen(player_id, screen_id, dim, x, y, z) }
-    }
-    fn port_register(dim: i32, x: i32, y: i32, z: i32, face: u8, domain: u64, access: u8, capacity: i64) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_register(dim, x, y, z, face, domain, access, capacity) }
-    }
     fn port_unregister(dim: i32, x: i32, y: i32, z: i32, face: u8, domain: u64) -> bool {
         std.sync.Shared.with_mutex<EcrFaultCfg, ()>(cfg, |mut c: EcrFaultCfg| {
             c.events.push(ECR_EV_PORT_UNREG | face.to_u64())
         })
         provide { marrow.SimHost(s) } { marrow.WorldWrite.port_unregister(dim, x, y, z, face, domain) }
-    }
-    fn port_insert(
-        dim: i32,
-        x: i32,
-        y: i32,
-        z: i32,
-        face: u8,
-        domain: u64,
-        resource_hash: u64,
-        meta_id: u32,
-        amount: i64,
-        simulate: bool,
-    ) -> i64 {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_insert(dim, x, y, z, face, domain, resource_hash, meta_id, amount, simulate) }
-    }
-    fn port_extract(
-        dim: i32,
-        x: i32,
-        y: i32,
-        z: i32,
-        face: u8,
-        domain: u64,
-        resource_hash: u64,
-        meta_id: u32,
-        max_amount: i64,
-        simulate: bool,
-    ) -> i64 {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_extract(dim, x, y, z, face, domain, resource_hash, meta_id, max_amount, simulate) }
-    }
-    fn port_transfer(
-        src_dim: i32,
-        sx: i32,
-        sy: i32,
-        sz: i32,
-        sface: u8,
-        dst_dim: i32,
-        dx: i32,
-        dy: i32,
-        dz: i32,
-        dface: u8,
-        domain: u64,
-        resource_hash: u64,
-        meta_id: u32,
-        max_amount: i64,
-    ) -> i64 {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_transfer(src_dim, sx, sy, sz, sface, dst_dim, dx, dy, dz, dface, domain, resource_hash, meta_id, max_amount) }
-    }
-    fn player_effect(
-        player_entity_id: u64,
-        effect_hash: u64,
-        duration_ticks: i32,
-        amplifier: u8,
-        ambient: bool,
-        show_particles: bool,
-    ) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.player_effect(player_entity_id, effect_hash, duration_ticks, amplifier, ambient, show_particles) }
-    }
-    fn port_sync_state(
-        dim: i32,
-        x: i32,
-        y: i32,
-        z: i32,
-        face: u8,
-        domain: u64,
-        resource_hash: u64,
-        meta_id: u32,
-        amount: i64,
-    ) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.port_sync_state(dim, x, y, z, face, domain, resource_hash, meta_id, amount) }
     }
     fn close_screen(player_id: u32) -> bool {
         std.sync.Shared.with_mutex<EcrFaultCfg, ()>(cfg, |mut c: EcrFaultCfg| {
@@ -246,12 +141,6 @@ priv layer EcrFaultWorldWrite(
             c.last_close_pid = player_id
         })
         provide { marrow.SimHost(s) } { marrow.WorldWrite.close_screen(player_id) }
-    }
-    fn set_damage_out(amount: f32) {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.set_damage_out(amount) }
-    }
-    fn chunk_force(dim: i32, cx: i32, cz: i32, force: bool) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.chunk_force(dim, cx, cz, force) }
     }
     fn component_intern(meta_id: u32, payload: [u8]) -> bool {
         let deny: bool = std.sync.Shared.with_mutex<EcrFaultCfg, bool>(cfg, |mut c: EcrFaultCfg| -> bool {
@@ -263,45 +152,8 @@ priv layer EcrFaultWorldWrite(
         }
         provide { marrow.SimHost(s) } { marrow.WorldWrite.component_intern(meta_id, payload) }
     }
-    fn player_add_xp(player_id: u32, delta_points: i32) -> i32 {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.player_add_xp(player_id, delta_points) }
-    }
-    fn player_teleport(player_id: u32, dim: i32, pos: marrow.Vec3d, yaw: f32, pitch: f32) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.player_teleport(player_id, dim, pos, yaw, pitch) }
-    }
-    fn player_set_move(
-        player_id: u32,
-        flags: u32,
-        fly_speed: f32,
-        walk_mult: f32,
-        step_h: f32,
-        vx: f32,
-        vy: f32,
-        vz: f32,
-    ) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.player_set_move(player_id, flags, fly_speed, walk_mult, step_h, vx, vy, vz) }
-    }
-    fn entity_despawn(id: ai.EntityId) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.entity_despawn(id) }
-    }
-    fn redstone_set(dim: i32, x: i32, y: i32, z: i32, power: u8) {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.redstone_set(dim, x, y, z, power) }
-    }
-    fn entity_mount(rider: ai.EntityId, vehicle: ai.EntityId, seat: u32) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.entity_mount(rider, vehicle, seat) }
-    }
-    fn entity_dismount(rider: ai.EntityId) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.entity_dismount(rider) }
-    }
-    fn entity_set_pose(entity: ai.EntityId, x: f64, y: f64, z: f64, yaw: f32, pitch: f32) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.entity_set_pose(entity, x, y, z, yaw, pitch) }
-    }
-    fn act(player_id: u32, a: marrow.Act) -> marrow.ActReply {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.act(player_id, a) }
-    }
-    fn entity_set_velocity(entity: ai.EntityId, vx: f32, vy: f32, vz: f32) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldWrite.entity_set_velocity(entity, vx, vy, vz) }
-    }
+
+    ..
 }
 
 priv fn ecr_new_sim() -> std.sync.Shared<std.sync.Mutex<marrow.SimState>> {
@@ -1877,52 +1729,10 @@ priv layer EcrUnmirroredWorldRead(
     s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
     hide_uuid: bool,
     hide_list: bool,
-): marrow.WorldRead {
-    fn get_block(dim: i32, x: i32, y: i32, z: i32) -> u32 {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.get_block(dim, x, y, z) }
-    }
-    fn is_loaded(dim: i32, cx: i32, cz: i32) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.is_loaded(dim, cx, cz) }
-    }
-    fn raycast(dim: i32, origin: marrow.Vec3d, dir: marrow.Vec3d, max_dist: f32) -> Option<marrow.BlockHit> {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.raycast(dim, origin, dir, max_dist) }
-    }
-    fn light_at(dim: i32, x: i32, y: i32, z: i32) -> (u8, u8) {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.light_at(dim, x, y, z) }
-    }
-    fn sees_sky(dim: i32, x: i32, y: i32, z: i32) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.sees_sky(dim, x, y, z) }
-    }
-    fn biome_at(dim: i32, x: i32, y: i32, z: i32) -> u32 {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.biome_at(dim, x, y, z) }
-    }
-    fn redstone_get(dim: i32, x: i32, y: i32, z: i32) -> u8 {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.redstone_get(dim, x, y, z) }
-    }
-    fn entity_query_box(dim: i32, min_p: marrow.Vec3d, max_p: marrow.Vec3d, mut out: [ai.EntityId]) -> u32 {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.entity_query_box(dim, min_p, max_p, mut out) }
-    }
+): marrow.WorldRead needs { marrow.WorldRead } {
     fn player_list(mut out: [u32]) -> u32 {
         if hide_list { return 0u32 }
         provide { marrow.SimHost(s) } { marrow.WorldRead.player_list(mut out) }
-    }
-    fn player_slot_get(player_id: u32, slot: u16) -> marrow.StackHandle {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.player_slot_get(player_id, slot) }
-    }
-    fn port_slot_get(dim: i32, x: i32, y: i32, z: i32, face: u8, slot: u16) -> marrow.StackHandle {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.port_slot_get(dim, x, y, z, face, slot) }
-    }
-    fn player_pos(player_id: u32) -> marrow.Vec3d {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.player_pos(player_id) }
-    }
-    fn player_dim(player_id: u32) -> i32 {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.player_dim(player_id) }
-    }
-    fn port_query_neighbor(dim: i32, x: i32, y: i32, z: i32, face: u8, domain: u64) -> marrow.PortView {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.port_query_neighbor(dim, x, y, z, face, domain) }
-    }
-    fn player_selected_slot(player_id: u64) -> u32 {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.player_selected_slot(player_id) }
     }
     fn player_pose(player_id: u32) -> Option<(marrow.Vec3d, f32, f32)> {
         if hide_uuid { return .None }
@@ -1932,135 +1742,7 @@ priv layer EcrUnmirroredWorldRead(
         if hide_uuid { return .None }
         provide { marrow.SimHost(s) } { marrow.WorldRead.player_uuid(player_id) }
     }
-    fn player_xp(player_id: u32) -> (i32, f32, i32) {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.player_xp(player_id) }
-    }
-    fn entity_passengers(vehicle: ai.EntityId, mut out: [ai.EntityId]) -> u32 {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.entity_passengers(vehicle, mut out) }
-    }
-    fn rider_input(rider: ai.EntityId) -> marrow.RiderInput {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.rider_input(rider) }
-    }
-    fn player_name(player_id: u32) -> str {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.player_name(player_id) }
-    }
-    fn player_vitals(player_id: u32) -> Option<marrow.PlayerVitals> {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.player_vitals(player_id) }
-    }
-    fn player_effects(player_id: u32, mut out: [marrow.ActiveEffect]) -> u32 {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.player_effects(player_id, mut out) }
-    }
-    fn entity_get(entity: ai.EntityId) -> Option<marrow.EntityInfo> {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.entity_get(entity) }
-    }
-    fn senses(player_id: u32) -> Option<marrow.Senses> {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.senses(player_id) }
-    }
-    fn block_facts(states: [u32], mut out: [marrow.BlockFacts]) -> u32 {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.block_facts(states, mut out) }
-    }
-    fn block_boxes(first: u32, mut out: [f32]) -> u32 {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.block_boxes(first, mut out) }
-    }
-    fn block_state_name(state: u32, mut out: [u8]) -> i64 {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.block_state_name(state, mut out) }
-    }
-    fn block_state_id(name: str) -> Option<u32> {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.block_state_id(name) }
-    }
-    fn block_break_ticks(player_id: u32, slot: u32, states: [u32], mut out: [i32]) -> u32 {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.block_break_ticks(player_id, slot, states, mut out) }
-    }
-    fn get_blocks(dim: i32, x: i32, y: i32, z: i32, size_x: u32, size_y: u32, size_z: u32, mut out: [u32]) -> u32 {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.get_blocks(dim, x, y, z, size_x, size_y, size_z, mut out) }
-    }
-    fn block_changes(after_seq: u64, mut out: [marrow.BlockChange]) -> u32 {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.block_changes(after_seq, mut out) }
-    }
-    fn player_item_details(player_id: u32, slot: u16) -> Option<marrow.ItemDetails> {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.player_item_details(player_id, slot) }
-    }
-    fn player_item_enchantments(player_id: u32, slot: u16, mut out: [marrow.ItemEnchantment]) -> u32 {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.player_item_enchantments(player_id, slot, mut out) }
-    }
-    fn player_item_text(player_id: u32, slot: u16, kind: u8, index: u32, mut out: [u8]) -> u32 {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.player_item_text(player_id, slot, kind, index, mut out) }
-    }
-    fn world_info(dim: i32) -> Option<marrow.WorldInfo> {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.world_info(dim) }
-    }
-    fn sign_text(dim: i32, x: i32, y: i32, z: i32, front: bool, line: u32, mut out: [u8]) -> Option<u32> {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.sign_text(dim, x, y, z, front, line, mut out) }
-    }
-    fn entity_uuid(entity: ai.EntityId) -> Option<(u64, u64)> {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.entity_uuid(entity) }
-    }
-    fn entity_custom_name(entity: ai.EntityId, mut out: [u8]) -> i64 {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.entity_custom_name(entity, mut out) }
-    }
-    fn entity_item(entity: ai.EntityId, hand: u8) -> marrow.StackHandle {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.entity_item(entity, hand) }
-    }
-    fn entity_item_details(entity: ai.EntityId, hand: u8) -> Option<marrow.ItemDetails> {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.entity_item_details(entity, hand) }
-    }
-    fn raycast_shapes(dim: i32, origin: marrow.Vec3d, dir: marrow.Vec3d, max_dist: f32, flags: u32) -> Option<marrow.BlockHit> {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.raycast_shapes(dim, origin, dir, max_dist, flags) }
-    }
-    fn block_acks() -> (u32, u32) {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.block_acks() }
-    }
-    fn world_identity() -> marrow.WorldIdentity {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.world_identity() }
-    }
-    fn dimension_name(dim: i32, mut out: [u8]) -> i64 {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.dimension_name(dim, mut out) }
-    }
-    fn dimension_list(mut out: [i32]) -> u32 {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.dimension_list(mut out) }
-    }
-    fn appearance_epoch() -> u64 {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.appearance_epoch() }
-    }
-    fn block_appearance(states: [u32], mut out: [marrow.BlockAppearance]) -> u32 {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.block_appearance(states, mut out) }
-    }
-    fn biome_tints(biome_ids: [u32], mut out: [marrow.BiomeTint]) -> u32 {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.biome_tints(biome_ids, mut out) }
-    }
-    fn chunk_snapshot(dim: i32, cx: i32, cz: i32, flags: u32, mut out: [u8]) -> i64 {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.chunk_snapshot(dim, cx, cz, flags, mut out) }
-    }
-    fn chunk_events(after_seq: u64, mut out: [marrow.ChunkEvent]) -> u32 {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.chunk_events(after_seq, mut out) }
-    }
-    fn loaded_chunks(dim: i32, offset: u32, mut out: [marrow.ChunkCoord]) -> u32 {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.loaded_chunks(dim, offset, mut out) }
-    }
-    fn saved_regions_req(dim: i32) -> u64 {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.saved_regions_req(dim) }
-    }
-    fn saved_region_mask_req(dim: i32, rx: i32, rz: i32) -> u64 {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.saved_region_mask_req(dim, rx, rz) }
-    }
-    fn saved_chunk_req(dim: i32, cx: i32, cz: i32, min_status: u8, flags: u32, priority: u32) -> u64 {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.saved_chunk_req(dim, cx, cz, min_status, flags, priority) }
-    }
-    fn world_query_cancel(id: u64) -> bool {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.world_query_cancel(id) }
-    }
-    fn world_query_poll(mut out: [marrow.WorldQueryDone]) -> u32 {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.world_query_poll(mut out) }
-    }
-    fn world_query_take(id: u64, mut out: [u8]) -> i64 {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.world_query_take(id, mut out) }
-    }
-    fn terrain_sample_req(req: marrow.TerrainSampleReq) -> u64 {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.terrain_sample_req(req) }
-    }
-    fn terrain_preview_info(dim: i32) -> marrow.TerrainPreviewInfo {
-        provide { marrow.SimHost(s) } { marrow.WorldRead.terrain_preview_info(dim) }
-    }
+    ..
 }
 
 priv fn ecr_force_player_slot(

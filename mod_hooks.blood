@@ -875,10 +875,10 @@ pub fn eio_xp_transfer_signed_delta(pkt: EioC2sPacket, outcome: EioC2sOutcome) -
 /// - `KEY_ESCAPE` closes any active screen and regrabs the cursor.
 /// - `YETA_TOGGLE_KEY` (`KEY_Y`, with `Shift` to reverse) cycles `st.yeta_wrench_mask`
 ///   when no screen is open.
-pub fn eio_step_client_tick(mut st: EnderIoModState) needs { marrow.Core, marrow.Input, marrow.Ui } {
+pub fn eio_step_client_tick(mut st: EnderIoModState) needs { marrow.Core, marrow.Input, marrow.WorldWrite } {
     if st.active_screen != .None && marrow.Input.key_just_pressed(marrow.KEY_ESCAPE) {
         close_screen(mut st)
-        marrow.Ui.capture_mouse(true)
+        let _: bool = marrow.WorldWrite.close_screen(marrow.LOCAL_PLAYER_ID)
         return
     }
     if st.active_screen == .None && marrow.Input.key_just_pressed(YETA_TOGGLE_KEY) {

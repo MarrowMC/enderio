@@ -2084,6 +2084,15 @@
     {
       "phase": "reload_verify",
       "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 40,
+        "timeout_ms": 90000
+      }
+    },
+    {
+      "phase": "reload_verify",
+      "method": "POST",
       "path": "/act",
       "body": {
         "type": "interact",

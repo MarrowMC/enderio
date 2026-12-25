@@ -804,7 +804,7 @@ test "epb_exhaustive_vfs_scan_valid_json_no_loaders_no_textures" {
         assert !epb_t_ends_with(path_b, ".ogg")
         assert !epb_t_contains(path_b, "/textures/")
         if epb_t_contains(path_b, "/lang/") {
-            assert std.bytes.eq(path_b, EPB_CONDUIT_LANG_PATH)
+            assert std.bytes.eq(path_b, EPB_LANG_OVERLAY_PATH)
         }
 
         if epb_t_starts_with(path_b, "assets/enderio/sounds/") {
@@ -847,7 +847,7 @@ test "epb_exhaustive_vfs_scan_valid_json_no_loaders_no_textures" {
             item_def_count += 1u64
         } else if std.bytes.eq(path_b, "assets/enderio/sounds.json") {
             sounds_json_count += 1u64
-        } else if std.bytes.eq(path_b, EPB_CONDUIT_LANG_PATH) {
+        } else if std.bytes.eq(path_b, EPB_LANG_OVERLAY_PATH) {
             lang_count += 1u64
         } else {
             assert std.bytes.eq(path_b, "pack.mcmeta")
@@ -1134,41 +1134,695 @@ test "epb_mcnt_clot_with_recipes_embeds_complete_mcnt_msh2_mbsp_and_mrc2" {
     assert pack.section_slice(with_bad.view_of(), pack.SECT_RECIPE_GRAPH).len() == 0u64
 }
 
+// Parses a flat JSON string-to-string lang object while asserting every key is
+// strictly increasing in UTF-8 byte order (no duplicates) and every value is non-empty.
+priv fn epb_t_parse_sorted_lang_map(raw: [u8]) -> Map<str, str> {
+    assert epb_t_is_valid_json_object(raw)
+    let out: Map<str, str> = Map.new<str, str>()
+    let it: std.json.Cursor = std.json.Cursor.new(raw)
+    let prev_key: str = ""
+    let has_prev: bool = false
+    while true {
+        let fld_opt: Option<std.json.Field> = try {
+            it.next_field()?
+        } catch {
+            std.json.Bad { .. } => {
+                assert false
+                return out
+            },
+        }
+        let .Some(fld) = fld_opt else { break }
+        let k: str = try {
+            fld.key_str()?
+        } catch {
+            std.json.Bad { .. } => {
+                assert false
+                return out
+            },
+        }
+        let v: str = try {
+            fld.value.as_str()?
+        } catch {
+            std.json.Bad { .. } => {
+                assert false
+                return out
+            },
+        }
+        assert k.len() > 0u64
+        assert v.len() > 0u64
+        if has_prev {
+            assert epb_cmp_bytes_lex(prev_key, k) == Ordering.Less
+        }
+        assert !out.contains(k)
+        prev_key = k.clone()
+        has_prev = true
+        out.insert(move k, move v)
+    }
+    out
+}
+
+priv fn epb_t_assert_lang_eq(m: Map<str, str>, key: str, expected: str) {
+    let .Some(got) = m.lookup(key) else {
+        assert false
+        return
+    }
+    assert got == expected
+}
+
+// Exact `block.enderio.*`, `item.enderio.*`, `itemGroup.enderio.*`, and
+// `enderio.glass_collision.*` keys shipped by upstream `Team-EnderIO/EnderIO`
+// `f13c8fb2a3e1b0fe7208c3cb4ec535b566376429` (`enderio` + `enderio-modded-conduits`
+// `en_us.json`, matching `import.bcfg`): 110 non-glass blocks + 102 non-collision
+// glass blocks + 128 items + 1 creative tab + 6 collision tooltips = 347 keys.
+priv fn epb_t_upstream_en_us_keys() -> Set<str> {
+    let s: Set<str> = Set.new<str>()
+    let static_keys: [str; 245] = [
+        "block.enderio.advanced_capacitor_bank",
+        "block.enderio.alloy_smelter",
+        "block.enderio.attractor_obelisk",
+        "block.enderio.aversion_obelisk",
+        "block.enderio.basic_capacitor_bank",
+        "block.enderio.block_detector",
+        "block.enderio.cloud_seed",
+        "block.enderio.cloud_seed_concentrated",
+        "block.enderio.cold_fire",
+        "block.enderio.conductive_alloy_block",
+        "block.enderio.conduit",
+        "block.enderio.crafter",
+        "block.enderio.creative_power",
+        "block.enderio.dark_steel_bars",
+        "block.enderio.dark_steel_block",
+        "block.enderio.dark_steel_door",
+        "block.enderio.dark_steel_ladder",
+        "block.enderio.dark_steel_pressure_plate",
+        "block.enderio.dark_steel_trapdoor",
+        "block.enderio.dew_of_the_void",
+        "block.enderio.drain",
+        "block.enderio.enchanter",
+        "block.enderio.end_steel_bars",
+        "block.enderio.end_steel_block",
+        "block.enderio.enderface",
+        "block.enderio.enderman_head",
+        "block.enderio.energetic_alloy_block",
+        "block.enderio.energetic_photovoltaic_module",
+        "block.enderio.ensouled_chassis",
+        "block.enderio.farming_station",
+        "block.enderio.fire_water",
+        "block.enderio.fluid_tank",
+        "block.enderio.hootch",
+        "block.enderio.impulse_hopper",
+        "block.enderio.industrial_insulation",
+        "block.enderio.inhibitor_obelisk",
+        "block.enderio.liquid_darkness",
+        "block.enderio.liquid_sunshine",
+        "block.enderio.mind_killer",
+        "block.enderio.niard",
+        "block.enderio.nutrient_distillation",
+        "block.enderio.painted_crafting_table",
+        "block.enderio.painted_fence",
+        "block.enderio.painted_fence_gate",
+        "block.enderio.painted_glowstone",
+        "block.enderio.painted_redstone_block",
+        "block.enderio.painted_sand",
+        "block.enderio.painted_slab",
+        "block.enderio.painted_stairs",
+        "block.enderio.painted_trapdoor",
+        "block.enderio.painted_travel_anchor",
+        "block.enderio.painted_wall",
+        "block.enderio.painted_wooden_pressure_plate",
+        "block.enderio.painting_machine",
+        "block.enderio.powered_spawner",
+        "block.enderio.pressurized_fluid_tank",
+        "block.enderio.pulsating_alloy_block",
+        "block.enderio.pulsating_photovoltaic_module",
+        "block.enderio.redstone_alloy_block",
+        "block.enderio.reinforced_obsidian_block",
+        "block.enderio.relocator_obelisk",
+        "block.enderio.resetting_lever_five",
+        "block.enderio.resetting_lever_five_inv",
+        "block.enderio.resetting_lever_sixty",
+        "block.enderio.resetting_lever_sixty_inv",
+        "block.enderio.resetting_lever_ten",
+        "block.enderio.resetting_lever_ten_inv",
+        "block.enderio.resetting_lever_thirty",
+        "block.enderio.resetting_lever_thirty_inv",
+        "block.enderio.resetting_lever_three_hundred",
+        "block.enderio.resetting_lever_three_hundred_inv",
+        "block.enderio.rocket_fuel",
+        "block.enderio.sag_mill",
+        "block.enderio.silent_acacia_pressure_plate",
+        "block.enderio.silent_birch_pressure_plate",
+        "block.enderio.silent_crimson_pressure_plate",
+        "block.enderio.silent_dark_oak_pressure_plate",
+        "block.enderio.silent_dark_steel_pressure_plate",
+        "block.enderio.silent_heavy_weighted_pressure_plate",
+        "block.enderio.silent_jungle_pressure_plate",
+        "block.enderio.silent_light_weighted_pressure_plate",
+        "block.enderio.silent_oak_pressure_plate",
+        "block.enderio.silent_polished_blackstone_pressure_plate",
+        "block.enderio.silent_soularium_pressure_plate",
+        "block.enderio.silent_spruce_pressure_plate",
+        "block.enderio.silent_stone_pressure_plate",
+        "block.enderio.silent_warped_pressure_plate",
+        "block.enderio.slice_and_splice",
+        "block.enderio.soul_binder",
+        "block.enderio.soul_chain",
+        "block.enderio.soul_engine",
+        "block.enderio.soularium_block",
+        "block.enderio.soularium_pressure_plate",
+        "block.enderio.stirling_generator",
+        "block.enderio.travel_anchor",
+        "block.enderio.vacuum_chest",
+        "block.enderio.vapor_of_levity",
+        "block.enderio.vat",
+        "block.enderio.vibrant_alloy_block",
+        "block.enderio.vibrant_capacitor_bank",
+        "block.enderio.vibrant_photovoltaic_module",
+        "block.enderio.void_chassis",
+        "block.enderio.weather_obelisk",
+        "block.enderio.wired_charger",
+        "block.enderio.wireless_charger",
+        "block.enderio.wireless_charger_antenna",
+        "block.enderio.wireless_charger_antenna_advanced",
+        "block.enderio.xp_juice",
+        "block.enderio.xp_obelisk",
+        "block.enderio.xp_vacuum",
+        "enderio.glass_collision.animals_block",
+        "enderio.glass_collision.animals_pass",
+        "enderio.glass_collision.monster_block",
+        "enderio.glass_collision.monster_pass",
+        "enderio.glass_collision.players_block",
+        "enderio.glass_collision.players_pass",
+        "item.enderio.advanced_item_filter",
+        "item.enderio.animal_token",
+        "item.enderio.basic_capacitor",
+        "item.enderio.basic_chemical_filter",
+        "item.enderio.basic_fluid_filter",
+        "item.enderio.basic_item_filter",
+        "item.enderio.basic_soul_filter",
+        "item.enderio.big_advanced_item_filter",
+        "item.enderio.big_item_filter",
+        "item.enderio.broken_spawner",
+        "item.enderio.cloud_seed_bucket",
+        "item.enderio.cloud_seed_concentrated_bucket",
+        "item.enderio.cold_fire_igniter",
+        "item.enderio.conductive_alloy_grinding_ball",
+        "item.enderio.conductive_alloy_ingot",
+        "item.enderio.conductive_alloy_nugget",
+        "item.enderio.conduit",
+        "item.enderio.conduit_binder",
+        "item.enderio.conduit_binder_composite",
+        "item.enderio.conduit_facade",
+        "item.enderio.conduit_probe",
+        "item.enderio.confusing_powder",
+        "item.enderio.coordinate_selector",
+        "item.enderio.creative_tab_icon",
+        "item.enderio.dark_bimetal_gear",
+        "item.enderio.dark_steel_grinding_ball",
+        "item.enderio.dark_steel_ingot",
+        "item.enderio.dark_steel_nugget",
+        "item.enderio.dark_steel_sword",
+        "item.enderio.dew_of_the_void_bucket",
+        "item.enderio.double_layer_capacitor",
+        "item.enderio.electromagnet",
+        "item.enderio.end_steel_grinding_ball",
+        "item.enderio.end_steel_ingot",
+        "item.enderio.end_steel_nugget",
+        "item.enderio.ender_crystal",
+        "item.enderio.ender_crystal_powder",
+        "item.enderio.ender_resonator",
+        "item.enderio.enderios",
+        "item.enderio.energetic_alloy_grinding_ball",
+        "item.enderio.energetic_alloy_ingot",
+        "item.enderio.energetic_alloy_nugget",
+        "item.enderio.energized_gear",
+        "item.enderio.enticing_crystal",
+        "item.enderio.experience_rod",
+        "item.enderio.fire_water_bucket",
+        "item.enderio.frank_n_zombie",
+        "item.enderio.glider",
+        "item.enderio.glider_wing",
+        "item.enderio.grains_of_infinity",
+        "item.enderio.guardian_diode",
+        "item.enderio.hardened_conduit_facade",
+        "item.enderio.hootch_bucket",
+        "item.enderio.infinity_rod",
+        "item.enderio.iron_gear",
+        "item.enderio.limited_item_filter",
+        "item.enderio.liquid_darkness_bucket",
+        "item.enderio.liquid_sunshine_bucket",
+        "item.enderio.location_printout",
+        "item.enderio.loot_capacitor",
+        "item.enderio.monster_token",
+        "item.enderio.nutrient_distillation_bucket",
+        "item.enderio.nutritious_stick",
+        "item.enderio.octadic_capacitor",
+        "item.enderio.photovoltaic_composite",
+        "item.enderio.photovoltaic_plate",
+        "item.enderio.plant_matter_brown",
+        "item.enderio.plant_matter_green",
+        "item.enderio.player_token",
+        "item.enderio.powdered_coal",
+        "item.enderio.powdered_copper",
+        "item.enderio.powdered_ender_pearl",
+        "item.enderio.powdered_gold",
+        "item.enderio.powdered_iron",
+        "item.enderio.powdered_lapis_lazuli",
+        "item.enderio.powdered_obsidian",
+        "item.enderio.powdered_quartz",
+        "item.enderio.powdered_tin",
+        "item.enderio.prescient_crystal",
+        "item.enderio.prescient_powder",
+        "item.enderio.pulsating_alloy_grinding_ball",
+        "item.enderio.pulsating_alloy_ingot",
+        "item.enderio.pulsating_alloy_nugget",
+        "item.enderio.pulsating_crystal",
+        "item.enderio.pulsating_powder",
+        "item.enderio.redstone_alloy_grinding_ball",
+        "item.enderio.redstone_alloy_ingot",
+        "item.enderio.redstone_alloy_nugget",
+        "item.enderio.redstone_and_filter",
+        "item.enderio.redstone_counting_filter",
+        "item.enderio.redstone_filter_base",
+        "item.enderio.redstone_nand_filter",
+        "item.enderio.redstone_nor_filter",
+        "item.enderio.redstone_not_filter",
+        "item.enderio.redstone_or_filter",
+        "item.enderio.redstone_sensor_filter",
+        "item.enderio.redstone_timer_filter",
+        "item.enderio.redstone_toggle_filter",
+        "item.enderio.redstone_xnor_filter",
+        "item.enderio.redstone_xor_filter",
+        "item.enderio.rocket_fuel_bucket",
+        "item.enderio.sentient_ender",
+        "item.enderio.silicon",
+        "item.enderio.skeletal_contractor",
+        "item.enderio.soul_powder",
+        "item.enderio.soul_vial",
+        "item.enderio.soularium_grinding_ball",
+        "item.enderio.soularium_ingot",
+        "item.enderio.soularium_nugget",
+        "item.enderio.staff_of_levity",
+        "item.enderio.staff_of_travelling",
+        "item.enderio.suspicious_seed",
+        "item.enderio.transparent_conduit_facade",
+        "item.enderio.transparent_hardened_conduit_facade",
+        "item.enderio.vapor_of_levity_bucket",
+        "item.enderio.vibrant_alloy_grinding_ball",
+        "item.enderio.vibrant_alloy_ingot",
+        "item.enderio.vibrant_alloy_nugget",
+        "item.enderio.vibrant_crystal",
+        "item.enderio.vibrant_gear",
+        "item.enderio.vibrant_powder",
+        "item.enderio.void_vial",
+        "item.enderio.weather_crystal",
+        "item.enderio.withering_powder",
+        "item.enderio.xp_juice_bucket",
+        "item.enderio.yeta_wrench",
+        "item.enderio.z_logic_controller",
+        "item.enderio.zombie_electrode",
+        "itemGroup.enderio.enderio",
+    ]
+    let i: u64 = 0u64
+    while i < 245u64 {
+        let inserted: bool = s.insert(static_keys[i].clone())
+        assert inserted
+        i += 1u64
+    }
+    // 102 upstream non-collision glass keys (2 bases x 3 lighting x 17 dyes).
+    let bases: [str; 2] = ["clear_glass", "fused_quartz"]
+    let lights: [str; 3] = ["", "e", "d"]
+    let bi: u64 = 0u64
+    while bi < 2u64 {
+        let li: u64 = 0u64
+        while li < 3u64 {
+            let di: u64 = 0u64
+            while di < 17u64 {
+                let k: str = ed_glass_base_desc_key(bases[bi], lights[li], di)
+                let inserted: bool = s.insert(move k)
+                assert inserted
+                di += 1u64
+            }
+            li += 1u64
+        }
+        bi += 1u64
+    }
+    assert s.len() == 347u64
+    s
+}
+
+priv fn epb_t_find_item_idx(raw: [u8], hash: u64) -> Option<u32> {
+    let n: u32 = content.count_of(raw, content.TBL_ITEM)
+    let lo: u32 = 0u32
+    let hi: u32 = n
+    while lo < hi {
+        let mid: u32 = lo + (hi - lo) / 2u32
+        let .Some(it) = content.item_at(raw, mid) else { return .None }
+        if it.id_hash == hash {
+            return .Some(mid)
+        }
+        if it.id_hash < hash {
+            lo = mid + 1u32
+        } else {
+            hi = mid
+        }
+    }
+    .None
+}
+
+priv fn epb_t_assert_pack_lang_coverage(mcnt: [u8], upstream: Set<str>, overlay: Map<str, str>) {
+    let .Ok(view) = content.ContentPackView.open(mcnt) else {
+        assert false
+        return
+    }
+
+    // Every registered BlockDef must resolve `block.<ns>.<path>` (Block.getName, commands, HUDs).
+    let bc: u32 = content.count_of(mcnt, content.TBL_BLOCK)
+    let bi: u32 = 0u32
+    while bi < bc {
+        let .Some(blk) = content.block_at(mcnt, bi) else { assert false; return }
+        let full: [u8] = content.read_str(mcnt, blk.name_off, blk.name_len)
+        assert full.len() > 8u64 && std.bytes.eq(full[0u64..8u64], "enderio:")
+        let rel: str = epb_t_bytes_to_str(full[8u64..full.len()])
+        let key: str = "block.enderio.${rel}"
+        assert upstream.contains(key) || overlay.contains(key)
+        bi += 1u32
+    }
+
+    // Every registered ItemDef must resolve its effective translation key (or valid `desc_key`),
+    // and every static `MTTP` tooltip line must resolve with no duplicates per item.
+    let ic: u32 = content.count_of(mcnt, content.TBL_ITEM)
+    let ii: u32 = 0u32
+    while ii < ic {
+        let .Some(it) = content.item_at(mcnt, ii) else { assert false; return }
+        let full: [u8] = content.read_str(mcnt, it.name_off, it.name_len)
+        assert full.len() > 8u64 && std.bytes.eq(full[0u64..8u64], "enderio:")
+        let rel: str = epb_t_bytes_to_str(full[8u64..full.len()])
+        let default_key: str = if it.category == content.ITEM_BLOCK_ITEM {
+            "block.enderio.${rel}"
+        } else {
+            "item.enderio.${rel}"
+        }
+        if view.item_extras(mcnt, ii) is .Some(ie) {
+            let ex: content.ItemExtras = view.decode_item_extras(mcnt, ie)
+            if !ex.desc_key.is_empty() {
+                assert upstream.contains(ex.desc_key) || overlay.contains(ex.desc_key)
+                if it.category == content.ITEM_BLOCK_ITEM {
+                    // Registry-swap and block-side callers still read `block.enderio.<path>` on 0.3.7.
+                    assert upstream.contains(default_key) || overlay.contains(default_key)
+                }
+            } else {
+                assert upstream.contains(default_key) || overlay.contains(default_key)
+            }
+        } else {
+            assert upstream.contains(default_key) || overlay.contains(default_key)
+        }
+
+        if view.item_tooltips(mcnt, ii) is .Some(ts) {
+            let seen_tips: Set<str> = Set.new<str>()
+            let ti: u8 = 0u8
+            while ti < ts.line_count {
+                let .Some(ln) = view.item_tooltip_at(mcnt, ts, ti) else { assert false; return }
+                let tk: str = epb_t_bytes_to_str(view.read_str(mcnt, ln.key_off, ln.key_len))
+                assert upstream.contains(tk) || overlay.contains(tk)
+                assert seen_tips.insert(move tk)
+                ti += 1u8
+            }
+        }
+        ii += 1u32
+    }
+
+    // Every registered CreativeTabDef title key must resolve.
+    let tc: u32 = content.count_of(mcnt, content.TBL_CREATIVE_TAB)
+    let ti: u32 = 0u32
+    while ti < tc {
+        let .Some(ct) = content.creative_tab_at(mcnt, ti) else { assert false; return }
+        let title_key: str = epb_t_bytes_to_str(content.read_str(mcnt, ct.title_off, ct.title_len))
+        assert upstream.contains(title_key) || overlay.contains(title_key)
+        ti += 1u32
+    }
+}
+
 test "epb_conduit_lang_overlay_covers_all_17_without_shadowing_upstream" {
     let clot: Vec<u8> = build_enderio_mcnt_clot()
     let raw: [u8] = clot.view_of()
     assert pack.lookup_asset(raw, "assets/enderio/lang/en_us.json") is .None
-    let .Some(lang_raw) = pack.lookup_asset(raw, EPB_CONDUIT_LANG_PATH) else {
+    assert content.clot_localization(raw).len() == 0u64
+    let .Some(lang_raw) = pack.lookup_asset(raw, EPB_LANG_OVERLAY_PATH) else {
         assert false
         return
     }
-    assert epb_t_is_valid_json_object(lang_raw)
-    let keys: [str; 21] = [
-        "\"itemGroup.enderio.main\":\"Ender IO\"",
-        "\"itemGroup.enderio.machines\":\"Ender IO: Machines\"",
-        "\"itemGroup.enderio.conduits\":\"Ender IO: Conduits\"",
-        "\"itemGroup.enderio.gear\":\"Ender IO: Gear\"",
-        "\"item.enderio.energy_conduit\":\"Energy Conduit\"",
-        "\"item.enderio.enhanced_energy_conduit\":\"Energetic Energy Conduit\"",
-        "\"item.enderio.ender_energy_conduit\":\"Vibrant Energy Conduit\"",
-        "\"item.enderio.fluid_conduit\":\"Fluid Conduit\"",
-        "\"item.enderio.pressurized_fluid_conduit\":\"Energetic Fluid Conduit\"",
-        "\"item.enderio.ender_fluid_conduit\":\"Vibrant Fluid Conduit\"",
-        "\"item.enderio.item_conduit\":\"Item Conduit\"",
-        "\"item.enderio.enhanced_item_conduit\":\"Energetic Item Conduit\"",
-        "\"item.enderio.ender_item_conduit\":\"Vibrant Item Conduit\"",
-        "\"item.enderio.redstone_conduit\":\"Redstone Conduit\"",
-        "\"item.enderio.chemical_conduit\":\"Chemical Conduit\"",
-        "\"item.enderio.pressurized_chemical_conduit\":\"Pressurized Chemical Conduit\"",
-        "\"item.enderio.ender_chemical_conduit\":\"Ender Chemical Conduit\"",
-        "\"item.enderio.heat_conduit\":\"Heat Conduit\"",
-        "\"item.enderio.me_conduit\":\"ME Conduit\"",
-        "\"item.enderio.dense_me_conduit\":\"Dense ME Conduit\"",
-        "\"item.enderio.rs_conduit\":\"Refined Storage Conduit\"",
-    ]
-    let i: u64 = 0u64
-    while i < 21u64 {
-        assert epb_t_contains(lang_raw, keys[i])
-        i += 1u64
+    let generated: str = build_enderio_lang_overlay_en_us()
+    assert std.bytes.eq(lang_raw, generated)
+    let overlay: Map<str, str> = epb_t_parse_sorted_lang_map(lang_raw)
+    assert overlay.len() == EIO_LANG_OVERLAY_KEY_COUNT.to_u64()
+    assert EIO_LANG_OVERLAY_KEY_COUNT == 661u32
+
+    // Also verifies `marrow fuse`'s `text.parse_mc_lang_json` compiles every entry into MLOC.
+    let mloc: Vec<u8> = text.parse_mc_lang_json(generated).finish()
+    assert text.verify_mloc(mloc.view_of())
+    assert text.locale_count(mloc.view_of()) == EIO_LANG_OVERLAY_KEY_COUNT
+
+    epb_t_assert_lang_eq(overlay, "itemGroup.enderio.main", "Ender IO")
+    epb_t_assert_lang_eq(overlay, "itemGroup.enderio.machines", "Ender IO: Machines")
+    epb_t_assert_lang_eq(overlay, "itemGroup.enderio.conduits", "Ender IO: Conduits")
+    epb_t_assert_lang_eq(overlay, "itemGroup.enderio.gear", "Ender IO: Gear")
+    epb_t_assert_lang_eq(overlay, "item.enderio.energy_conduit", "Energy Conduit")
+    epb_t_assert_lang_eq(overlay, "item.enderio.enhanced_energy_conduit", "Energetic Energy Conduit")
+    epb_t_assert_lang_eq(overlay, "item.enderio.ender_energy_conduit", "Vibrant Energy Conduit")
+    epb_t_assert_lang_eq(overlay, "item.enderio.fluid_conduit", "Fluid Conduit")
+    epb_t_assert_lang_eq(overlay, "item.enderio.pressurized_fluid_conduit", "Energetic Fluid Conduit")
+    epb_t_assert_lang_eq(overlay, "item.enderio.ender_fluid_conduit", "Vibrant Fluid Conduit")
+    epb_t_assert_lang_eq(overlay, "item.enderio.item_conduit", "Item Conduit")
+    epb_t_assert_lang_eq(overlay, "item.enderio.enhanced_item_conduit", "Energetic Item Conduit")
+    epb_t_assert_lang_eq(overlay, "item.enderio.ender_item_conduit", "Vibrant Item Conduit")
+    epb_t_assert_lang_eq(overlay, "item.enderio.redstone_conduit", "Redstone Conduit")
+    epb_t_assert_lang_eq(overlay, "item.enderio.chemical_conduit", "Chemical Conduit")
+    epb_t_assert_lang_eq(overlay, "item.enderio.pressurized_chemical_conduit", "Pressurized Chemical Conduit")
+    epb_t_assert_lang_eq(overlay, "item.enderio.ender_chemical_conduit", "Ender Chemical Conduit")
+    epb_t_assert_lang_eq(overlay, "item.enderio.heat_conduit", "Heat Conduit")
+    epb_t_assert_lang_eq(overlay, "item.enderio.me_conduit", "ME Conduit")
+    epb_t_assert_lang_eq(overlay, "item.enderio.dense_me_conduit", "Dense ME Conduit")
+    epb_t_assert_lang_eq(overlay, "item.enderio.rs_conduit", "Refined Storage Conduit")
+
+    // JSON string escaping handles quotes, backslashes, and control bytes.
+    let esc: std.bytes.Bytes = std.bytes.Bytes.new()
+    let raw_ctrl: std.bytes.Bytes = std.bytes.Bytes.new()
+    raw_ctrl.push_str("a\"b\\c\n\r\t")
+    raw_ctrl.push_byte(0x01u8)
+    raw_ctrl.push_byte(0x08u8)
+    raw_ctrl.push_byte(0x0Cu8)
+    raw_ctrl.push_byte(0x1Fu8)
+    let ctrl_s: str = epb_t_bytes_to_str(raw_ctrl.view_of())
+    epb_push_json_str(mut esc, ctrl_s)
+    assert std.bytes.eq(esc.view_of(), "\"a\\\"b\\\\c\\n\\r\\t\\u0001\\b\\f\\u001f\"")
+    let dec_c: std.json.Cursor = std.json.Cursor.new(esc.view_of())
+    let dec_s: str = try { dec_c.as_str()? } catch { std.json.Bad { .. } => "" }
+    assert dec_s == ctrl_s
+}
+
+test "epb_all_registered_defs_have_translation_keys" {
+    let lang_s: str = build_enderio_lang_overlay_en_us()
+    let overlay: Map<str, str> = epb_t_parse_sorted_lang_map(lang_s)
+    let upstream: Set<str> = epb_t_upstream_en_us_keys()
+
+    // Overlay must stay strictly disjoint from upstream `assets/enderio/lang/en_us.json`.
+    let ok_keys: [str] = overlay.keys_view()
+    let ki: u64 = 0u64
+    while ki < ok_keys.len() {
+        assert !upstream.contains(ok_keys[ki])
+        ki += 1u64
     }
+
+    // Both core and extended content packs have 100% block, item, tab, and tooltip key coverage.
+    let core: Vec<u8> = build_enderio_content_pack()
+    epb_t_assert_pack_lang_coverage(core.view_of(), upstream, overlay)
+    let ext: Vec<u8> = build_enderio_extended_content_pack()
+    epb_t_assert_pack_lang_coverage(ext.view_of(), upstream, overlay)
+
+    // 4 named glass aliases.
+    epb_t_assert_lang_eq(overlay, "block.enderio.dark_clear_glass", "Dark Clear Glass")
+    epb_t_assert_lang_eq(overlay, "block.enderio.dark_fused_quartz", "Dark Fused Quartz")
+    epb_t_assert_lang_eq(overlay, "block.enderio.enlightened_clear_glass", "Enlightened Clear Glass")
+    epb_t_assert_lang_eq(overlay, "block.enderio.enlightened_fused_quartz", "Enlightened Fused Quartz")
+
+    // 10 other registered blocks absent from upstream 8.2.12.
+    epb_t_assert_lang_eq(overlay, "block.enderio.advanced_photovoltaic_cell", "Advanced Photovoltaic Cell")
+    epb_t_assert_lang_eq(overlay, "block.enderio.basic_photovoltaic_cell", "Basic Photovoltaic Cell")
+    epb_t_assert_lang_eq(overlay, "block.enderio.conduit_bundle", "Conduit Bundle")
+    epb_t_assert_lang_eq(overlay, "block.enderio.copper_alloy_block", "Copper Alloy Block")
+    epb_t_assert_lang_eq(overlay, "block.enderio.dimensional_transceiver", "Dimensional Transceiver")
+    epb_t_assert_lang_eq(overlay, "block.enderio.simple_photovoltaic_cell", "Simple Photovoltaic Cell")
+    epb_t_assert_lang_eq(overlay, "block.enderio.slice_n_splice", "Slice'N'Splice")
+    epb_t_assert_lang_eq(overlay, "block.enderio.stoneworks_factory", "Stoneworks Factory")
+    epb_t_assert_lang_eq(overlay, "block.enderio.vibrant_photovoltaic_cell", "Vibrant Photovoltaic Cell")
+    epb_t_assert_lang_eq(overlay, "block.enderio.wall_enderman_head", "Enderman Head")
+
+    // 14 other registered standalone items absent from upstream 8.2.12.
+    epb_t_assert_lang_eq(overlay, "item.enderio.copper_alloy_ingot", "Copper Alloy Ingot")
+    epb_t_assert_lang_eq(overlay, "item.enderio.copper_alloy_nugget", "Copper Alloy Nugget")
+    epb_t_assert_lang_eq(overlay, "item.enderio.dark_steel_axe", "Dark Axe")
+    epb_t_assert_lang_eq(overlay, "item.enderio.dark_steel_boots", "Dark Boots")
+    epb_t_assert_lang_eq(overlay, "item.enderio.dark_steel_bow", "Dark Bow")
+    epb_t_assert_lang_eq(overlay, "item.enderio.dark_steel_chestplate", "Dark Plate")
+    epb_t_assert_lang_eq(overlay, "item.enderio.dark_steel_helmet", "Dark Helm")
+    epb_t_assert_lang_eq(overlay, "item.enderio.dark_steel_leggings", "Dark Leggings")
+    epb_t_assert_lang_eq(overlay, "item.enderio.dark_steel_pickaxe", "Dark Pick")
+    epb_t_assert_lang_eq(overlay, "item.enderio.dark_steel_shears", "Dark Shears")
+    epb_t_assert_lang_eq(overlay, "item.enderio.empty_soul_vial", "Empty Soul Vial")
+    epb_t_assert_lang_eq(overlay, "item.enderio.extraction_speed_upgrade", "Extraction Speed Upgrade")
+    epb_t_assert_lang_eq(overlay, "item.enderio.filled_soul_vial", "Filled Soul Vial")
+    epb_t_assert_lang_eq(overlay, "item.enderio.flint_grinding_ball", "Flint Grinding Ball")
+}
+
+test "epb_glass_variants_lang_desc_keys_and_collision_tooltips" {
+    let lang_s: str = build_enderio_lang_overlay_en_us()
+    let overlay: Map<str, str> = epb_t_parse_sorted_lang_map(lang_s)
+    let upstream: Set<str> = epb_t_upstream_en_us_keys()
+
+    // Core pack: only the 4 named glass aliases carry `ItemExtras.desc_key`; zero collision tooltips.
+    let core: Vec<u8> = build_enderio_content_pack()
+    let .Ok(cv) = content.ContentPackView.open(core.view_of()) else { assert false; return }
+    assert cv.item_extras_count() == 4u32
+    assert cv.item_tooltip_entry_count() == 0u32
+
+    // Extended pack: 612 collision variants + 4 named aliases = 616 `ItemExtras`; 612 `MTTP` entries.
+    let ext: Vec<u8> = build_enderio_extended_content_pack()
+    let raw: [u8] = ext.view_of()
+    let .Ok(ev) = content.ContentPackView.open(raw) else { assert false; return }
+    assert ev.item_extras_count() == EIO_GLASS_COLLISION_VARIANT_COUNT + 4u32
+    assert ev.item_tooltip_entry_count() == EIO_GLASS_COLLISION_VARIANT_COUNT
+
+    // 4 named aliases point to upstream `_e`/`_d` keys and carry no collision tooltip.
+    let alias_paths: [str; 4] = [
+        "enlightened_clear_glass",
+        "dark_clear_glass",
+        "enlightened_fused_quartz",
+        "dark_fused_quartz",
+    ]
+    let alias_targets: [str; 4] = [
+        "block.enderio.clear_glass_e",
+        "block.enderio.clear_glass_d",
+        "block.enderio.fused_quartz_e",
+        "block.enderio.fused_quartz_d",
+    ]
+    let ai: u64 = 0u64
+    while ai < 4u64 {
+        let .Some(idx) = epb_t_find_item_idx(raw, eio_id(alias_paths[ai])) else { assert false; return }
+        let .Some(ie) = ev.item_extras(raw, idx) else { assert false; return }
+        let ex: content.ItemExtras = ev.decode_item_extras(raw, ie)
+        assert ex.desc_key == alias_targets[ai]
+        assert upstream.contains(ex.desc_key)
+        ex.desc_key = ""
+        assert content.item_extras_is_empty(ex)
+        assert ev.item_tooltips(raw, idx) is .None
+        ai += 1u64
+    }
+
+    // All 714 glass matrix entries (102 non-collision + 612 collision-predicate).
+    let bases: [str; 2] = ["clear_glass", "fused_quartz"]
+    let base_titles: [str; 2] = ["Clear Glass", "Fused Quartz"]
+    let lights: [str; 3] = ["", "e", "d"]
+    let light_titles: [str; 3] = ["", "Enlightened", "Dark"]
+    let colls: [str; 7] = ["", "p", "np", "m", "nm", "a", "na"]
+    let coll_keys: [str; 7] = [
+        "",
+        "enderio.glass_collision.players_pass",
+        "enderio.glass_collision.players_block",
+        "enderio.glass_collision.monster_pass",
+        "enderio.glass_collision.monster_block",
+        "enderio.glass_collision.animals_pass",
+        "enderio.glass_collision.animals_block",
+    ]
+    let checked_coll: u32 = 0u32
+    let checked_plain: u32 = 0u32
+    let bi: u64 = 0u64
+    while bi < 2u64 {
+        let li: u64 = 0u64
+        while li < 3u64 {
+            let ci: u64 = 0u64
+            while ci < 7u64 {
+                let di: u64 = 0u64
+                while di < 17u64 {
+                    let pb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(32u64)
+                    pb.push_str(bases[bi])
+                    if li != 0u64 || ci != 0u64 {
+                        pb.push_byte('_')
+                        pb.push_str(lights[li])
+                        pb.push_str(colls[ci])
+                    }
+                    if di != 0u64 {
+                        pb.push_byte('_')
+                        pb.push_str(ed_glass_dye_name(di))
+                    }
+                    let path: str = epb_t_bytes_to_str(pb.view_of())
+                    let .Some(idx) = epb_t_find_item_idx(raw, eio_id(path)) else { assert false; return }
+                    let want_base: str = ed_glass_base_desc_key(bases[bi], lights[li], di)
+                    if ci == 0u64 {
+                        assert upstream.contains("block.enderio.${path}")
+                        assert !overlay.contains("block.enderio.${path}")
+                        assert ev.item_extras(raw, idx) is .None
+                        assert ev.item_tooltips(raw, idx) is .None
+                        checked_plain += 1u32
+                    } else {
+                        let vb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(40u64)
+                        if di != 0u64 {
+                            vb.push_str(ed_glass_dye_title(di))
+                            vb.push_byte(' ')
+                        }
+                        if li != 0u64 {
+                            vb.push_str(light_titles[li])
+                            vb.push_byte(' ')
+                        }
+                        vb.push_str(base_titles[bi])
+                        let want_title: str = epb_t_bytes_to_str(vb.view_of())
+                        epb_t_assert_lang_eq(overlay, "block.enderio.${path}", want_title)
+
+                        let .Some(ie) = ev.item_extras(raw, idx) else { assert false; return }
+                        let ex: content.ItemExtras = ev.decode_item_extras(raw, ie)
+                        assert ex.desc_key == want_base
+                        assert upstream.contains(ex.desc_key)
+                        ex.desc_key = ""
+                        assert content.item_extras_is_empty(ex)
+
+                        let .Some(ts) = ev.item_tooltips(raw, idx) else { assert false; return }
+                        assert ts.line_count == 1u8
+                        let .Some(ln) = ev.item_tooltip_at(raw, ts, 0u8) else { assert false; return }
+                        assert ln.color_rgb == 0u32 && ln.flags == 0u8
+                        assert std.bytes.eq(ev.read_str(raw, ln.key_off, ln.key_len), coll_keys[ci])
+                        checked_coll += 1u32
+                    }
+                    di += 1u64
+                }
+                ci += 1u64
+            }
+            li += 1u64
+        }
+        bi += 1u64
+    }
+    assert checked_plain == 102u32
+    assert checked_coll == 612u32
+
+    // Spot-check exact reported key and a multi-word dyed variant.
+    epb_t_assert_lang_eq(overlay, "block.enderio.clear_glass_a", "Clear Glass")
+    epb_t_assert_lang_eq(overlay, "block.enderio.fused_quartz_dnm_light_blue", "Light Blue Dark Fused Quartz")
+    epb_t_assert_lang_eq(overlay, "block.enderio.clear_glass_ep_white", "White Enlightened Clear Glass")
+
+    // Multi-pack merge preserves both `MITX` (`desc_key`) and `MTTP` (collision tooltips).
+    let db: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    db.add_item("dummy_mod", "probe", edt_dummy_item(1u32, content.CREATIVE_TAB_HIDDEN))
+    let dummy: Vec<u8> = db.finish()
+    let inputs: Vec<Vec<u8>> = [dummy, ext]
+    let .Ok(merged) = content.merge_content_packs_strict(inputs.view_of()) else { assert false; return }
+    let mraw: [u8] = merged.view_of()
+    let .Ok(mv) = content.ContentPackView.open(mraw) else { assert false; return }
+    assert mv.item_extras_count() == 616u32
+    assert mv.item_tooltip_entry_count() == 612u32
+    let .Some(cga_idx) = epb_t_find_item_idx(mraw, eio_id("clear_glass_a")) else { assert false; return }
+    let .Some(cga_ie) = mv.item_extras(mraw, cga_idx) else { assert false; return }
+    assert mv.decode_item_extras(mraw, cga_ie).desc_key == "block.enderio.clear_glass"
+    let .Some(cga_ts) = mv.item_tooltips(mraw, cga_idx) else { assert false; return }
+    assert cga_ts.line_count == 1u8
+    let .Some(cga_ln) = mv.item_tooltip_at(mraw, cga_ts, 0u8) else { assert false; return }
+    assert std.bytes.eq(mv.read_str(mraw, cga_ln.key_off, cga_ln.key_len), "enderio.glass_collision.animals_pass")
 }

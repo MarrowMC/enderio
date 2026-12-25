@@ -572,6 +572,8 @@ pub const EIO_RESETTING_LEVER_COUNT: u32 = 10u32
 pub const EIO_GLASS_VARIANT_BLOCK_COUNT: u32 = 712u32
 /// Number of base `clear_glass` variant IDs (`4000..=4355`); `fused_quartz` follows (`4356..=4711`).
 pub const EIO_CLEAR_GLASS_VARIANT_COUNT: u32 = 356u32
+/// Number of collision-predicate clear glass and fused quartz variants (`2 * 3 * 6 * 17 = 612`).
+pub const EIO_GLASS_COLLISION_VARIANT_COUNT: u32 = 612u32
 /// Number of extended `BlockDef` records registered by `register_extended_eio_blocks`.
 pub const EIO_EXT_BLOCK_COUNT: u32 = 28u32
     + EIO_CANONICAL_ALIAS_BLOCK_COUNT
@@ -1107,13 +1109,18 @@ pub fn register_enderio_blocks(mut b: content.ContentPackBuilder) {
     ed_add_block_and_item(mut b, "travel_anchor", ed_block_def(ID_BLOCK_TRAVEL_ANCHOR, 5.0f32, 12.0f32, 0u8, 2u8, content.RENDER_CUTOUT, content.BLK_REQUIRES_TOOL | content.BLK_TICKLESS, 0u16, 0x2A594EFFu32), content.RARITY_UNCOMMON, 0u32, ED_TAB_MACHINES)
     ed_add_block_and_item(mut b, "dimensional_transceiver", ed_block_def(ID_BLOCK_DIMENSIONAL_TRANSCEIVER, 6.0f32, 20.0f32, 6u8, 3u8, content.RENDER_CUTOUT, content.BLK_REQUIRES_TOOL, fl_it, 0x234D46FFu32), content.RARITY_RARE, 0u32, ED_TAB_MACHINES)
 
-    // 6 fused quartz and clear glass variants.
+    // 6 fused quartz and clear glass variants (4 named aliases also point their item
+    // `desc_key` at the upstream `_e`/`_d` translation key for non-English resource packs).
     ed_add_glass(mut b, ID_BLOCK_FUSED_QUARTZ, "fused_quartz", ED_FUSED_QUARTZ_HARDNESS, EIO_FUSED_QUARTZ_BLAST_RES, 0u8, 0xC8D2D8FFu32)
     ed_add_glass(mut b, ID_BLOCK_ENLIGHTENED_FUSED_QUARTZ, "enlightened_fused_quartz", ED_FUSED_QUARTZ_HARDNESS, EIO_FUSED_QUARTZ_BLAST_RES, 15u8, 0xE6E0B8FFu32)
+    ed_set_item_desc_key(mut b, "enlightened_fused_quartz", "block.enderio.fused_quartz_e")
     ed_add_glass(mut b, ID_BLOCK_DARK_FUSED_QUARTZ, "dark_fused_quartz", ED_FUSED_QUARTZ_HARDNESS, EIO_FUSED_QUARTZ_BLAST_RES, 0u8, 0x2B2F36FFu32)
+    ed_set_item_desc_key(mut b, "dark_fused_quartz", "block.enderio.fused_quartz_d")
     ed_add_glass(mut b, ID_BLOCK_CLEAR_GLASS, "clear_glass", ED_GLASS_DUR_HARDNESS, ED_GLASS_DUR_HARDNESS, 0u8, 0xD8E2E8FFu32)
     ed_add_glass(mut b, ID_BLOCK_ENLIGHTENED_CLEAR_GLASS, "enlightened_clear_glass", ED_GLASS_DUR_HARDNESS, ED_GLASS_DUR_HARDNESS, 15u8, 0xF0E8C2FFu32)
+    ed_set_item_desc_key(mut b, "enlightened_clear_glass", "block.enderio.clear_glass_e")
     ed_add_glass(mut b, ID_BLOCK_DARK_CLEAR_GLASS, "dark_clear_glass", ED_GLASS_DUR_HARDNESS, ED_GLASS_DUR_HARDNESS, 0u8, 0x24282EFFu32)
+    ed_set_item_desc_key(mut b, "dark_clear_glass", "block.enderio.clear_glass_d")
 
     // 9 canonical Ender IO alloy blocks.
     ed_add_alloy_block(mut b, ID_BLOCK_COPPER_ALLOY, "copper_alloy_block", 3.5f32, 6.0f32, 2u8, content.RARITY_COMMON, 0u32, 0xC47449FFu32)
@@ -2098,6 +2105,65 @@ priv fn ed_glass_dye_name(di: u64) -> str {
 }
 
 @budget(max_heap_allocs: 0)
+priv fn ed_glass_dye_title(di: u64) -> str {
+    match di {
+        1u64 => "White",
+        2u64 => "Orange",
+        3u64 => "Magenta",
+        4u64 => "Light Blue",
+        5u64 => "Yellow",
+        6u64 => "Lime",
+        7u64 => "Pink",
+        8u64 => "Gray",
+        9u64 => "Light Gray",
+        10u64 => "Cyan",
+        11u64 => "Purple",
+        12u64 => "Blue",
+        13u64 => "Brown",
+        14u64 => "Green",
+        15u64 => "Red",
+        16u64 => "Black",
+        _ => "",
+    }
+}
+
+// Matches upstream `GlassCollisionPredicate` enum order in `ed_register_glass_variants`
+// (`1=p`, `2=np`, `3=m`, `4=nm`, `5=a`, `6=na`). Note upstream uses singular `monster_*`.
+@budget(max_heap_allocs: 0)
+priv fn ed_glass_collision_tooltip_key(ci: u64) -> str {
+    match ci {
+        1u64 => "enderio.glass_collision.players_pass",
+        2u64 => "enderio.glass_collision.players_block",
+        3u64 => "enderio.glass_collision.monster_pass",
+        4u64 => "enderio.glass_collision.monster_block",
+        5u64 => "enderio.glass_collision.animals_pass",
+        6u64 => "enderio.glass_collision.animals_block",
+        _ => "",
+    }
+}
+
+priv fn ed_glass_base_desc_key(base: str, light: str, di: u64) -> str {
+    let kb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(48u64)
+    kb.push_str("block.enderio.")
+    kb.push_str(base)
+    if light.len() > 0u64 {
+        kb.push_byte('_')
+        kb.push_str(light)
+    }
+    if di != 0u64 {
+        kb.push_byte('_')
+        kb.push_str(ed_glass_dye_name(di))
+    }
+    ed_finish_utf8(move kb)
+}
+
+priv fn ed_set_item_desc_key(mut b: content.ContentPackBuilder, path: str, desc_key: str) {
+    let ex: content.ItemExtras = content.item_extras_empty()
+    ex.desc_key = desc_key.clone()
+    let _: bool = content.ContentPackBuilder.set_item_extras(mut b, EIO_MOD_ID, path, ex)
+}
+
+@budget(max_heap_allocs: 0)
 priv fn ed_glass_dye_rgba(di: u64) -> u32 {
     match di {
         1u64 => 0xFFFF_FFFFu32,
@@ -2225,6 +2291,14 @@ priv fn ed_register_glass_variants(mut b: content.ContentPackBuilder) {
                         let path: str = ed_finish_utf8(move pb)
                         let col: u32 = if di != 0u64 { ed_glass_dye_rgba(di) } else { base_col }
                         ed_add_glass(mut b, next_id, path, hardness, blast_res, light_lvl, col)
+                        if ci != 0u64 {
+                            // Reuse the upstream non-collision base key for item tooltips/locales
+                            // and attach the matching static `MTTP` collision-filter line.
+                            let base_key: str = ed_glass_base_desc_key(bases[bi], lights[li], di)
+                            ed_set_item_desc_key(mut b, path, base_key)
+                            let tip_key: str = ed_glass_collision_tooltip_key(ci)
+                            let _: bool = content.ContentPackBuilder.add_item_tooltip(mut b, EIO_MOD_ID, path, tip_key)
+                        }
                         next_id += 1u32
                     }
                     di += 1u64

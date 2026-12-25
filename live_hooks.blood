@@ -89,7 +89,7 @@ pub fn eio_ensure_recipes(mut st: EnderIoModState) -> u32 {
         st.recipes = build_enderio_core_recipes()
         register_enderio_soul_binder_xp_costs(mut st.world.machines)
     }
-    eio_seed_known_item_hashes(mut st.raw_item_hashes)
+    eio_seed_known_item_hashes_tracked(mut st.raw_item_hashes, mut st.seeded_raw_item_keys)
     st.recipes.recipes.len().to_u32()
 }
 
@@ -3682,6 +3682,16 @@ priv fn elh_slot_to_rstack(mut raw_hashes: Map<u64, u64>, stk: storage.SlotStack
     eio_slot_to_rstack_norm(mut raw_hashes, stk)
 }
 
+priv fn elh_ghost_slot_to_rstack(raw_hashes: Map<u64, u64>, stk: storage.SlotStack) -> resource.ResourceStack {
+    if storage.SlotStack.is_empty(stk) {
+        return resource.stack_empty()
+    }
+    match eio_peek_raw_item_hash_to_rkey(raw_hashes, stk.item_hash, stk.meta_id) {
+        .Some(rk) => resource.stack_new(rk, stk.count.to_i64()),
+        .None => resource.stack_empty(),
+    }
+}
+
 priv fn elh_set_slot_if_diff(mut sess: storage.ContainerSession, slot_id: u16, stk: storage.SlotStack) {
     if slot_id.to_u64() >= sess.slots.len() {
         return
@@ -3692,6 +3702,7 @@ priv fn elh_set_slot_if_diff(mut sess: storage.ContainerSession, slot_id: u16, s
         && prev.item_hash == stk.item_hash
         && prev.meta_id == stk.meta_id
         && prev.max_stack > 0i32
+        && prev.max_stack >= stk.count
         && prev.max_stack < stk.max_stack
     {
         storage.SlotStack.new(stk.item_hash, stk.count, prev.max_stack, stk.meta_id)
@@ -3875,7 +3886,7 @@ priv fn elh_ext_pull_from_state(
             let press: bool = kind == .PressurizedFluidTank
             host.fluid_tank.pressurized = press
             host.fluid_tank.fluid_cap = if press { 32_000i64 } else { 16_000i64 }
-            if eio_machine_index_at(st, dim, x, y, z) is .Some(idx) {
+            if eio_machine_index_at(st, dim, x, y, z) is .Some(idx) && st.world.machines.kind[idx] == .FluidTank {
                 host.fluid_tank.fluid_hash = st.world.machines.fluid_key[idx]
                 host.fluid_tank.fluid_amount = st.world.machines.fluid_amount[idx]
                 if st.world.machines.fluid_cap[idx] > 0i64 {
@@ -3892,7 +3903,7 @@ priv fn elh_ext_pull_from_state(
             }
         },
         .VacuumChest => {
-            if eio_machine_index_at(st, dim, x, y, z) is .Some(idx) {
+            if eio_machine_index_at(st, dim, x, y, z) is .Some(idx) && st.world.machines.kind[idx] == .VacuumChest {
                 host.vacuum_chest.range = ext_clamp_vacuum_range(st.world.machines.range[idx].to_i64())
                 host.vacuum_chest.redstone = st.world.machines.redstone_mode[idx]
                 if sync_slots && sess.defs.len() >= VACUUM_CHEST_TOTAL_SLOTS.to_u64() {
@@ -3938,20 +3949,26 @@ priv fn elh_ext_pull_from_state(
             }
         },
         .WiredCharger => {
-            if eio_machine_index_at(st, dim, x, y, z) is .Some(idx) {
+            if eio_machine_index_at(st, dim, x, y, z) is .Some(idx) && st.world.machines.kind[idx] == .WiredCharger {
                 host.wired_charger.energy = st.world.machines.energy[idx]
                 host.wired_charger.energy_cap = st.world.machines.energy_cap[idx]
                 host.wired_charger.io_config = st.world.machines.io_config[idx]
                 host.wired_charger.redstone = st.world.machines.redstone_mode[idx]
+                if sync_slots && sess.defs.len() >= WC_TOTAL_SLOTS.to_u64() {
+                    emh_pull_cap_slot(mut sess, WC_SLOT_CAPACITOR, st.world.machines.cap_slot[idx].kind)
+                    elh_set_slot_if_diff(mut sess, WC_SLOT_INPUT, elh_rstack_to_slot(st.raw_item_hashes, MachinePool.get_input(st.world.machines, idx, 0u64), 64i32))
+                    elh_set_slot_if_diff(mut sess, WC_SLOT_OUTPUT, elh_rstack_to_slot(st.raw_item_hashes, MachinePool.get_output(st.world.machines, idx, 0u64), 64i32))
+                }
             }
         },
         .Crafter => {
-            if eio_machine_index_at(st, dim, x, y, z) is .Some(idx) {
+            if eio_machine_index_at(st, dim, x, y, z) is .Some(idx) && st.world.machines.kind[idx] == .Crafter {
                 host.crafter.energy = st.world.machines.energy[idx]
                 host.crafter.energy_cap = st.world.machines.energy_cap[idx]
                 host.crafter.io_config = st.world.machines.io_config[idx]
                 host.crafter.redstone = st.world.machines.redstone_mode[idx]
                 if sync_slots && sess.defs.len() >= CRAFTER_TOTAL_SLOTS.to_u64() {
+                    emh_pull_cap_slot(mut sess, CRAFTER_SLOT_CAPACITOR, st.world.machines.cap_slot[idx].kind)
                     let s: u64 = 0u64
                     while s < 9u64 {
                         elh_set_slot_if_diff(
@@ -3992,7 +4009,7 @@ priv fn elh_ext_pull_from_state(
             }
         },
         .PaintingMachine => {
-            if eio_machine_index_at(st, dim, x, y, z) is .Some(idx) {
+            if eio_machine_index_at(st, dim, x, y, z) is .Some(idx) && st.world.machines.kind[idx] == .PaintingMachine {
                 host.painting_machine.energy = st.world.machines.energy[idx]
                 host.painting_machine.energy_cap = st.world.machines.energy_cap[idx]
                 host.painting_machine.progress = st.world.machines.progress[idx]
@@ -4000,6 +4017,7 @@ priv fn elh_ext_pull_from_state(
                 host.painting_machine.io_config = st.world.machines.io_config[idx]
                 host.painting_machine.redstone = st.world.machines.redstone_mode[idx]
                 if sync_slots && sess.defs.len() >= PM_TOTAL_SLOTS.to_u64() {
+                    emh_pull_cap_slot(mut sess, PM_SLOT_CAPACITOR, st.world.machines.cap_slot[idx].kind)
                     elh_set_slot_if_diff(mut sess, PM_SLOT_PAINT_SOURCE, elh_rstack_to_slot(st.raw_item_hashes, MachinePool.get_input(st.world.machines, idx, 0u64), 64i32))
                     elh_set_slot_if_diff(mut sess, PM_SLOT_TARGET, elh_rstack_to_slot(st.raw_item_hashes, MachinePool.get_input(st.world.machines, idx, 1u64), 64i32))
                     elh_set_slot_if_diff(mut sess, PM_SLOT_OUTPUT, elh_rstack_to_slot(st.raw_item_hashes, MachinePool.get_output(st.world.machines, idx, 0u64), 64i32))
@@ -4055,7 +4073,7 @@ priv fn elh_ext_push_to_state(
 ) {
     match kind {
         .FluidTank | .PressurizedFluidTank => {
-            if eio_machine_index_at(st, dim, x, y, z) is .Some(idx) {
+            if eio_machine_index_at(st, dim, x, y, z) is .Some(idx) && st.world.machines.kind[idx] == .FluidTank {
                 st.world.machines.io_config[idx] = host.fluid_tank.io_config
                 MachinePool.set_redstone_mode(mut st.world.machines, idx, host.fluid_tank.redstone)
                 if sync_slots && sess.defs.len() >= FT_TOTAL_SLOTS.to_u64() {
@@ -4074,7 +4092,7 @@ priv fn elh_ext_push_to_state(
             }
         },
         .VacuumChest => {
-            if eio_machine_index_at(st, dim, x, y, z) is .Some(idx) {
+            if eio_machine_index_at(st, dim, x, y, z) is .Some(idx) && st.world.machines.kind[idx] == .VacuumChest {
                 st.world.machines.range[idx] = ext_clamp_vacuum_range(host.vacuum_chest.range.to_i64())
                 MachinePool.set_redstone_mode(mut st.world.machines, idx, host.vacuum_chest.redstone)
                 if sync_slots && sess.defs.len() >= VACUUM_CHEST_TOTAL_SLOTS.to_u64() {
@@ -4095,17 +4113,30 @@ priv fn elh_ext_push_to_state(
             }
         },
         .WiredCharger => {
-            if eio_machine_index_at(st, dim, x, y, z) is .Some(idx) {
+            if eio_machine_index_at(st, dim, x, y, z) is .Some(idx) && st.world.machines.kind[idx] == .WiredCharger {
                 st.world.machines.io_config[idx] = host.wired_charger.io_config
                 MachinePool.set_redstone_mode(mut st.world.machines, idx, host.wired_charger.redstone)
+                if sync_slots && sess.defs.len() >= WC_TOTAL_SLOTS.to_u64() {
+                    emh_push_cap_slot(mut st.world.machines, idx, storage.ContainerSession.get_slot(sess, WC_SLOT_CAPACITOR))
+                    let ri: resource.ResourceStack = elh_slot_to_rstack(mut st.raw_item_hashes, storage.ContainerSession.get_slot(sess, WC_SLOT_INPUT))
+                    let ro: resource.ResourceStack = elh_slot_to_rstack(mut st.raw_item_hashes, storage.ContainerSession.get_slot(sess, WC_SLOT_OUTPUT))
+                    let prev_in: resource.ResourceStack = MachinePool.get_input(st.world.machines, idx, 0u64)
+                    if prev_in.key.bits != ri.key.bits || resource.stack_is_empty(ri) {
+                        st.world.machines.aux_i64[idx] = 0i64
+                        st.world.machines.aux_i64_b[idx] = 0i64
+                    }
+                    resource.Inventory.set(mut st.world.machines.in_inv, idx * MACHINE_IN_STRIDE, ri)
+                    resource.Inventory.set(mut st.world.machines.out_inv, idx * MACHINE_OUT_STRIDE, ro)
+                }
                 elh_mirror_io_to_world_ports(mut st, dim, x, y, z, host.wired_charger.io_config, resource.kind_mask_bit(.Item) | resource.kind_mask_bit(.Energy))
             }
         },
         .Crafter => {
-            if eio_machine_index_at(st, dim, x, y, z) is .Some(idx) {
+            if eio_machine_index_at(st, dim, x, y, z) is .Some(idx) && st.world.machines.kind[idx] == .Crafter {
                 st.world.machines.io_config[idx] = host.crafter.io_config
                 MachinePool.set_redstone_mode(mut st.world.machines, idx, host.crafter.redstone)
                 if sync_slots && sess.defs.len() >= CRAFTER_TOTAL_SLOTS.to_u64() {
+                    emh_push_cap_slot(mut st.world.machines, idx, storage.ContainerSession.get_slot(sess, CRAFTER_SLOT_CAPACITOR))
                     let in_base: u64 = idx * MACHINE_IN_STRIDE
                     let s: u64 = 0u64
                     while s < 9u64 {
@@ -4120,10 +4151,11 @@ priv fn elh_ext_push_to_state(
             }
         },
         .PaintingMachine => {
-            if eio_machine_index_at(st, dim, x, y, z) is .Some(idx) {
+            if eio_machine_index_at(st, dim, x, y, z) is .Some(idx) && st.world.machines.kind[idx] == .PaintingMachine {
                 st.world.machines.io_config[idx] = host.painting_machine.io_config
                 MachinePool.set_redstone_mode(mut st.world.machines, idx, host.painting_machine.redstone)
                 if sync_slots && sess.defs.len() >= PM_TOTAL_SLOTS.to_u64() {
+                    emh_push_cap_slot(mut st.world.machines, idx, storage.ContainerSession.get_slot(sess, PM_SLOT_CAPACITOR))
                     let in_base: u64 = idx * MACHINE_IN_STRIDE
                     let r0: resource.ResourceStack = elh_slot_to_rstack(mut st.raw_item_hashes, storage.ContainerSession.get_slot(sess, PM_SLOT_PAINT_SOURCE))
                     let r1: resource.ResourceStack = elh_slot_to_rstack(mut st.raw_item_hashes, storage.ContainerSession.get_slot(sess, PM_SLOT_TARGET))
@@ -4143,7 +4175,7 @@ priv fn elh_ext_push_to_state(
                     while s < IMPULSE_HOPPER_SLOTS {
                         let su: u16 = s.to_u16()
                         let ri: resource.ResourceStack = elh_slot_to_rstack(mut st.raw_item_hashes, storage.ContainerSession.get_slot(sess, IH_SLOT_INPUT_START + su))
-                        let rg: resource.ResourceStack = elh_slot_to_rstack(mut st.raw_item_hashes, storage.ContainerSession.get_slot(sess, IH_SLOT_GHOST_START + su))
+                        let rg: resource.ResourceStack = elh_ghost_slot_to_rstack(st.raw_item_hashes, storage.ContainerSession.get_slot(sess, IH_SLOT_GHOST_START + su))
                         let ro: resource.ResourceStack = elh_slot_to_rstack(mut st.raw_item_hashes, storage.ContainerSession.get_slot(sess, IH_SLOT_OUTPUT_START + su))
                         resource.Inventory.set(mut st.obelisks.hoppers[hi].input, s, ri)
                         st.obelisks.hoppers[hi].ghost[s] = rg
@@ -4169,6 +4201,8 @@ priv fn elh_clear_active_screen_fields(mut host: EioLiveScreenHost, mut st: Ende
     host.base.ext_screen = .None
     host.active_ext_kind = .None
     host.modal_parent_screen = .None
+    st.conduit_view.extract_filter_key = 0u64
+    st.conduit_view.insert_filter_key = 0u64
     close_screen(mut st)
 }
 
@@ -4578,7 +4612,9 @@ pub fn eio_live_apply_click(
     } else if host.active_ext_kind is .Some(kind) {
         let crev: u32 = host.base.container.screen_rev
         let r: storage.ClickResult = if kind == .ImpulseHopper {
-            impulse_hopper_apply_click(
+            emh_apply_guarded_hopper_click(
+                st.raw_item_hashes,
+                sid,
                 mut host.impulse_hopper,
                 mut host.base.container,
                 crev,
@@ -4589,7 +4625,7 @@ pub fn eio_live_apply_click(
                 true,
             )
         } else {
-            storage.apply_click(mut host.base.container, crev, slot_id, action, param, host.base.is_creative, true)
+            emh_apply_guarded_click(st.raw_item_hashes, sid, mut host.base.container, crev, slot_id, action, param, host.base.is_creative, true)
         }
         if r.changed {
             elh_ext_push_to_state(

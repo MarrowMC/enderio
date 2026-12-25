@@ -1551,16 +1551,18 @@ test "hv2_block_break_dedups_self_drop_and_guards_creative" {
     assert hv2_break(s, 0i32, 64i32, 0i32)
     let (n_sm, has_self, has_cap, iron_sum): (u64, bool, bool, i64) = std.sync.Shared.with_mutex<marrow.SimState, (u64, bool, bool, i64)>(s, |mut st: marrow.SimState| -> (u64, bool, bool, i64) {
         let self_k: u64 = eio_item_key(ID_MACHINE_ALLOY_SMELTER).bits
-        let cap_k: u64 = eio_item_key(ID_CAP_BASIC).bits
+        let self_h: u64 = content.id_hash_full("enderio:alloy_smelter")
+        let cap_h: u64 = content.id_hash_full("enderio:basic_capacitor")
+        let iron_h: u64 = content.id_hash_full("enderio:dark_steel_ingot")
         let hs: bool = false
         let hc: bool = false
         let isum: i64 = 0i64
         let i: u64 = 0u64
         while i < st.dropped_items.len() {
             let kb: u64 = st.dropped_items[i].stack.key.bits
-            if kb == self_k { hs = true }
-            if kb == cap_k { hc = true }
-            if kb == iron.bits { isum += st.dropped_items[i].stack.amount }
+            if kb == self_k || kb == self_h { hs = true }
+            if kb == cap_h { hc = true }
+            if kb == iron_h { isum += st.dropped_items[i].stack.amount }
             i += 1u64
         }
         (st.dropped_items.len(), hs, hc, isum)
@@ -1585,7 +1587,7 @@ test "hv2_block_break_dedups_self_drop_and_guards_creative" {
         let sum: i64 = 0i64
         let i: u64 = 0u64
         while i < st.dropped_items.len() {
-            if st.dropped_items[i].stack.key.bits == vac_k.bits { sum += st.dropped_items[i].stack.amount }
+            if st.dropped_items[i].stack.key.bits == content.id_hash_full("enderio:vacuum_chest") { sum += st.dropped_items[i].stack.amount }
             i += 1u64
         }
         sum

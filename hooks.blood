@@ -210,6 +210,8 @@ priv const EHK_EV_FLAG_FALL_DAMAGE: u32 = 1u32 << 1u32
 priv const EHK_EV_FLAG_OFFHAND: u32 = 1u32 << 1u32
 // Read only on HOOK_BLOCK_BREAK; matches LaserIO and Refined Storage (4u32).
 priv const EHK_EV_FLAG_CREATIVE: u32 = 1u32 << 2u32
+// Read only on HOOK_BLOCK_BREAK; matches runtime RT_EV_FLAG_COMMITTED (8u32, non-cancellable break).
+priv const EHK_EV_FLAG_COMMITTED: u32 = 1u32 << 3u32
 priv const EHK_PLAYER_MAIN_HAND_SLOT: u16 = 0u16
 priv const EHK_PLAYER_OFFHAND_SLOT: u16 = 40u16
 priv const EHK_PLAYER_INV_SLOTS: u16 = 41u16
@@ -1707,6 +1709,12 @@ priv struct EhkLiveBox {
     priv mirrored_meta_ids: Vec<u32>
     /// Remap table from migrated legacy/unpartitioned component IDs awaiting pending-reclaim hydration.
     priv pending_meta_remap: Map<u32, u32>
+    /// When `true`, `ehk_drop_stack_queued_pre_mirror` queues drops into `pending_world_drops`
+    /// instead of emitting immediately because a player still has an unflushed inventory debit.
+    priv defer_world_drops: bool
+    /// Blocks `(pid, dim, x, y, z)` modified by GUI slot clicks while `pid` has unflushed debits,
+    /// used to roll back unpaid inserts if `pid` disconnects while the command ring is full.
+    priv pending_debit_targets: Vec<(u32, i32, i32, i32, i32)>
 }
 
 priv enum EhkLiveClaim {
@@ -1829,6 +1837,8 @@ priv fn ehk_fresh_box(gen: u64) -> EhkLiveBox {
         last_item_meta: 0u32
         mirrored_meta_ids: Vec.new<u32>()
         pending_meta_remap: Map.new<u32, u32>()
+        defer_world_drops: false
+        pending_debit_targets: Vec.new<(u32, i32, i32, i32, i32)>()
     }
 }
 
@@ -1842,15 +1852,16 @@ priv fn ehk_save_world_blob_full(
     sw_pos: world_pool.WorldPool,
     sw: [StoneworksFactory],
 ) -> bool needs { marrow.Save } {
-    let has_extras: bool = cp.dim.len() > 0u64 || sw.len() > 0u64
+    let has_extras: bool = cp.dim.len() > 0u64 || sw.len() > 0u64 || live.host.vacuum_storage.len() > 0u64
     let blob: Vec<u8> = if has_extras {
         match try {
-            encode_eio_world_save_with_extras(
+            encode_eio_world_save_with_all_extras(
                 live.state,
                 live.host.components,
                 cp,
                 sw_pos.dense_pos.view_of(),
                 sw,
+                live.host.vacuum_storage.view_of(),
                 true,
             )?
         } {
@@ -1924,12 +1935,25 @@ priv fn ehk_load_world_blob_full_status_remap(
             eio_enable_8212_rates(mut live.state)
             let _: u32 = eio_ensure_recipes(mut live.state)
             eio_sync_spatial(mut live.state)
+            let dec_extras: EioWorldExtras = move extras
+            let vac_list: Vec<EioVacuumStorageEntry> = std.mem.replace<Vec<EioVacuumStorageEntry>>(
+                mut dec_extras.vacuum_storage,
+                Vec.new<EioVacuumStorageEntry>(),
+            )
+            if out_remap.len() > 0u64 {
+                let vi: u64 = 0u64
+                while vi < vac_list.len() {
+                    ehk_remap_inventory(mut vac_list[vi].overflow, out_remap)
+                    vi += 1u64
+                }
+            }
             let next_host: EioLiveScreenHost = ehk_new_live_host()
             next_host.components = move br_comps
+            next_host.vacuum_storage = move vac_list
             live.host = move next_host
             // Mark dirty when decode repaired legacy fields (e.g. cleared dangling extract conduit filters).
             live.dirty = migrated || warnings.len() > 0u64
-            out_extras = move extras
+            out_extras = move dec_extras
             let wi: u64 = 0u64
             while wi < warnings.len() {
                 marrow.Core.log(marrow.LogLevel.Warn, warnings[wi])
@@ -1975,9 +1999,10 @@ priv fn ehk_load_world_blob(mut live: EioLiveState) -> bool needs { marrow.Save 
         }
         buf = move big
     }
-    match try { decode_eio_world_save_with_components(buf.view_of()[0u64..need])? } {
-        .Ok((decoded, comps)) => {
+    match try { decode_eio_world_save_with_extras(buf.view_of()[0u64..need])? } {
+        .Ok((decoded, comps, extras)) => {
             let dec_state: EnderIoModState = move decoded
+            let dec_extras: EioWorldExtras = move extras
             let remap: Map<u32, u32> = Map.new<u32, u32>()
             let migrated: bool = false
             let .Some(br_comps) = ehk_migrate_components_and_remap(
@@ -1988,12 +2013,24 @@ priv fn ehk_load_world_blob(mut live: EioLiveState) -> bool needs { marrow.Save 
             ) else {
                 return false
             }
+            let vac_list: Vec<EioVacuumStorageEntry> = std.mem.replace<Vec<EioVacuumStorageEntry>>(
+                mut dec_extras.vacuum_storage,
+                Vec.new<EioVacuumStorageEntry>(),
+            )
+            if remap.len() > 0u64 {
+                let vi: u64 = 0u64
+                while vi < vac_list.len() {
+                    ehk_remap_inventory(mut vac_list[vi].overflow, remap)
+                    vi += 1u64
+                }
+            }
             live.state = move dec_state
             eio_enable_8212_rates(mut live.state)
             let _: u32 = eio_ensure_recipes(mut live.state)
             eio_sync_spatial(mut live.state)
             let next_host: EioLiveScreenHost = ehk_new_live_host()
             next_host.components = move br_comps
+            next_host.vacuum_storage = move vac_list
             live.host = move next_host
             live.dirty = migrated
             true
@@ -4151,18 +4188,26 @@ priv fn ehk_deposit_internal(
         }
         let kind: MachineKind = st.world.machines.kind[idx]
         if k.domain == marrow.PORT_DOMAIN_ITEM {
-            let rk: resource.ResourceKey = ehk_rk_from_port_for_kind(mut st.raw_item_hashes, res_hash, meta_id, content.RES_KIND_ITEM)
+            if meta_id == EHK_META_ID_INVALID {
+                return 0i64
+            }
+            let .Some(rk) = eio_peek_raw_item_hash_to_rkey(st.raw_item_hashes, res_hash, meta_id) else {
+                return 0i64
+            }
             if resource.key_kind_raw(rk) != resource.kind_to_u8(.Item) {
                 return 0i64
             }
-            if is_own_reclaim && kind != .VacuumChest {
+            let put: i64 = if is_own_reclaim && kind != .VacuumChest && ehk_machine_out_count(kind) > 0u64 {
                 let oc: u64 = ehk_machine_out_count(kind)
-                if oc > 0u64 {
-                    return ehk_inv_insert_range(mut st.world.machines.out_inv, idx * MACHINE_OUT_STRIDE, oc, rk, amount, simulate)
-                }
+                ehk_inv_insert_range(mut st.world.machines.out_inv, idx * MACHINE_OUT_STRIDE, oc, rk, amount, simulate)
+            } else {
+                let ic: u64 = ehk_machine_in_count(kind)
+                ehk_inv_insert_range(mut st.world.machines.in_inv, idx * MACHINE_IN_STRIDE, ic, rk, amount, simulate)
             }
-            let ic: u64 = ehk_machine_in_count(kind)
-            return ehk_inv_insert_range(mut st.world.machines.in_inv, idx * MACHINE_IN_STRIDE, ic, rk, amount, simulate)
+            if !simulate && put > 0i64 {
+                let _ = eio_raw_item_hash_to_rkey(mut st.raw_item_hashes, res_hash, meta_id)
+            }
+            return put
         }
         if k.domain == marrow.PORT_DOMAIN_ENERGY {
             return MachinePool.insert_energy(mut st.world.machines, idx, amount, simulate)
@@ -4204,14 +4249,24 @@ priv fn ehk_deposit_internal(
             return 0i64
         }
         if k.domain == marrow.PORT_DOMAIN_ITEM {
-            let rk: resource.ResourceKey = ehk_rk_from_port_for_kind(mut st.raw_item_hashes, res_hash, meta_id, content.RES_KIND_ITEM)
+            if meta_id == EHK_META_ID_INVALID {
+                return 0i64
+            }
+            let .Some(rk) = eio_peek_raw_item_hash_to_rkey(st.raw_item_hashes, res_hash, meta_id) else {
+                return 0i64
+            }
             if resource.key_kind_raw(rk) != resource.kind_to_u8(.Item) {
                 return 0i64
             }
-            if is_own_reclaim {
-                return ehk_inv_insert_range(mut st.obelisks.hoppers[hi].output, 0u64, IMPULSE_HOPPER_SLOTS, rk, amount, simulate)
+            let put: i64 = if is_own_reclaim {
+                ehk_inv_insert_range(mut st.obelisks.hoppers[hi].output, 0u64, IMPULSE_HOPPER_SLOTS, rk, amount, simulate)
+            } else {
+                ehk_inv_insert_range(mut st.obelisks.hoppers[hi].input, 0u64, IMPULSE_HOPPER_SLOTS, rk, amount, simulate)
             }
-            return ehk_inv_insert_range(mut st.obelisks.hoppers[hi].input, 0u64, IMPULSE_HOPPER_SLOTS, rk, amount, simulate)
+            if !simulate && put > 0i64 {
+                let _ = eio_raw_item_hash_to_rkey(mut st.raw_item_hashes, res_hash, meta_id)
+            }
+            return put
         }
         if k.domain == marrow.PORT_DOMAIN_ENERGY {
             let cur: i64 = st.obelisks.hoppers[hi].energy
@@ -4290,10 +4345,15 @@ priv fn ehk_deposit_internal(
         if k.domain == marrow.PORT_DOMAIN_ITEM && bundle_has_type(st.conduits.bundles[bu], COND_ITEM) {
             if ehk_cond_find_ep_target(st.conduits, bidx, k.face, COND_ITEM) is .Some((tidx, th)) {
                 let tu: u64 = tidx.to_u64()
-                if !world_pool.WorldHandle.is_valid(th) && tu < st.conduit_item_invs.len() {
-                    let rk: resource.ResourceKey = ehk_rk_from_port_for_kind(mut st.raw_item_hashes, res_hash, meta_id, content.RES_KIND_ITEM)
-                    if resource.key_kind_raw(rk) == resource.kind_to_u8(.Item) {
-                        return resource.Inventory.insert(mut st.conduit_item_invs[tu], rk, amount, simulate)
+                if !world_pool.WorldHandle.is_valid(th) && tu < st.conduit_item_invs.len() && meta_id != EHK_META_ID_INVALID {
+                    if eio_peek_raw_item_hash_to_rkey(st.raw_item_hashes, res_hash, meta_id) is .Some(rk) {
+                        if resource.key_kind_raw(rk) == resource.kind_to_u8(.Item) {
+                            let put: i64 = resource.Inventory.insert(mut st.conduit_item_invs[tu], rk, amount, simulate)
+                            if !simulate && put > 0i64 {
+                                let _ = eio_raw_item_hash_to_rkey(mut st.raw_item_hashes, res_hash, meta_id)
+                            }
+                            return put
+                        }
                     }
                 }
             }
@@ -4509,11 +4569,19 @@ priv fn ehk_withdraw_internal(
     0i64
 }
 
-priv fn ehk_push_drop_chunks(mut out: Vec<(u64, i32)>, res_hash: u64, meta_id: u32, amount: i64) {
-    if res_hash == 0u64 || amount <= 0i64 {
+priv fn ehk_port_drop_key_bits(raw_hashes: Map<u64, u64>, res_hash: u64, meta_id: u32) -> u64 {
+    if meta_id == component.META_ID_EMPTY {
+        res_hash
+    } else {
+        ehk_drop_item_key_with_meta(raw_hashes, resource.key_from_bits(res_hash), meta_id).bits
+    }
+}
+
+priv fn ehk_push_drop_chunks(raw_hashes: Map<u64, u64>, mut out: Vec<(u64, i32)>, res_hash: u64, meta_id: u32, amount: i64) {
+    if res_hash == 0u64 || amount <= 0i64 || meta_id == EHK_META_ID_INVALID {
         return
     }
-    let drop_bits: u64 = ehk_rk_from_port(res_hash, meta_id).bits
+    let drop_bits: u64 = ehk_port_drop_key_bits(raw_hashes, res_hash, meta_id)
     let rem: i64 = amount
     while rem > 0i64 {
         let chunk: i64 = if rem > 2_147_483_647i64 { 2_147_483_647i64 } else { rem }
@@ -4539,7 +4607,7 @@ priv fn ehk_take_pending_drops_at(
         let p: EhkPendingReclaim = box_val.pending_reclaim[i]
         if p.key.dim == dim && p.key.x == x && p.key.y == y && p.key.z == z {
             if p.key.domain == marrow.PORT_DOMAIN_ITEM {
-                ehk_push_drop_chunks(mut out, p.resource_hash, p.meta_id, p.amount)
+                ehk_push_drop_chunks(box_val.live.state.raw_item_hashes, mut out, p.resource_hash, p.meta_id, p.amount)
             }
         } else {
             keep.push(p)
@@ -4776,7 +4844,7 @@ priv fn ehk_portbus_reclaim_and_unregister_at(
                 let cur: marrow.PortView = ehk_port_view_self(k)
                 if cur.present && cur.amount > 0i64 && cur.resource_hash != 0u64 && d == marrow.PORT_DOMAIN_ITEM {
                     let got: i64 = ehk_port_owner_take_amt(k, cur.resource_hash, cur.meta_id, cur.amount, cur.amount)
-                    ehk_push_drop_chunks(mut extra_drops, cur.resource_hash, cur.meta_id, got)
+                    ehk_push_drop_chunks(box_val.live.state.raw_item_hashes, mut extra_drops, cur.resource_hash, cur.meta_id, got)
                 }
                 let _: bool = marrow.WorldWrite.port_unregister(k.dim, k.x, k.y, k.z, k.face, k.domain)
                 ehk_port_remove_dense(mut box_val, du)
@@ -7278,6 +7346,7 @@ priv fn ehk_open_ext_screen(
     let prev_sess_opt: Option<EioActiveSessionRecord> = ehk_read_active_session()
     if !storage.SlotStack.is_empty(box_val.live.host.base.container.carried)
         || box_val.pending_srv_inv_write_pid != 0u32
+        || ehk_has_unbacked_session_items(box_val)
     {
         let prev_rpid: u32 = ehk_container_refund_pid(box_val, prev_sess_opt)
         let _: (bool, [storage.SlotStack; 36]) = ehk_prepare_container_replace(mut box_val, prev_rpid, prev_sess_opt)
@@ -7558,13 +7627,14 @@ priv fn ehk_ext_reclaim_unsided_item(
     if pv.present && pv.face == mesh.FACE_NONE && pv.amount > 0i64 && pv.resource_hash != 0u64 {
         let ik: marrow.PortEndpointKey = marrow.port_endpoint_key(dim, x, y, z, mesh.FACE_NONE, marrow.PORT_DOMAIN_ITEM)
         let got: i64 = ehk_port_owner_take_amt(ik, pv.resource_hash, pv.meta_id, pv.amount, pv.amount)
-        if emit_drop && got > 0i64 {
-            let _: bool = ehk_drop_stack_queued(mut box_val, dim, x, y, z, ehk_rk_from_port(pv.resource_hash, pv.meta_id).bits, got)
+        if emit_drop && got > 0i64 && pv.meta_id != EHK_META_ID_INVALID {
+            let dk: u64 = ehk_port_drop_key_bits(box_val.live.state.raw_item_hashes, pv.resource_hash, pv.meta_id)
+            let _: bool = ehk_drop_stack_queued(mut box_val, dim, x, y, z, dk, got)
         }
     }
 }
 
-priv fn ehk_ext_vat_reclaim_one(mut ext: EhkExtMachines, i: u64) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+priv fn ehk_ext_vat_reclaim_one(mut ext: EhkExtMachines, mut raw_hashes: Map<u64, u64>, i: u64) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
     let dp: world_pool.DimPos = ext.vats.spatial.dense_pos[i]
     let changed: bool = false
     let e_free: i64 = resource.sat_sub_i64(ext.vats.energy_cap[i], ext.vats.energy[i])
@@ -7580,29 +7650,31 @@ priv fn ehk_ext_vat_reclaim_one(mut ext: EhkExtMachines, i: u64) -> bool needs {
         changed = true
     }
     let ipv: marrow.PortView = ehk_query_unsided_port(dp.dim, dp.x, dp.y, dp.z, marrow.PORT_DOMAIN_ITEM)
-    if ipv.present && ipv.face == mesh.FACE_NONE && ipv.amount > 0i64 && ipv.resource_hash != 0u64 {
-        let rk: resource.ResourceKey = ehk_rk_from_port(ipv.resource_hash, ipv.meta_id)
-        let r0: resource.ResourceStack = VatPool.get_reagent(ext.vats, i, 0u64)
-        let r1: resource.ResourceStack = VatPool.get_reagent(ext.vats, i, 1u64)
-        let target_s: Option<u64> = if !resource.stack_is_empty(r0) && r0.key.bits == rk.bits {
-            .Some(0u64)
-        } else if !resource.stack_is_empty(r1) && r1.key.bits == rk.bits {
-            .Some(1u64)
-        } else if resource.stack_is_empty(r0) {
-            .Some(0u64)
-        } else if resource.stack_is_empty(r1) {
-            .Some(1u64)
-        } else {
-            .None
-        }
-        if target_s is .Some(sl) {
-            let can: i64 = VatPool.insert_reagent(mut ext.vats, i, sl, rk, ipv.amount, true)
-            if can > 0i64 {
-                let ik: marrow.PortEndpointKey = marrow.port_endpoint_key(dp.dim, dp.x, dp.y, dp.z, mesh.FACE_NONE, marrow.PORT_DOMAIN_ITEM)
-                let got: i64 = ehk_port_owner_take_amt(ik, ipv.resource_hash, ipv.meta_id, ipv.amount, can)
-                if got > 0i64 {
-                    let _: i64 = VatPool.insert_reagent(mut ext.vats, i, sl, rk, got, false)
-                    changed = true
+    if ipv.present && ipv.face == mesh.FACE_NONE && ipv.amount > 0i64 && ipv.resource_hash != 0u64 && ipv.meta_id != EHK_META_ID_INVALID {
+        if eio_peek_raw_item_hash_to_rkey(raw_hashes, ipv.resource_hash, ipv.meta_id) is .Some(rk) {
+            let r0: resource.ResourceStack = VatPool.get_reagent(ext.vats, i, 0u64)
+            let r1: resource.ResourceStack = VatPool.get_reagent(ext.vats, i, 1u64)
+            let target_s: Option<u64> = if !resource.stack_is_empty(r0) && r0.key.bits == rk.bits {
+                .Some(0u64)
+            } else if !resource.stack_is_empty(r1) && r1.key.bits == rk.bits {
+                .Some(1u64)
+            } else if resource.stack_is_empty(r0) {
+                .Some(0u64)
+            } else if resource.stack_is_empty(r1) {
+                .Some(1u64)
+            } else {
+                .None
+            }
+            if target_s is .Some(sl) {
+                let can: i64 = VatPool.insert_reagent(mut ext.vats, i, sl, rk, ipv.amount, true)
+                if can > 0i64 {
+                    let ik: marrow.PortEndpointKey = marrow.port_endpoint_key(dp.dim, dp.x, dp.y, dp.z, mesh.FACE_NONE, marrow.PORT_DOMAIN_ITEM)
+                    let got: i64 = ehk_port_owner_take_amt(ik, ipv.resource_hash, ipv.meta_id, ipv.amount, can)
+                    if got > 0i64 {
+                        let _ = eio_raw_item_hash_to_rkey(mut raw_hashes, ipv.resource_hash, ipv.meta_id)
+                        let _: i64 = VatPool.insert_reagent(mut ext.vats, i, sl, rk, got, false)
+                        changed = true
+                    }
                 }
             }
         }
@@ -7688,11 +7760,11 @@ priv fn ehk_ext_farm_reclaim_one(
     changed
 }
 
-priv fn ehk_ext_reclaim_all(mut ext: EhkExtMachines) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+priv fn ehk_ext_reclaim_all(mut ext: EhkExtMachines, mut raw_hashes: Map<u64, u64>) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
     let any: bool = false
     let i: u64 = 0u64
     while i < VatPool.len(ext.vats) {
-        if ehk_ext_vat_reclaim_one(mut ext, i) { any = true }
+        if ehk_ext_vat_reclaim_one(mut ext, mut raw_hashes, i) { any = true }
         i += 1u64
     }
     i = 0u64
@@ -7755,7 +7827,7 @@ priv fn ehk_ext_tick_all(mut box_val: EhkLiveBox) needs { marrow.WorldRead, marr
     if ehk_ext_machines_count(box_val.ext) == 0u64 {
         return
     }
-    let _: bool = ehk_ext_reclaim_all(mut box_val.ext)
+    let _: bool = ehk_ext_reclaim_all(mut box_val.ext, mut box_val.live.state.raw_item_hashes)
 
     // 1. Vats: sync redstone, step existing VatPool against RECIPE_VAT, push output fluid.
     let vn: u64 = VatPool.len(box_val.ext.vats)
@@ -8234,6 +8306,9 @@ priv fn ehk_ext_place(mut box_val: EhkLiveBox, dim: i32, x: i32, y: i32, z: i32,
 }
 
 priv fn ehk_farm_slot_drop_key(raw_hashes: Map<u64, u64>, stk: storage.SlotStack) -> u64 {
+    if stk.meta_id == component.META_ID_EMPTY {
+        return eio_item_bits_to_host_hash(raw_hashes, stk.item_hash)
+    }
     let rk: resource.ResourceKey = resource.key_from_bits(stk.item_hash)
     let base_rk: resource.ResourceKey = if !eio_is_raw_canonical_hash(raw_hashes, content.RES_KIND_ITEM, stk.item_hash, stk.meta_id)
         && resource.key_kind_raw(rk) == resource.kind_to_u8(.Item)
@@ -8249,7 +8324,7 @@ priv fn ehk_ext_break(mut box_val: EhkLiveBox, dim: i32, x: i32, y: i32, z: i32,
     let dp: world_pool.DimPos = world_pool.DimPos.new(dim, x, y, z)
     let broke: bool = false
     if ehk_wp_dense_at(box_val.ext.vats.spatial, dim, x, y, z) is .Some(vi) {
-        let _: bool = ehk_ext_vat_reclaim_one(mut box_val.ext, vi)
+        let _: bool = ehk_ext_vat_reclaim_one(mut box_val.ext, mut box_val.live.state.raw_item_hashes, vi)
         ehk_ext_reclaim_unsided_item(mut box_val, dim, x, y, z, !creative)
         ehk_unreg_unsided_ports(dim, x, y, z, true, true, true)
         if !creative {
@@ -8433,14 +8508,24 @@ priv fn ehk_try_open_remote_target(mut box_val: EhkLiveBox, pid: u64, td: i32, t
 }
 
 priv fn ehk_debit_hand_cap(
-    components: component.ComponentInternTable,
+    box_val: EhkLiveBox,
     pid: u32,
     hand: u8,
     want: CapKind,
 ) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
     let slot: u16 = ehk_hand_slot(pid, hand)
+    if box_val.pending_srv_inv_write_pid == pid
+        || ehk_has_pending_slot_write(box_val.pending_srv_slot_writes.view_of(), pid, slot)
+        || ehk_has_pending_debit_for_player(box_val, pid)
+    {
+        return false
+    }
     let sh: marrow.StackHandle = marrow.WorldRead.player_slot_get(pid, slot)
-    if marrow.stack_handle_is_empty(sh) || sh.amount <= 0i64 || ehk_stack_handle_has_invalid_meta(sh) {
+    if marrow.stack_handle_is_empty(sh)
+        || sh.amount <= 0i64
+        || ehk_stack_handle_has_invalid_meta(sh)
+        || ehk_stack_handle_aux_meta(sh) != component.META_ID_EMPTY
+    {
         return false
     }
     if ehk_cap_kind_from_hash(sh.key.bits) != .Some(want) {
@@ -8451,7 +8536,7 @@ priv fn ehk_debit_hand_cap(
     } else {
         marrow.stack_handle_empty()
     }
-    if ehk_mirror_stack_to_host(components, nsh) != .Ok {
+    if ehk_mirror_stack_to_host(box_val.live.host.components, nsh) != .Ok {
         return false
     }
     marrow.WorldWrite.set_player_slot(pid, slot, nsh)
@@ -8472,7 +8557,7 @@ priv fn ehk_ext_interact(
             return .Some(true)
         }
         if ehk_cap_kind_from_hash(ev.held_item_hash) is .Some(ck) && !ev.sneaking {
-            if !ehk_debit_hand_cap(box_val.live.host.components, pid.to_u32(), hand, ck) { return .Some(false) }
+            if !ehk_debit_hand_cap(box_val, pid.to_u32(), hand, ck) { return .Some(false) }
             let old_cap: CapacitorSlot = box_val.ext.vats.cap_slot[vi]
             VatPool.set_capacitor(mut box_val.ext.vats, vi, CapacitorSlot.from_kind(ck))
             ehk_drop_cap_slot(mut box_val, ev.dim, ev.x, ev.y, ev.z, old_cap)
@@ -8491,7 +8576,7 @@ priv fn ehk_ext_interact(
             return .Some(true)
         }
         if ehk_cap_kind_from_hash(ev.held_item_hash) is .Some(ck) && !ev.sneaking {
-            if !ehk_debit_hand_cap(box_val.live.host.components, pid.to_u32(), hand, ck) { return .Some(false) }
+            if !ehk_debit_hand_cap(box_val, pid.to_u32(), hand, ck) { return .Some(false) }
             let old_cap: CapacitorSlot = box_val.ext.soul_engines[si].cap
             let ncap: CapacitorSlot = CapacitorSlot.from_kind(ck)
             box_val.ext.soul_engines[si].cap = ncap
@@ -8524,7 +8609,7 @@ priv fn ehk_ext_interact(
             return .Some(true)
         }
         if ehk_cap_kind_from_hash(ev.held_item_hash) is .Some(ck) && !ev.sneaking {
-            if !ehk_debit_hand_cap(box_val.live.host.components, pid.to_u32(), hand, ck) { return .Some(false) }
+            if !ehk_debit_hand_cap(box_val, pid.to_u32(), hand, ck) { return .Some(false) }
             let old_cap: CapacitorSlot = box_val.ext.drains[di].cap
             let ncap: CapacitorSlot = CapacitorSlot.from_kind(ck)
             box_val.ext.drains[di].cap = ncap
@@ -8542,7 +8627,7 @@ priv fn ehk_ext_interact(
             return .Some(true)
         }
         if ehk_cap_kind_from_hash(ev.held_item_hash) is .Some(ck) && !ev.sneaking {
-            if !ehk_debit_hand_cap(box_val.live.host.components, pid.to_u32(), hand, ck) { return .Some(false) }
+            if !ehk_debit_hand_cap(box_val, pid.to_u32(), hand, ck) { return .Some(false) }
             let old_cap: CapacitorSlot = box_val.ext.niards[ni].cap
             let ncap: CapacitorSlot = CapacitorSlot.from_kind(ck)
             box_val.ext.niards[ni].cap = ncap
@@ -8620,7 +8705,7 @@ priv fn ehk_ext_interact(
             return .Some(true)
         }
         if ehk_cap_kind_from_hash(ev.held_item_hash) is .Some(ck) && !ev.sneaking {
-            if !ehk_debit_hand_cap(box_val.live.host.components, pid.to_u32(), hand, ck) { return .Some(false) }
+            if !ehk_debit_hand_cap(box_val, pid.to_u32(), hand, ck) { return .Some(false) }
             let old_cap: CapacitorSlot = box_val.ext.farms[fi].cap
             let ncap: CapacitorSlot = CapacitorSlot.from_kind(ck)
             box_val.ext.farms[fi].cap = ncap
@@ -9049,7 +9134,10 @@ priv fn ehk_take_cap_from_player(
     let sl: u16 = 0u16
     while sl < 36u16 {
         let sh: marrow.StackHandle = ehk_effective_player_slot_pending(pending.view_of(), pid, sl)
-        if !marrow.stack_handle_is_empty(sh) && !ehk_stack_handle_has_invalid_meta(sh) {
+        if !marrow.stack_handle_is_empty(sh)
+            && !ehk_stack_handle_has_invalid_meta(sh)
+            && ehk_stack_handle_aux_meta(sh) == component.META_ID_EMPTY
+        {
             if ehk_cap_kind_from_hash(sh.key.bits) is .Some(ck) {
                 let nsh: marrow.StackHandle = if sh.amount > 1i64 {
                     marrow.StackHandle { key: sh.key, amount: sh.amount - 1i64, aux_val: sh.aux_val }
@@ -9065,13 +9153,36 @@ priv fn ehk_take_cap_from_player(
     .None
 }
 
-priv fn ehk_give_stack_to_player(
+priv fn ehk_give_can_merge_slot(
+    pending: [(u32, u16, marrow.StackHandle)],
+    pid: u32,
+    sl: u16,
+    sh: marrow.StackHandle,
+    sh_meta: u32,
+    stk_max: i32,
+) -> bool needs { marrow.WorldRead } {
+    if !ehk_has_pending_slot_write(pending, pid, sl) {
+        return true
+    }
+    // Only merge onto a pending-dirty slot when its max_stack is known from a matching host
+    // stack or an explicit sub-64 limit on `stk`, avoiding OVER_MAX_STACK on same-tick extracts.
+    if stk_max > 0i32 && stk_max < EHK_DEFAULT_MAX_STACK {
+        return true
+    }
+    let host_cur: marrow.StackHandle = marrow.WorldRead.player_slot_get(pid, sl)
+    !marrow.stack_handle_is_empty(host_cur)
+        && host_cur.key.bits == sh.key.bits
+        && ehk_stack_handle_aux_meta(host_cur) == sh_meta
+}
+
+priv fn ehk_give_stack_to_player_with_map(
+    raw_hashes: Map<u64, u64>,
     mut pending: Vec<(u32, u16, marrow.StackHandle)>,
     pid: u32,
     stk: storage.SlotStack,
 ) -> bool needs { marrow.WorldRead } {
     if storage.SlotStack.is_empty(stk) { return true }
-    let sh: marrow.StackHandle = ehk_slot_to_stack_handle(stk)
+    let sh: marrow.StackHandle = ehk_slot_to_stack_handle_with_map(raw_hashes, stk)
     if marrow.stack_handle_is_empty(sh) { return true }
     if ehk_stack_handle_has_invalid_meta(sh) { return false }
     let eff_max: i64 = ehk_resolve_insert_max_stack(pid, sh, stk.max_stack, false)
@@ -9087,6 +9198,7 @@ priv fn ehk_give_stack_to_player(
             && cur.key.bits == sh.key.bits
             && ehk_stack_handle_aux_meta(cur) == sh_meta
             && cur.amount < eff_max
+            && ehk_give_can_merge_slot(pending.view_of(), pid, sl, sh, sh_meta, stk.max_stack)
         {
             space_total += eff_max - cur.amount
         }
@@ -9104,6 +9216,7 @@ priv fn ehk_give_stack_to_player(
             && cur.key.bits == sh.key.bits
             && ehk_stack_handle_aux_meta(cur) == sh_meta
             && cur.amount < eff_max
+            && ehk_give_can_merge_slot(pending.view_of(), pid, sl, sh, sh_meta, stk.max_stack)
         {
             let room: i64 = eff_max - cur.amount
             let add: i64 = if rem < room { rem } else { room }
@@ -9123,6 +9236,15 @@ priv fn ehk_give_stack_to_player(
         sl += 1u16
     }
     true
+}
+
+priv fn ehk_give_stack_to_player(
+    mut pending: Vec<(u32, u16, marrow.StackHandle)>,
+    pid: u32,
+    stk: storage.SlotStack,
+) -> bool needs { marrow.WorldRead } {
+    let empty_map: Map<u64, u64> = Map.new<u64, u64>()
+    ehk_give_stack_to_player_with_map(empty_map, mut pending, pid, stk)
 }
 
 priv fn ehk_ext_slot_id_to_player_slot(slot_id: i32, base: i32) -> Option<u16> {
@@ -9194,8 +9316,8 @@ priv fn ehk_ext_render_hud(
             io_config: box_val.ext.vat_io_cfg[vi]
             io_open: box_val.gui_sdk.io_open
         }
-        let ra_s: storage.SlotStack = if resource.stack_is_empty(ra) { storage.SlotStack.empty() } else { storage.SlotStack.new(ra.key.bits, ra.amount.to_i32(), 64i32, resource.key_meta_hash(ra.key)) }
-        let rb_s: storage.SlotStack = if resource.stack_is_empty(rb) { storage.SlotStack.empty() } else { storage.SlotStack.new(rb.key.bits, rb.amount.to_i32(), 64i32, resource.key_meta_hash(rb.key)) }
+        let ra_s: storage.SlotStack = eio_rstack_to_slot_norm(box_val.live.state.raw_item_hashes, ra, 64i32)
+        let rb_s: storage.SlotStack = eio_rstack_to_slot_norm(box_val.live.state.raw_item_hashes, rb, 64i32)
         let (ox_i, oy_i): (i32, i32) = theme.center_panel_px(iw, ih, EIO_SDK_EXT_PANEL_W, EIO_SDK_EXT_PANEL_H)
         let act: EioGuiSdkAction = render_vat_screen_live_sdk(dark, view, ehk_cap_slot_to_stack(box_val.ext.vats.cap_slot[vi]), ra_s, rb_s, box_val.stoneworks_inv.view_of(), ox_i.to_f32(), oy_i.to_f32())
         match act {
@@ -9214,10 +9336,12 @@ priv fn ehk_ext_render_hud(
                 changed = true
             },
             .SlotClick { slot_id, .. } => {
-                if slot_id == 0i32 {
+                if !ehk_player_is_online(sync_pid) {
+                    // Ignore clicks while the player is not online.
+                } else if slot_id == 0i32 {
                     let cur: CapacitorSlot = box_val.ext.vats.cap_slot[vi]
                     if cur.kind != .None {
-                        if ehk_give_stack_to_player(mut box_val.pending_srv_slot_writes, sync_pid, ehk_cap_slot_to_stack(cur)) {
+                        if ehk_give_stack_to_player_with_map(box_val.live.state.raw_item_hashes, mut box_val.pending_srv_slot_writes, sync_pid, ehk_cap_slot_to_stack(cur)) {
                             VatPool.set_capacitor(mut box_val.ext.vats, vi, CapacitorSlot.from_kind(.None))
                             changed = true
                         }
@@ -9229,29 +9353,47 @@ priv fn ehk_ext_render_hud(
                     let ridx: u64 = (slot_id - 1i32).to_u64()
                     let cur_r: resource.ResourceStack = VatPool.get_reagent(box_val.ext.vats, vi, ridx)
                     if !resource.stack_is_empty(cur_r) {
-                        let ss: storage.SlotStack = storage.SlotStack.new(cur_r.key.bits, cur_r.amount.to_i32(), 64i32, resource.key_meta_hash(cur_r.key))
-                        if ehk_give_stack_to_player(mut box_val.pending_srv_slot_writes, sync_pid, ss) {
+                        let ss: storage.SlotStack = eio_rstack_to_slot_norm(box_val.live.state.raw_item_hashes, cur_r, 64i32)
+                        if !ehk_meta_is_permanently_unmirrorable(box_val.live.host.components, ss.meta_id)
+                            && ehk_give_stack_to_player_with_map(box_val.live.state.raw_item_hashes, mut box_val.pending_srv_slot_writes, sync_pid, ss)
+                        {
                             let _: resource.ResourceStack = resource.Inventory.extract_at(mut box_val.ext.vats.reagents, vi * VAT_REAGENT_STRIDE + ridx, cur_r.amount, false)
                             changed = true
                         }
                     }
                 } else if ehk_ext_slot_id_to_player_slot(slot_id, 3i32) is .Some(psl) {
                     let sh: marrow.StackHandle = ehk_effective_player_slot(box_val, sync_pid, psl)
-                    if !marrow.stack_handle_is_empty(sh) && !ehk_stack_handle_has_invalid_meta(sh) {
-                        if ehk_cap_kind_from_hash(sh.key.bits) is .Some(ck) && box_val.ext.vats.cap_slot[vi].kind == .None {
+                    if !marrow.stack_handle_is_empty(sh)
+                        && !ehk_stack_is_permanently_unmirrorable(box_val.live.host.components, sh)
+                    {
+                        let sh_meta: u32 = ehk_stack_handle_aux_meta(sh)
+                        if sh_meta == component.META_ID_EMPTY
+                            && ehk_cap_kind_from_hash(sh.key.bits) is .Some(ck)
+                            && box_val.ext.vats.cap_slot[vi].kind == .None
+                        {
                             let nsh: marrow.StackHandle = if sh.amount > 1i64 { marrow.StackHandle { key: sh.key, amount: sh.amount - 1i64, aux_val: sh.aux_val } } else { marrow.stack_handle_empty() }
                             ehk_upsert_pending_slot_write(mut box_val.pending_srv_slot_writes, sync_pid, psl, nsh)
-                            if true {
-                                VatPool.set_capacitor(mut box_val.ext.vats, vi, CapacitorSlot.from_kind(ck))
-                                changed = true
-                            }
-                        } else {
-                            let rk: resource.ResourceKey = resource.key_from_bits(ehk_drop_hash(sh.key.bits))
+                            VatPool.set_capacitor(mut box_val.ext.vats, vi, CapacitorSlot.from_kind(ck))
+                            changed = true
+                        } else if eio_peek_raw_item_hash_to_rkey(box_val.live.state.raw_item_hashes, sh.key.bits, sh_meta) is .Some(rk) {
+                            let item_ms: i64 = ehk_resolve_insert_max_stack(sync_pid, sh, 0i32, false)
+                            let eff_ms: i64 = if sh.amount > item_ms { sh.amount } else { item_ms }
                             let target_slot: u64 = 0u64
-                            let can: i64 = VatPool.insert_reagent(mut box_val.ext.vats, vi, 0u64, rk, sh.amount, true)
-                            if can <= 0i64 {
-                                target_slot = 1u64
-                                can = VatPool.insert_reagent(mut box_val.ext.vats, vi, 1u64, rk, sh.amount, true)
+                            let can: i64 = 0i64
+                            let ts: u64 = 0u64
+                            while ts < 2u64 && can <= 0i64 {
+                                let cur_t: resource.ResourceStack = VatPool.get_reagent(box_val.ext.vats, vi, ts)
+                                let cur_amt: i64 = if resource.stack_is_empty(cur_t) { 0i64 } else { cur_t.amount }
+                                let room_ms: i64 = if eff_ms > cur_amt { eff_ms - cur_amt } else { 0i64 }
+                                let want: i64 = ehk_min_i64(sh.amount, room_ms)
+                                if want > 0i64 {
+                                    let fit: i64 = VatPool.insert_reagent(mut box_val.ext.vats, vi, ts, rk, want, true)
+                                    if fit > 0i64 {
+                                        target_slot = ts
+                                        can = fit
+                                    }
+                                }
+                                ts += 1u64
                             }
                             if can > 0i64 {
                                 let take: i64 = ehk_min_i64(can, sh.amount)
@@ -9261,11 +9403,10 @@ priv fn ehk_ext_render_hud(
                                 } else {
                                     marrow.stack_handle_empty()
                                 }
+                                let _ = eio_raw_item_hash_to_rkey(mut box_val.live.state.raw_item_hashes, sh.key.bits, sh_meta)
                                 ehk_upsert_pending_slot_write(mut box_val.pending_srv_slot_writes, sync_pid, psl, nsh)
-                                if true {
-                                    let _: i64 = VatPool.insert_reagent(mut box_val.ext.vats, vi, target_slot, rk, take, false)
-                                    changed = true
-                                }
+                                let _: i64 = VatPool.insert_reagent(mut box_val.ext.vats, vi, target_slot, rk, take, false)
+                                changed = true
                             }
                         }
                     }
@@ -9297,10 +9438,10 @@ priv fn ehk_ext_render_hud(
             .CycleIoFace { face } => { box_val.ext.soul_engines[si].io_cfg = ext_cycle_io_face(box_val.ext.soul_engines[si].io_cfg, face); changed = true },
             .CycleRedstone { mode } => { box_val.ext.soul_engines[si].rs_mode = mode & 3u8; changed = true },
             .SlotClick { slot_id, .. } => {
-                if slot_id == 0i32 {
+                if slot_id == 0i32 && ehk_player_is_online(sync_pid) {
                     let cur: CapacitorSlot = box_val.ext.soul_engines[si].cap
                     if cur.kind != .None {
-                        if ehk_give_stack_to_player(mut box_val.pending_srv_slot_writes, sync_pid, ehk_cap_slot_to_stack(cur)) {
+                        if ehk_give_stack_to_player_with_map(box_val.live.state.raw_item_hashes, mut box_val.pending_srv_slot_writes, sync_pid, ehk_cap_slot_to_stack(cur)) {
                             box_val.ext.soul_engines[si].cap = CapacitorSlot.from_kind(.None)
                             box_val.ext.soul_engines[si].energy_cap = EHK_SE_BASE_ENERGY_CAP
                             changed = true
@@ -9351,9 +9492,9 @@ priv fn ehk_ext_render_hud(
             .ToggleShowRange { visible } => { d.show_range = visible; changed = true },
             .StepRange { delta } => { d.range = ehk_step_u8_clamped(d.range, delta, 1u8, 8u8); changed = true },
             .SlotClick { slot_id, .. } => {
-                if slot_id == 0i32 {
+                if slot_id == 0i32 && ehk_player_is_online(sync_pid) {
                     if d.cap.kind != .None {
-                        if ehk_give_stack_to_player(mut box_val.pending_srv_slot_writes, sync_pid, ehk_cap_slot_to_stack(d.cap)) {
+                        if ehk_give_stack_to_player_with_map(box_val.live.state.raw_item_hashes, mut box_val.pending_srv_slot_writes, sync_pid, ehk_cap_slot_to_stack(d.cap)) {
                             d.cap = CapacitorSlot.from_kind(.None); d.energy_cap = EHK_FLUID_MACH_ENERGY_CAP; changed = true
                         }
                     } else if ehk_take_cap_from_player(mut box_val.pending_srv_slot_writes, sync_pid) is .Some(ck) {
@@ -9516,9 +9657,11 @@ priv fn ehk_ext_render_hud(
             .CycleRedstone { mode } => { fm.rs_mode = mode & 3u8; changed = true },
             .ToggleShowRange { visible } => { fm.show_range = visible; changed = true },
             .SlotClick { slot_id, .. } => {
-                if slot_id == 0i32 {
+                if !ehk_player_is_online(sync_pid) {
+                    // Ignore clicks while the player is not online.
+                } else if slot_id == 0i32 {
                     if fm.cap.kind != .None {
-                        if ehk_give_stack_to_player(mut box_val.pending_srv_slot_writes, sync_pid, ehk_cap_slot_to_stack(fm.cap)) {
+                        if ehk_give_stack_to_player_with_map(box_val.live.state.raw_item_hashes, mut box_val.pending_srv_slot_writes, sync_pid, ehk_cap_slot_to_stack(fm.cap)) {
                             fm.cap = CapacitorSlot.from_kind(.None); fm.energy_cap = EHK_FARM_BASE_ENERGY_CAP; fm.range = 3u8; changed = true
                         }
                     } else if ehk_take_cap_from_player(mut box_val.pending_srv_slot_writes, sync_pid) is .Some(ck) {
@@ -9526,31 +9669,53 @@ priv fn ehk_ext_render_hud(
                     }
                 } else if slot_id >= 1i32 && slot_id <= 2i32 {
                     let ti: u64 = (slot_id - 1i32).to_u64()
-                    if !storage.SlotStack.is_empty(fm.tools[ti]) && ehk_give_stack_to_player(mut box_val.pending_srv_slot_writes, sync_pid, fm.tools[ti]) {
+                    if !storage.SlotStack.is_empty(fm.tools[ti])
+                        && !ehk_meta_is_permanently_unmirrorable(box_val.live.host.components, fm.tools[ti].meta_id)
+                        && ehk_give_stack_to_player_with_map(box_val.live.state.raw_item_hashes, mut box_val.pending_srv_slot_writes, sync_pid, fm.tools[ti])
+                    {
                         fm.tools[ti] = storage.SlotStack.empty(); changed = true
                     }
                 } else if slot_id >= 3i32 && slot_id <= 6i32 {
                     let si: u64 = (slot_id - 3i32).to_u64()
-                    if !storage.SlotStack.is_empty(fm.seeds[si]) && ehk_give_stack_to_player(mut box_val.pending_srv_slot_writes, sync_pid, fm.seeds[si]) {
+                    if !storage.SlotStack.is_empty(fm.seeds[si])
+                        && !ehk_meta_is_permanently_unmirrorable(box_val.live.host.components, fm.seeds[si].meta_id)
+                        && ehk_give_stack_to_player_with_map(box_val.live.state.raw_item_hashes, mut box_val.pending_srv_slot_writes, sync_pid, fm.seeds[si])
+                    {
                         fm.seeds[si] = storage.SlotStack.empty(); changed = true
                     }
                 } else if slot_id >= 7i32 && slot_id <= 12i32 {
                     let oi: u64 = (slot_id - 7i32).to_u64()
-                    if !storage.SlotStack.is_empty(fm.outputs[oi]) && ehk_give_stack_to_player(mut box_val.pending_srv_slot_writes, sync_pid, fm.outputs[oi]) {
+                    if !storage.SlotStack.is_empty(fm.outputs[oi])
+                        && !ehk_meta_is_permanently_unmirrorable(box_val.live.host.components, fm.outputs[oi].meta_id)
+                        && ehk_give_stack_to_player_with_map(box_val.live.state.raw_item_hashes, mut box_val.pending_srv_slot_writes, sync_pid, fm.outputs[oi])
+                    {
                         fm.outputs[oi] = storage.SlotStack.empty(); changed = true
                     }
                 } else if ehk_ext_slot_id_to_player_slot(slot_id, 13i32) is .Some(psl) {
                     let sh: marrow.StackHandle = ehk_effective_player_slot(box_val, sync_pid, psl)
-                    if !marrow.stack_handle_is_empty(sh) && !ehk_stack_handle_has_invalid_meta(sh) {
-                        if ehk_cap_kind_from_hash(sh.key.bits) is .Some(ck) && fm.cap.kind == .None {
+                    if !marrow.stack_handle_is_empty(sh)
+                        && !ehk_stack_is_permanently_unmirrorable(box_val.live.host.components, sh)
+                    {
+                        let sh_meta: u32 = ehk_stack_handle_aux_meta(sh)
+                        if sh_meta == component.META_ID_EMPTY
+                            && ehk_cap_kind_from_hash(sh.key.bits) is .Some(ck)
+                            && fm.cap.kind == .None
+                        {
                             let nsh: marrow.StackHandle = if sh.amount > 1i64 { marrow.StackHandle { key: sh.key, amount: sh.amount - 1i64, aux_val: sh.aux_val } } else { marrow.stack_handle_empty() }
                             ehk_upsert_pending_slot_write(mut box_val.pending_srv_slot_writes, sync_pid, psl, nsh)
                             fm.cap = CapacitorSlot.from_kind(ck); fm.energy_cap = ehk_scale_cap_i64(EHK_FARM_BASE_ENERGY_CAP, fm.cap); fm.range = ehk_farm_range_for_cap(fm.cap); changed = true
-                        } else {
+                        } else if sh_meta == component.META_ID_EMPTY
+                            || eio_can_fold_raw_item_hash(box_val.live.state.raw_item_hashes, sh.key.bits, sh_meta)
+                        {
                             let si: u64 = 0u64
                             while si < EHK_FARM_SEEDS {
-                                if storage.SlotStack.is_empty(fm.seeds[si]) && !ehk_stack_handle_has_invalid_meta(sh) {
-                                    let seed_ms: i32 = ehk_resolve_insert_max_stack(sync_pid, sh, 0i32, false).to_i32()
+                                if storage.SlotStack.is_empty(fm.seeds[si]) {
+                                    let raw_ms: i64 = ehk_resolve_insert_max_stack(sync_pid, sh, 0i32, false)
+                                    let eff_ms: i64 = if sh.amount > raw_ms && sh.amount <= EHK_I32_MAX_I64 { sh.amount } else { raw_ms }
+                                    let seed_ms: i32 = eff_ms.to_i32()
+                                    if sh_meta != component.META_ID_EMPTY {
+                                        let _ = eio_raw_item_hash_to_rkey(mut box_val.live.state.raw_item_hashes, sh.key.bits, sh_meta)
+                                    }
                                     ehk_upsert_pending_slot_write(mut box_val.pending_srv_slot_writes, sync_pid, psl, marrow.stack_handle_empty())
                                     fm.seeds[si] = ehk_stack_handle_to_slot_with_max(sh, seed_ms); changed = true
                                     break
@@ -9566,6 +9731,9 @@ priv fn ehk_ext_render_hud(
         if changed { box_val.ext.farms[fi] = fm }
     }
     if changed {
+        if ehk_has_pending_slot_write_for_player(box_val.pending_srv_slot_writes.view_of(), sync_pid) {
+            ehk_note_pending_debit_target(mut box_val.pending_debit_targets, sync_pid, sess.dim, sess.x, sess.y, sess.z)
+        }
         box_val.live.dirty = true
         marrow.Save.mark_dirty()
     }
@@ -10449,7 +10617,7 @@ priv fn ehk_cache_conduit_block_def_id() -> u32 needs { marrow.Data, marrow.Save
 }
 
 priv fn ehk_hydrate_clot_content(mut box_val: EhkLiveBox) needs { marrow.Data, marrow.Save } {
-    eio_seed_known_item_hashes(mut box_val.live.state.raw_item_hashes)
+    eio_seed_known_item_hashes_tracked(mut box_val.live.state.raw_item_hashes, mut box_val.live.state.seeded_raw_item_keys)
     let cdef: u32 = ehk_cache_mod_block_state("enderio:conduit", EHK_CFG_CONDUIT_DEF_ID)
     if cdef > 0u32 {
         box_val.conduit_block_def_id = cdef
@@ -10472,7 +10640,11 @@ priv fn ehk_hydrate_clot_content(mut box_val: EhkLiveBox) needs { marrow.Data, m
                 let ii: u32 = 0u32
                 while ii < icnt {
                     if content.item_at(raw, ii) is .Some(idef) {
-                        eio_register_raw_item_hash(mut box_val.live.state.raw_item_hashes, idef.id_hash)
+                        eio_register_seeded_raw_item_hash(
+                            mut box_val.live.state.raw_item_hashes,
+                            mut box_val.live.state.seeded_raw_item_keys,
+                            idef.id_hash,
+                        )
                     }
                     ii += 1u32
                 }
@@ -10677,13 +10849,23 @@ priv fn ehk_drop_stack_with_pre_mirror(
             .PermanentReject => return .PermanentReject,
         }
     }
+    // Resolve plain (meta_id == 0) folded .Item keys back to their full 64-bit canonical hash
+    // so CMD_DROP_ITEMS never drops an ambiguous 28-bit id28 key.
+    let emit_rk: resource.ResourceKey = if meta_id == component.META_ID_EMPTY
+        && resource.key_kind_raw(rk) == resource.kind_to_u8(.Item)
+        && resource.key_meta_hash(rk) == 0u32
+    {
+        resource.key_from_bits(eio_item_bits_to_host_hash(raw_hashes, key_bits))
+    } else {
+        rk
+    }
     let pos: marrow.Vec3d = marrow.Vec3d {
         x: x.to_f64() + 0.5f64,
         y: y.to_f64() + 0.5f64,
         z: z.to_f64() + 0.5f64,
     }
     let stack: resource.ResourceStack = resource.ResourceStack {
-        key: rk,
+        key: emit_rk,
         amount: amount,
     }
     let eid: ai.EntityId = marrow.WorldWrite.drop_item(dim, pos, stack)
@@ -10713,6 +10895,27 @@ priv fn ehk_drop_stack_queued_pre_mirror(
     key_bits: u64,
     amount: i64,
 ) -> EhkDropOutcome needs { marrow.WorldWrite } {
+    if box_val.defer_world_drops {
+        if amount <= 0i64
+            || amount > EHK_I32_MAX_I64
+            || !ehk_drop_coords_valid(dim, x, y, z)
+            || ehk_drop_key_is_permanently_invalid(box_val.live.state.raw_item_hashes, key_bits)
+        {
+            return .Rejected
+        }
+        let dmeta: u32 = ehk_drop_key_meta_id(box_val.live.state.raw_item_hashes, box_val.live.host.components, key_bits)
+        if dmeta != component.META_ID_EMPTY
+            && dmeta != pre_mirrored_meta
+            && ehk_meta_is_permanently_unmirrorable(box_val.live.host.components, dmeta)
+        {
+            return .Rejected
+        }
+        return if ehk_enqueue_world_drop(mut box_val.pending_world_drops, dim, x, y, z, key_bits, amount) {
+            .Queued
+        } else {
+            .Rejected
+        }
+    }
     match ehk_drop_stack_with_pre_mirror(
         box_val.live.state.raw_item_hashes,
         box_val.live.host.components,
@@ -10805,7 +11008,8 @@ priv fn ehk_resolve_insert_max_stack(
             || (hc.key.bits == sh.key.bits && ehk_stack_handle_aux_meta(hc) == sh_meta)
         if hc_matches {
             if ehk_player_slot_max_stack_opt(pid, EHK_PLAYER_CARRIED_SLOT) is .Some(cm) {
-                if eff == 0i32 || cm < eff {
+                let hc_ok: bool = marrow.stack_handle_is_empty(hc) || cm.to_i64() >= hc.amount
+                if hc_ok && (eff == 0i32 || cm < eff) {
                     eff = cm
                 }
             }
@@ -10820,7 +11024,7 @@ priv fn ehk_resolve_insert_max_stack(
             && ehk_stack_handle_aux_meta(cur) == sh_meta
         {
             if ehk_player_slot_max_stack_opt(pid, sl) is .Some(sm) {
-                if eff == 0i32 || sm < eff {
+                if sm.to_i64() >= cur.amount && (eff == 0i32 || sm < eff) {
                     eff = sm
                 }
             }
@@ -10850,7 +11054,11 @@ priv fn ehk_player_slot_to_slot_preserving(
         return storage.SlotStack.empty()
     }
     let meta_id: u32 = ehk_stack_handle_aux_meta(sh)
-    let ms: i32 = match ehk_player_slot_max_stack_opt(player_id, slot) {
+    let det_ms: Option<i32> = match ehk_player_slot_max_stack_opt(player_id, slot) {
+        .Some(v) => if v.to_i64() >= sh.amount { .Some(v) } else { .None },
+        .None => .None,
+    }
+    let ms: i32 = match det_ms {
         .Some(v) => v,
         .None => if !storage.SlotStack.is_empty(prev)
             && prev.item_hash == sh.key.bits
@@ -11067,12 +11275,118 @@ priv fn ehk_restore_container_player_slots(mut session: storage.ContainerSession
     }
 }
 
+priv fn ehk_has_unbacked_session_items(box_val: EhkLiveBox) -> bool {
+    let .Some(sid) = eio_live_active_screen_id(box_val.live.host) else {
+        return false
+    }
+    let n: u64 = box_val.live.host.base.container.defs.len()
+    let i: u64 = 0u64
+    while i < n && i < box_val.live.host.base.container.slots.len() {
+        let def: storage.SlotDef = box_val.live.host.base.container.defs[i]
+        let stk: storage.SlotStack = box_val.live.host.base.container.slots[i]
+        if !storage.SlotStack.is_empty(stk) {
+            let backed: i32 = emh_session_slot_backed_count(box_val.live.state, sid, box_val.live.host.base.container, def, stk)
+            if stk.count > backed {
+                return true
+            }
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Removes and returns every unbacked (session-only, missing-block, or excess/metadata-bearing)
+/// non-ghost, non-player item stack from the currently active `ContainerSession`. Idempotent.
+priv fn ehk_take_unbacked_session_items(mut box_val: EhkLiveBox) -> Vec<storage.SlotStack> {
+    let out: Vec<storage.SlotStack> = Vec.new<storage.SlotStack>()
+    let .Some(sid) = eio_live_active_screen_id(box_val.live.host) else {
+        return out
+    }
+    let n: u64 = box_val.live.host.base.container.defs.len()
+    let i: u64 = 0u64
+    while i < n && i < box_val.live.host.base.container.slots.len() {
+        let def: storage.SlotDef = box_val.live.host.base.container.defs[i]
+        let stk: storage.SlotStack = box_val.live.host.base.container.slots[i]
+        if !storage.SlotStack.is_empty(stk) {
+            let backed: i32 = emh_session_slot_backed_count(box_val.live.state, sid, box_val.live.host.base.container, def, stk)
+            if stk.count > backed {
+                let keep_cnt: i32 = if backed > 0i32 { backed } else { 0i32 }
+                let refund_cnt: i32 = stk.count - keep_cnt
+                let kept: storage.SlotStack = if keep_cnt > 0i32 {
+                    storage.SlotStack.new(stk.item_hash, keep_cnt, stk.max_stack, stk.meta_id)
+                } else {
+                    storage.SlotStack.empty()
+                }
+                let _: bool = storage.ContainerSession.set_slot(mut box_val.live.host.base.container, def.id, kept)
+                out.push(storage.SlotStack.new(stk.item_hash, refund_cnt, stk.max_stack, stk.meta_id))
+            }
+        }
+        i += 1u64
+    }
+    if sid == EIO_SCREEN_CONDUIT {
+        box_val.live.state.conduit_view.extract_filter_key = 0u64
+        box_val.live.state.conduit_view.insert_filter_key = 0u64
+    }
+    out
+}
+
+priv fn ehk_queue_unbacked_slot_refunds(
+    mut box_val: EhkLiveBox,
+    pid: u32,
+    sess_opt: Option<EioActiveSessionRecord>,
+) {
+    let drained: Vec<storage.SlotStack> = ehk_take_unbacked_session_items(mut box_val)
+    let i: u64 = 0u64
+    while i < drained.len() {
+        box_val.pending_srv_refunds.push(EhkPendingRefund {
+            pid: pid,
+            stack: drained[i],
+            sess_opt: sess_opt,
+            needs_cursor_clear: false,
+        })
+        i += 1u64
+    }
+}
+
+priv fn ehk_refund_unbacked_slots_on_close(
+    mut box_val: EhkLiveBox,
+    pid: u32,
+    sess_opt: Option<EioActiveSessionRecord>,
+) needs { marrow.WorldRead, marrow.WorldWrite } {
+    let drained: Vec<storage.SlotStack> = ehk_take_unbacked_session_items(mut box_val)
+    let i: u64 = 0u64
+    while i < drained.len() {
+        let _: bool = ehk_refund_stack_on_close_ex(mut box_val, pid, drained[i], sess_opt, false)
+        i += 1u64
+    }
+}
+
+priv fn ehk_refresh_open_ext_session_slots(mut box_val: EhkLiveBox) {
+    if !box_val.sess_synced {
+        return
+    }
+    let .Some(kind) = box_val.live.host.active_ext_kind else {
+        return
+    }
+    let dim: i32 = box_val.live.host.base.container.dim
+    let bx: i32 = box_val.live.host.base.container.bx
+    let by: i32 = box_val.live.host.base.container.by
+    let bz: i32 = box_val.live.host.base.container.bz
+    let sess: storage.ContainerSession = std.mem.replace<storage.ContainerSession>(
+        mut box_val.live.host.base.container,
+        storage.ContainerSession.new(0u64, 0u32, 0i32, 0i32, 0i32, 0i32),
+    )
+    elh_ext_pull_from_state(box_val.live.state, kind, dim, bx, by, bz, mut box_val.live.host, mut sess, true)
+    box_val.live.host.base.container = move sess
+}
+
 priv fn ehk_prepare_container_replace(
     mut box_val: EhkLiveBox,
     refund_pid: u32,
     sess_opt: Option<EioActiveSessionRecord>,
 ) -> (bool, [storage.SlotStack; 36]) {
     ehk_queue_carried_refund(mut box_val, refund_pid, sess_opt)
+    ehk_queue_unbacked_slot_refunds(mut box_val, refund_pid, sess_opt)
     let had_player_slots: bool = false
     let n: u64 = box_val.live.host.base.container.defs.len()
     let i: u64 = 0u64
@@ -11639,6 +11953,333 @@ priv fn ehk_net_player_outbound_against_debits(
         }
     }
     ehk_net_pending_drops_against_debits(mut box_val, pid, mut ledger)
+}
+
+priv fn ehk_net_pending_world_drops_against_debits(
+    mut box_val: EhkLiveBox,
+    mut ledger: Vec<(u64, u32, i64)>,
+) {
+    if box_val.pending_world_drops.len() == 0u64 || !ehk_ledger_has_positive(ledger.view_of()) {
+        return
+    }
+    let wds: Vec<(i32, i32, i32, i32, u64, i64)> = std.mem.replace<Vec<(i32, i32, i32, i32, u64, i64)>>(
+        mut box_val.pending_world_drops,
+        Vec.new<(i32, i32, i32, i32, u64, i64)>(),
+    )
+    let i: u64 = 0u64
+    while i < wds.len() {
+        let ent: (i32, i32, i32, i32, u64, i64) = wds[i]
+        let rem: i64 = ent.5
+        if rem > 0i64 && ehk_ledger_has_positive(ledger.view_of()) {
+            let kb: u64 = ent.4
+            let rk: resource.ResourceKey = resource.key_from_bits(kb)
+            let meta: u32 = ehk_drop_key_meta_id(box_val.live.state.raw_item_hashes, box_val.live.host.components, kb)
+            let host_k: u64 = if resource.key_kind_raw(rk) == resource.kind_to_u8(.Item) {
+                if meta != component.META_ID_EMPTY {
+                    eio_item_bits_to_host_hash(box_val.live.state.raw_item_hashes, resource.key_base(rk).bits)
+                } else if resource.key_meta_hash(rk) == 0u32 {
+                    eio_item_bits_to_host_hash(box_val.live.state.raw_item_hashes, kb)
+                } else {
+                    kb
+                }
+            } else {
+                kb
+            }
+            let li: u64 = 0u64
+            while li < ledger.len() && rem > 0i64 {
+                let le: (u64, u32, i64) = ledger[li]
+                if le.0 == host_k && le.1 == meta && le.2 > 0i64 {
+                    let cancel: i64 = if le.2 < rem { le.2 } else { rem }
+                    ledger[li] = (le.0, le.1, le.2 - cancel)
+                    rem -= cancel
+                }
+                li += 1u64
+            }
+        }
+        if rem > 0i64 {
+            box_val.pending_world_drops.push((ent.0, ent.1, ent.2, ent.3, ent.4, rem))
+        }
+        i += 1u64
+    }
+}
+
+priv const EHK_PENDING_DEBIT_TARGETS_CAP: u64 = 64u64
+
+priv fn ehk_note_pending_debit_target(
+    mut targets: Vec<(u32, i32, i32, i32, i32)>,
+    pid: u32,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+) {
+    let i: u64 = 0u64
+    while i < targets.len() {
+        let t: (u32, i32, i32, i32, i32) = targets[i]
+        if t.0 == pid && t.1 == dim && t.2 == x && t.3 == y && t.4 == z {
+            return
+        }
+        i += 1u64
+    }
+    if targets.len() < EHK_PENDING_DEBIT_TARGETS_CAP {
+        targets.push((pid, dim, x, y, z))
+    }
+}
+
+priv fn ehk_prune_pending_debit_targets(mut box_val: EhkLiveBox) needs { marrow.WorldRead } {
+    if box_val.pending_debit_targets.len() == 0u64 {
+        return
+    }
+    let cur: Vec<(u32, i32, i32, i32, i32)> = std.mem.replace<Vec<(u32, i32, i32, i32, i32)>>(
+        mut box_val.pending_debit_targets,
+        Vec.new<(u32, i32, i32, i32, i32)>(),
+    )
+    let i: u64 = 0u64
+    while i < cur.len() {
+        let t: (u32, i32, i32, i32, i32) = cur[i]
+        if box_val.pending_srv_inv_write_pid == t.0 || ehk_has_pending_debit_for_player(box_val, t.0) {
+            box_val.pending_debit_targets.push(t)
+        }
+        i += 1u64
+    }
+}
+
+priv fn ehk_ledger_take_positive(
+    mut ledger: Vec<(u64, u32, i64)>,
+    host_k: u64,
+    meta: u32,
+    avail: i64,
+) -> i64 {
+    if host_k == 0u64 || avail <= 0i64 {
+        return 0i64
+    }
+    let taken: i64 = 0i64
+    let i: u64 = 0u64
+    while i < ledger.len() && taken < avail {
+        let le: (u64, u32, i64) = ledger[i]
+        if le.0 == host_k && le.1 == meta && le.2 > 0i64 {
+            let need: i64 = avail - taken
+            let c: i64 = if le.2 < need { le.2 } else { need }
+            ledger[i] = (le.0, le.1, le.2 - c)
+            taken += c
+        }
+        i += 1u64
+    }
+    taken
+}
+
+priv fn ehk_clawback_inv_range(
+    raw_hashes: Map<u64, u64>,
+    mut inv: resource.Inventory,
+    base: u64,
+    count: u64,
+    mut ledger: Vec<(u64, u32, i64)>,
+) -> bool {
+    let any: bool = false
+    let s: u64 = 0u64
+    while s < count && ehk_ledger_has_positive(ledger.view_of()) {
+        let stk: resource.ResourceStack = resource.Inventory.get(inv, base + s)
+        if !resource.stack_is_empty(stk) {
+            let host_k: u64 = eio_item_bits_to_host_hash(raw_hashes, stk.key.bits)
+            let meta: u32 = if resource.key_kind_raw(stk.key) <= resource.kind_to_u8(.Experience) {
+                resource.key_meta_hash(stk.key)
+            } else {
+                0u32
+            }
+            let take: i64 = ehk_ledger_take_positive(mut ledger, host_k, meta, stk.amount)
+            if take > 0i64 {
+                let rem: i64 = stk.amount - take
+                let next: resource.ResourceStack = if rem > 0i64 {
+                    resource.stack_new(stk.key, rem)
+                } else {
+                    resource.stack_empty()
+                }
+                resource.Inventory.set(mut inv, base + s, next)
+                any = true
+            }
+        }
+        s += 1u64
+    }
+    any
+}
+
+priv fn ehk_clawback_slot_slice(
+    raw_hashes: Map<u64, u64>,
+    mut slots: [storage.SlotStack],
+    mut ledger: Vec<(u64, u32, i64)>,
+) -> bool {
+    let any: bool = false
+    let s: u64 = 0u64
+    while s < slots.len() && ehk_ledger_has_positive(ledger.view_of()) {
+        let stk: storage.SlotStack = slots[s]
+        if !storage.SlotStack.is_empty(stk) {
+            let rem: storage.SlotStack = ehk_net_stack_against_debits(raw_hashes, stk, mut ledger)
+            if rem != stk {
+                slots[s] = rem
+                any = true
+            }
+        }
+        s += 1u64
+    }
+    any
+}
+
+priv fn ehk_clawback_cap(cap: CapacitorSlot, mut ledger: Vec<(u64, u32, i64)>) -> bool {
+    if cap.kind == .None {
+        return false
+    }
+    let ck: u64 = emh_cap_item_key(cap.kind)
+    ehk_ledger_take_positive(mut ledger, ck, 0u32, 1i64) > 0i64
+}
+
+priv fn ehk_clawback_block_at(
+    mut box_val: EhkLiveBox,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    mut ledger: Vec<(u64, u32, i64)>,
+) -> bool {
+    let any: bool = false
+    if eio_machine_index_at(box_val.live.state, dim, x, y, z) is .Some(mi) {
+        if ehk_clawback_inv_range(box_val.live.state.raw_item_hashes, mut box_val.live.state.world.machines.in_inv, mi * MACHINE_IN_STRIDE, MACHINE_IN_STRIDE, mut ledger) {
+            any = true
+        }
+        let pos: u64 = graph.pack_pos(x, y, z)
+        if eio_find_vacuum_storage(box_val.live.host.vacuum_storage.view_of(), dim, pos) is .Some(vi) {
+            if ehk_clawback_inv_range(box_val.live.state.raw_item_hashes, mut box_val.live.host.vacuum_storage[vi].overflow, 0u64, EIO_VACUUM_OVERFLOW_SLOTS, mut ledger) {
+                any = true
+            }
+        }
+        if ehk_clawback_cap(box_val.live.state.world.machines.cap_slot[mi], mut ledger) {
+            MachinePool.set_capacitor(mut box_val.live.state.world.machines, mi, CapacitorSlot.from_kind(.None))
+            any = true
+        }
+        let bk: u64 = emh_ball_item_key(box_val.live.state.world.machines.ball[mi])
+        if bk != 0u64 && ehk_ledger_take_positive(mut ledger, bk, 0u32, 1i64) > 0i64 {
+            box_val.live.state.world.machines.ball[mi] = GrindingBall.none()
+            any = true
+        }
+        if ehk_clawback_inv_range(box_val.live.state.raw_item_hashes, mut box_val.live.state.world.machines.out_inv, mi * MACHINE_OUT_STRIDE, MACHINE_OUT_STRIDE, mut ledger) {
+            any = true
+        }
+    }
+    if elh_find_impulse_hopper(box_val.live.state, dim, x, y, z) is .Some(hi) {
+        if ehk_clawback_inv_range(box_val.live.state.raw_item_hashes, mut box_val.live.state.obelisks.hoppers[hi].input, 0u64, IMPULSE_HOPPER_SLOTS, mut ledger) {
+            any = true
+        }
+        if ehk_clawback_inv_range(box_val.live.state.raw_item_hashes, mut box_val.live.state.obelisks.hoppers[hi].output, 0u64, IMPULSE_HOPPER_SLOTS, mut ledger) {
+            any = true
+        }
+    }
+    if ehk_wp_dense_at(box_val.ext.vats.spatial, dim, x, y, z) is .Some(vi) {
+        if ehk_clawback_inv_range(box_val.live.state.raw_item_hashes, mut box_val.ext.vats.reagents, vi * VAT_REAGENT_STRIDE, VAT_REAGENT_STRIDE, mut ledger) {
+            any = true
+        }
+        if ehk_clawback_cap(box_val.ext.vats.cap_slot[vi], mut ledger) {
+            VatPool.set_capacitor(mut box_val.ext.vats, vi, CapacitorSlot.from_kind(.None))
+            any = true
+        }
+    }
+    if ehk_wp_dense_at(box_val.ext.soul_engines_pos, dim, x, y, z) is .Some(si) {
+        if ehk_clawback_cap(box_val.ext.soul_engines[si].cap, mut ledger) {
+            box_val.ext.soul_engines[si].cap = CapacitorSlot.from_kind(.None)
+            box_val.ext.soul_engines[si].energy_cap = EHK_SE_BASE_ENERGY_CAP
+            any = true
+        }
+    }
+    if ehk_wp_dense_at(box_val.ext.drains_pos, dim, x, y, z) is .Some(di) {
+        if ehk_clawback_cap(box_val.ext.drains[di].cap, mut ledger) {
+            box_val.ext.drains[di].cap = CapacitorSlot.from_kind(.None)
+            box_val.ext.drains[di].energy_cap = EHK_FLUID_MACH_ENERGY_CAP
+            any = true
+        }
+    }
+    if ehk_wp_dense_at(box_val.ext.niards_pos, dim, x, y, z) is .Some(ni) {
+        if ehk_clawback_cap(box_val.ext.niards[ni].cap, mut ledger) {
+            box_val.ext.niards[ni].cap = CapacitorSlot.from_kind(.None)
+            box_val.ext.niards[ni].energy_cap = EHK_FLUID_MACH_ENERGY_CAP
+            any = true
+        }
+    }
+    if ehk_wp_dense_at(box_val.ext.farms_pos, dim, x, y, z) is .Some(fi) {
+        let fm: EhkFarmingStation = box_val.ext.farms[fi]
+        let fc: bool = false
+        if ehk_clawback_slot_slice(box_val.live.state.raw_item_hashes, mut fm.seeds, mut ledger) { fc = true }
+        if ehk_clawback_slot_slice(box_val.live.state.raw_item_hashes, mut fm.tools, mut ledger) { fc = true }
+        if ehk_clawback_slot_slice(box_val.live.state.raw_item_hashes, mut fm.outputs, mut ledger) { fc = true }
+        if ehk_clawback_cap(fm.cap, mut ledger) {
+            fm.cap = CapacitorSlot.from_kind(.None)
+            fm.energy_cap = EHK_FARM_BASE_ENERGY_CAP
+            fm.range = 3u8
+            fc = true
+        }
+        if fc {
+            box_val.ext.farms[fi] = fm
+            any = true
+        }
+    }
+    any
+}
+
+/// Rolls back unpaid GUI inserts made by `pid` when `pid` leaves while a slot/cursor debit
+/// could not be delivered (for example on a full command ring during shutdown/reload).
+priv fn ehk_rollback_unpaid_block_inserts(
+    mut box_val: EhkLiveBox,
+    pid: u32,
+    mut ledger: Vec<(u64, u32, i64)>,
+) {
+    if box_val.pending_debit_targets.len() == 0u64 {
+        return
+    }
+    let all: Vec<(u32, i32, i32, i32, i32)> = std.mem.replace<Vec<(u32, i32, i32, i32, i32)>>(
+        mut box_val.pending_debit_targets,
+        Vec.new<(u32, i32, i32, i32, i32)>(),
+    )
+    let mine: Vec<(i32, i32, i32, i32)> = Vec.new<(i32, i32, i32, i32)>()
+    let i: u64 = 0u64
+    while i < all.len() {
+        let t: (u32, i32, i32, i32, i32) = all[i]
+        if t.0 == pid {
+            mine.push((t.1, t.2, t.3, t.4))
+        } else {
+            box_val.pending_debit_targets.push(t)
+        }
+        i += 1u64
+    }
+    let ri: u64 = mine.len()
+    while ri > 0u64 && ehk_ledger_has_positive(ledger.view_of()) {
+        ri -= 1u64
+        let p: (i32, i32, i32, i32) = mine[ri]
+        if ehk_clawback_block_at(mut box_val, p.0, p.1, p.2, p.3, mut ledger) {
+            box_val.live.dirty = true
+        }
+    }
+}
+
+priv fn ehk_any_pending_debit(box_val: EhkLiveBox) -> bool needs { marrow.WorldRead } {
+    if box_val.pending_srv_clear_carried_pid != 0u32
+        && ehk_has_pending_debit_for_player(box_val, box_val.pending_srv_clear_carried_pid)
+    {
+        return true
+    }
+    let i: u64 = 0u64
+    while i < box_val.pending_srv_slot_writes.len() {
+        let pid: u32 = box_val.pending_srv_slot_writes[i].0
+        if ehk_has_pending_debit_for_player(box_val, pid) {
+            return true
+        }
+        i += 1u64
+    }
+    i = 0u64
+    while i < box_val.pending_srv_carried_writes.len() {
+        let pid: u32 = box_val.pending_srv_carried_writes[i].0
+        if ehk_has_pending_debit_for_player(box_val, pid) {
+            return true
+        }
+        i += 1u64
+    }
+    false
 }
 
 priv fn ehk_has_pending_debit_for_player(box_val: EhkLiveBox, pid: u32) -> bool needs { marrow.WorldRead } {
@@ -12481,7 +13122,10 @@ priv fn ehk_flush_pending_player_inv(mut box_val: EhkLiveBox) needs { marrow.Wor
             di += 1u64
         }
     }
-    ehk_flush_pending_world_drops(mut box_val)
+    ehk_prune_pending_debit_targets(mut box_val)
+    if !ehk_any_pending_debit(box_val) {
+        ehk_flush_pending_world_drops(mut box_val)
+    }
 }
 
 priv fn ehk_refund_carried_on_close(
@@ -12490,13 +13134,13 @@ priv fn ehk_refund_carried_on_close(
     sess_opt: Option<EioActiveSessionRecord>,
 ) needs { marrow.WorldRead, marrow.WorldWrite } {
     let carried: storage.SlotStack = box_val.live.host.base.container.carried
-    if storage.SlotStack.is_empty(carried) {
-        return
+    if !storage.SlotStack.is_empty(carried) {
+        box_val.live.host.base.container.carried = storage.SlotStack.empty()
+        // Cancel the pending cursor write for this just-closed stack only (never a newer screen's).
+        ehk_remove_pending_carried_write(mut box_val.pending_srv_carried_writes, pid)
+        let _: bool = ehk_refund_stack_on_close_ex(mut box_val, pid, carried, sess_opt, true)
     }
-    box_val.live.host.base.container.carried = storage.SlotStack.empty()
-    // Cancel the pending cursor write for this just-closed stack only (never a newer screen's).
-    ehk_remove_pending_carried_write(mut box_val.pending_srv_carried_writes, pid)
-    let _: bool = ehk_refund_stack_on_close_ex(mut box_val, pid, carried, sess_opt, true)
+    ehk_refund_unbacked_slots_on_close(mut box_val, pid, sess_opt)
 }
 
 priv fn ehk_refund_stack_on_close(
@@ -12600,7 +13244,9 @@ priv fn ehk_refund_stack_on_close_inner(
     }
     // Defer until earlier failed slot writes for `pid` drain so the refund cannot merge
     // onto stale host slots or be overwritten by a deferred slot write.
-    if ehk_has_pending_slot_write_for_player(box_val.pending_srv_slot_writes.view_of(), pid) {
+    if ehk_has_pending_slot_write_for_player(box_val.pending_srv_slot_writes.view_of(), pid)
+        || (!needs_cursor_clear && ehk_has_pending_debit_for_player(box_val, pid))
+    {
         box_val.pending_srv_refunds.push(EhkPendingRefund {
             pid: pid, stack: carried, sess_opt: sess_opt, needs_cursor_clear: needs_cursor_clear,
         })
@@ -12789,8 +13435,10 @@ priv fn ehk_finalize_player_leave(
             i += 1u64
         }
     }
-    // Cancel any queued GUI drops (such as `Q`) still backed by an un-applied slot debit.
+    // Cancel any queued GUI drops (such as `Q`) or deferred break drops still backed by an un-applied debit.
     ehk_net_pending_drops_against_debits(mut box_val, depart_pid, mut ledger)
+    ehk_net_pending_world_drops_against_debits(mut box_val, mut ledger)
+    ehk_rollback_unpaid_block_inserts(mut box_val, depart_pid, mut ledger)
     // If a departing player (online, or offline with every evicted entry carrying a verified
     // baseline) had a debit succeed and the paired slot credit fail, drop the net un-applied
     // credit so items are not voided.
@@ -12917,7 +13565,7 @@ priv fn ehk_on_shutdown_body(mut box_val: EhkLiveBox, sess_opt: Option<EioActive
                 box_val.live.dirty = true
             }
             let ext_within_limits: bool = ehk_ext_machines_within_limits(box_val.ext)
-            if ext_within_limits && ehk_ext_reclaim_all(mut box_val.ext) {
+            if ext_within_limits && ehk_ext_reclaim_all(mut box_val.ext, mut box_val.live.state.raw_item_hashes) {
                 box_val.live.dirty = true
             }
             if ext_within_limits && box_val.pending_reclaim.len() > 0u64 && ehk_drain_pending_reclaim(mut box_val, false) {
@@ -13341,6 +13989,7 @@ priv fn ehk_on_server_tick_body(mut box_val: EhkLiveBox, host_tick: u64) -> u64 
     if open_pos is .Some(op) {
         ehk_portbus_reclaim_at(mut box_val, op.0, op.1, op.2, op.3)
     }
+    ehk_refresh_open_ext_session_slots(mut box_val)
 
     if box_val.live.host.darksteel_toggles.len() > 0u64 {
         let nv_hash: u64 = content.id_hash_full("minecraft:night_vision")
@@ -13635,6 +14284,12 @@ priv fn ehk_on_hud_2d_body(mut box_val: EhkLiveBox, sess: EioActiveSessionRecord
         if vp_h >= 2_147_483_520.0f32 { 2_147_483_520i32 } else { vp_h.to_i32() }
     } else { 0i32 }
 
+    if sess.screen_id >= EIO_TOTAL_SCREEN_COUNT && eio_live_active_screen_id(box_val.live.host).is_some() {
+        let prev_rpid: u32 = ehk_container_refund_pid(box_val, .Some(sess))
+        let _: (bool, [storage.SlotStack; 36]) = ehk_prepare_container_replace(mut box_val, prev_rpid, .Some(sess))
+        eio_live_close_screen(mut box_val.live.host, mut box_val.live.state, false)
+    }
+
     if sess.screen_id == EIO_SCREEN_STONEWORKS_FACTORY {
         let .Some(sw_idx) = ehk_stoneworks_index_at(box_val, sess.dim, sess.x, sess.y, sess.z) else {
             ehk_clear_active_session()
@@ -13758,6 +14413,7 @@ priv fn ehk_on_hud_2d_body(mut box_val: EhkLiveBox, sess: EioActiveSessionRecord
         }
         if action is .SlotClick { .. } && changed {
             box_val.pending_srv_inv_write_pid = sync_pid
+            ehk_note_pending_debit_target(mut box_val.pending_debit_targets, sync_pid, sess.dim, sess.x, sess.y, sess.z)
         }
         match action {
             .OpenJeiCategory { category_hash } => {
@@ -13850,16 +14506,31 @@ pub fn on_player_leave() -> bool needs { marrow.Core, marrow.WorldRead, marrow.W
             if matches_sess && sess_opt is .Some(sess) {
                 ehk_on_player_leave_body(mut sl[0u64], sess, leave_pid)
             } else {
-                ehk_flush_pending_player_inv(mut sl[0u64])
-                if leave_pid != 0u64 && leave_pid <= std.u32.MAX.to_u64() {
-                    ehk_finalize_player_leave(mut sl[0u64], leave_pid.to_u32(), .None)
-                }
+                ehk_on_player_leave_unmatched(mut sl[0u64], leave_pid)
             }
         }
         .Busy => {}
         .Missing => {}
     }
     matches_sess
+}
+
+priv fn ehk_on_player_leave_unmatched(mut box_val: EhkLiveBox, leave_pid: u64) needs { marrow.WorldRead, marrow.WorldWrite } {
+    ehk_flush_pending_player_inv(mut box_val)
+    let host_pid: u64 = box_val.live.host.base.player_id
+    if eio_live_active_screen_id(box_val.live.host).is_some()
+        && (leave_pid == 0u64 || host_pid == leave_pid)
+    {
+        let rpid: u32 = ehk_container_refund_pid(box_val, .None)
+        ehk_refund_carried_on_close(mut box_val, rpid, .None)
+        eio_live_close_screen(mut box_val.live.host, mut box_val.live.state, false)
+        box_val.sess_synced = false
+        box_val.host_screen_seen_open = false
+        EioGuiSdkState.reset_for_screen(mut box_val.gui_sdk)
+    }
+    if leave_pid != 0u64 && leave_pid <= std.u32.MAX.to_u64() {
+        ehk_finalize_player_leave(mut box_val, leave_pid.to_u32(), .None)
+    }
 }
 
 priv fn ehk_on_player_leave_body(mut box_val: EhkLiveBox, sess: EioActiveSessionRecord, leave_pid: u64) needs { marrow.WorldRead, marrow.WorldWrite } {
@@ -14003,6 +14674,13 @@ priv fn ehk_on_net_c2s_body(mut box_val: EhkLiveBox, ch: u64, mut buf: [u8; 152]
         )
         if xfers > 0u32 || ghosts > 0u32 {
             let _: u32 = ehk_write_player_inv_with_components(mut box_val, sync_pid)
+            if xfers > 0u32 && ehk_has_pending_debit_for_player(box_val, sync_pid) {
+                let cd: i32 = box_val.live.host.base.container.dim
+                let cx: i32 = box_val.live.host.base.container.bx
+                let cy: i32 = box_val.live.host.base.container.by
+                let cz: i32 = box_val.live.host.base.container.bz
+                ehk_note_pending_debit_target(mut box_val.pending_debit_targets, sync_pid, cd, cx, cy, cz)
+            }
             accepted += xfers + ghosts
             any_changed = true
         }
@@ -14426,6 +15104,7 @@ priv fn ehk_block_break_step() -> (bool, u32) needs { marrow.Core, marrow.WorldR
     let ev = ev_pair.0
     let from_live = ev_pair.1
     let creative: bool = from_live && (live_flags & EHK_EV_FLAG_CREATIVE) != 0u32
+    let committed: bool = from_live && (live_flags & EHK_EV_FLAG_COMMITTED) != 0u32
     match ehk_acquire_live_box() {
         .Busy => (false, 0u32),
         .Missing => (false, 0u32),
@@ -14433,14 +15112,26 @@ priv fn ehk_block_break_step() -> (bool, u32) needs { marrow.Core, marrow.WorldR
             let bx: std.Box<EhkLiveBox> = move slot
             defer ehk_release_live_box(handle, persisted, move bx)
             let sl: [EhkLiveBox] = std.Box.view_of_mut<EhkLiveBox>(mut bx)
-            ehk_block_break_step_body(mut sl[0u64], ev, from_live, creative)
+            let res: (bool, u32) = ehk_block_break_step_body(mut sl[0u64], ev, from_live, creative, committed)
+            sl[0u64].defer_world_drops = false
+            res
         }
     }
 }
 
-priv fn ehk_block_break_step_body(mut box_val: EhkLiveBox, ev: EioBlockEvent, from_live: bool, creative: bool) -> (bool, u32) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+priv fn ehk_block_break_step_body(mut box_val: EhkLiveBox, ev: EioBlockEvent, from_live: bool, creative: bool, committed: bool) -> (bool, u32) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
     if !ehk_ensure_world_hydrated(mut box_val) || !box_val.has_world {
         return (false, 0u32)
+    }
+    // Always flush queued GUI slot/cursor writes before dropping block contents, even when the
+    // player already closed the screen (for example via Escape) earlier in the same tick.
+    ehk_flush_pending_player_inv(mut box_val)
+    if !creative && ehk_any_pending_debit(box_val) {
+        if from_live && !committed {
+            marrow.Core.cancel_event()
+            return (false, wire.OUT_CANCEL_EVENT)
+        }
+        box_val.defer_world_drops = true
     }
     let broke: bool = false
     let dp: world_pool.DimPos = world_pool.DimPos.new(ev.dim, ev.x, ev.y, ev.z)
@@ -14573,8 +15264,9 @@ priv fn ehk_block_break_step_body(mut box_val: EhkLiveBox, ev: EioBlockEvent, fr
         if lh != 0u64 && la > 0i64 {
             let lk: marrow.PortEndpointKey = marrow.port_endpoint_key(ev.dim, ev.x, ev.y, ev.z, mesh.FACE_NONE, marrow.PORT_DOMAIN_ITEM)
             let got_l: i64 = ehk_port_owner_take_amt(lk, lh, lm, la, la)
-            if !creative {
-                let _: bool = ehk_drop_stack_queued(mut box_val, ev.dim, ev.x, ev.y, ev.z, ehk_rk_from_port(lh, lm).bits, got_l)
+            if !creative && lm != EHK_META_ID_INVALID {
+                let ldk: u64 = ehk_port_drop_key_bits(box_val.live.state.raw_item_hashes, lh, lm)
+                let _: bool = ehk_drop_stack_queued(mut box_val, ev.dim, ev.x, ev.y, ev.z, ldk, got_l)
             }
         }
         let _: u64 = stoneworks_unregister_ports(ev.dim, ev.x, ev.y, ev.z)
@@ -14908,10 +15600,11 @@ priv fn ehk_on_block_interact_body(mut box_val: EhkLiveBox, ev: EioBlockEvent, f
     let prev_was_active_core: bool = ehk_is_active_core_session_for(box_val, prev_sess_opt, pid)
     let prev_snap: (bool, [storage.SlotStack; 36]) = if can_reach {
         let prev_rpid: u32 = ehk_container_refund_pid(box_val, prev_sess_opt)
+        let prev_ref_len: u64 = box_val.pending_srv_refunds.len()
         let had_carried_or_write: bool = !storage.SlotStack.is_empty(box_val.live.host.base.container.carried)
             || box_val.pending_srv_inv_write_pid != 0u32
         let snap: (bool, [storage.SlotStack; 36]) = ehk_prepare_container_replace(mut box_val, prev_rpid, prev_sess_opt)
-        if had_carried_or_write {
+        if had_carried_or_write || box_val.pending_srv_refunds.len() > prev_ref_len {
             ehk_flush_pending_player_inv(mut box_val)
         }
         snap
@@ -15132,7 +15825,7 @@ priv fn ehk_world_load_teardown_old(mut old_box: EhkLiveBox) -> bool needs { mar
     let had_gpu_handles: bool = ehk_render_cache_has_handles(old_box.render_cache)
     let _: bool = ehk_portbus_reclaim_all(mut old_box, true)
     let _: bool = ehk_stoneworks_reclaim_all(mut old_box)
-    let _: bool = ehk_ext_reclaim_all(mut old_box.ext)
+    let _: bool = ehk_ext_reclaim_all(mut old_box.ext, mut old_box.live.state.raw_item_hashes)
     ehk_unregister_extras_ports(old_box)
     ehk_portbus_unregister_all(mut old_box)
     old_box.pending_reclaim.clear()
@@ -15283,6 +15976,14 @@ priv fn ehk_on_world_save_body(mut box_val: EhkLiveBox) -> bool needs { marrow.C
         return false
     }
     ehk_flush_pending_player_inv(mut box_val)
+    if ehk_has_unbacked_session_items(box_val) {
+        let save_sess_opt: Option<EioActiveSessionRecord> = ehk_read_active_session()
+        let save_rpid: u32 = ehk_container_refund_pid(box_val, save_sess_opt)
+        ehk_refund_unbacked_slots_on_close(mut box_val, save_rpid, save_sess_opt)
+        if box_val.sess_synced && eio_live_active_screen_id(box_val.live.host).is_some() {
+            ehk_refresh_container_effective_inv(mut box_val, save_rpid)
+        }
+    }
     let had_staged: bool = false
     let si: u64 = 0u64
     while si < box_val.port_eps.len() {
@@ -15299,9 +16000,10 @@ priv fn ehk_on_world_save_body(mut box_val: EhkLiveBox) -> bool needs { marrow.C
     if sw_reclaimed {
         box_val.live.dirty = true
     }
-    if ehk_ext_reclaim_all(mut box_val.ext) {
+    if ehk_ext_reclaim_all(mut box_val.ext, mut box_val.live.state.raw_item_hashes) {
         box_val.live.dirty = true
     }
+    ehk_refresh_open_ext_session_slots(mut box_val)
     if box_val.pending_reclaim.len() > 0u64 && ehk_drain_pending_reclaim(mut box_val, false) {
         box_val.live.dirty = true
     }
@@ -15588,6 +16290,10 @@ priv fn ehk_handle_live_item_action_body(mut box_val: EhkLiveBox, ev: marrow.Eve
             }
             if eio_machine_index_at(box_val.live.state, ev.dim, ev.x, ev.y, ev.z) is .Some(midx) {
                 if sneaking {
+                    ehk_flush_pending_player_inv(mut box_val)
+                    if !creative && ehk_any_pending_debit(box_val) {
+                        return DS_ACTION_PASS
+                    }
                     ehk_portbus_reclaim_at(mut box_val, ev.dim, ev.x, ev.y, ev.z)
                     let stored_fe: i64 = match eio_machine_index_at(box_val.live.state, ev.dim, ev.x, ev.y, ev.z) {
                         .Some(cur_m) => box_val.live.state.world.machines.energy[cur_m],

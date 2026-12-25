@@ -621,6 +621,163 @@ pub fn eio_register_raw_item_hash(mut map: Map<u64, u64>, raw_hash: u64) {
     }
 }
 
+/// Records a static (built-in or `.clot` `MCNT`) item hash in `map` and marks its folded key
+/// in `seeded` when it owns the binding, so world saves only emit dynamic runtime bindings.
+pub fn eio_register_seeded_raw_item_hash(
+    mut map: Map<u64, u64>,
+    mut seeded: Map<u64, u8>,
+    raw_hash: u64,
+) {
+    if raw_hash == 0u64 {
+        return
+    }
+    if content.canonical_to_resource_key_bits(content.CanonicalKey.new(content.RES_KIND_ITEM, raw_hash), 0u32) is .Some(folded) {
+        if folded == 0u64 {
+            return
+        }
+        match map.lookup(folded) {
+            .None => {
+                map.insert(folded, raw_hash)
+                seeded.insert(folded, 1u8)
+            },
+            .Some(existing) => {
+                if existing == raw_hash && seeded.lookup(folded).is_none() {
+                    seeded.insert(folded, 1u8)
+                }
+            },
+        }
+    }
+}
+
+/// Marks built-in Ender IO and vanilla item hashes in `map` and `seeded` without overwriting
+/// any dynamic binding already restored from a world save.
+pub fn eio_seed_known_item_hashes_tracked(
+    mut map: Map<u64, u64>,
+    mut seeded: Map<u64, u8>,
+) {
+    if map.lookup(ERL_RAW_HASH_SEEDED_KEY).is_some() && seeded.lookup(ERL_RAW_HASH_SEEDED_KEY).is_some() {
+        return
+    }
+    let id: u32 = 1u32
+    while id <= 1000u32 {
+        if eio_item_canonical_from_id(id) is .Some(ck) {
+            eio_register_seeded_raw_item_hash(mut map, mut seeded, ck.id_hash)
+        }
+        id += 1u32
+    }
+    let mid: u32 = 5000u32
+    while mid <= 5030u32 {
+        if eio_item_canonical_from_id(mid) is .Some(ck) {
+            eio_register_seeded_raw_item_hash(mut map, mut seeded, ck.id_hash)
+        }
+        mid += 1u32
+    }
+    let mc_extra: [str; 24] = erl_extra_known_mc_items()
+    let i: u64 = 0u64
+    while i < mc_extra.len() {
+        eio_register_seeded_raw_item_hash(mut map, mut seeded, content.id_hash(content.CANONICAL_DEFAULT_NS, mc_extra[i]))
+        i += 1u64
+    }
+    let eio_extra: [str; 12] = erl_extra_known_eio_items()
+    let j: u64 = 0u64
+    while j < eio_extra.len() {
+        eio_register_seeded_raw_item_hash(mut map, mut seeded, content.id_hash(EIO_MOD_ID, eio_extra[j]))
+        j += 1u64
+    }
+    map.insert(ERL_RAW_HASH_SEEDED_KEY, 1u64)
+    seeded.insert(ERL_RAW_HASH_SEEDED_KEY, 1u8)
+}
+
+/// Copies all folded-base -> raw 64-bit `xxh64` entries from `src` into `dst` without
+/// overwriting existing entries, marking entries owned by `src` in `seeded`.
+pub fn eio_merge_seeded_raw_resource_hashes(
+    mut dst: Map<u64, u64>,
+    mut seeded: Map<u64, u8>,
+    src: Map<u64, u64>,
+) {
+    let keys: [u64] = src.keys_view()
+    let i: u64 = 0u64
+    while i < keys.len() {
+        let k: u64 = keys[i]
+        if k != ERL_RAW_HASH_SEEDED_KEY {
+            if src.lookup(k) is .Some(v) && v != 0u64 {
+                match dst.lookup(k) {
+                    .None => {
+                        dst.insert(k, v)
+                        seeded.insert(k, 1u8)
+                    },
+                    .Some(existing) => {
+                        if existing == v && seeded.lookup(k).is_none() {
+                            seeded.insert(k, 1u8)
+                        }
+                    },
+                }
+            }
+        }
+        i += 1u64
+    }
+}
+
+/// Returns `true` when `(bits, meta_id)` can be folded into a 28-bit `.Item` `ResourceKey`
+/// without colliding with a different 64-bit canonical item hash already bound in `raw_hashes`.
+pub fn eio_can_fold_raw_item_hash(
+    raw_hashes: Map<u64, u64>,
+    bits: u64,
+    meta_id: u32,
+) -> bool {
+    if bits == 0u64 {
+        return true
+    }
+    if !eio_is_raw_canonical_hash(raw_hashes, content.RES_KIND_ITEM, bits, meta_id) {
+        return true
+    }
+    let .Some(folded) = content.canonical_to_resource_key_bits(content.CanonicalKey.new(content.RES_KIND_ITEM, bits), 0u32) else {
+        return false
+    }
+    if folded == 0u64 {
+        return false
+    }
+    match raw_hashes.lookup(folded) {
+        .Some(existing) => existing == bits,
+        .None => {
+            if raw_hashes.lookup(ERL_RAW_HASH_SEEDED_KEY).is_none() {
+                let builtin: u64 = eio_lookup_builtin_raw_item_hash(folded)
+                if builtin != 0u64 && builtin != bits {
+                    return false
+                }
+            }
+            true
+        },
+    }
+}
+
+/// Non-mutating counterpart to `eio_raw_item_hash_to_rkey` that folds `(bits, meta_id)` without
+/// claiming a new `id28` binding, returning `.None` when `bits` collides with an existing binding.
+pub fn eio_peek_raw_item_hash_to_rkey(
+    raw_hashes: Map<u64, u64>,
+    bits: u64,
+    meta_id: u32,
+) -> Option<resource.ResourceKey> {
+    if bits == 0u64 {
+        return .Some(resource.key_from_bits(0u64))
+    }
+    if eio_is_raw_canonical_hash(raw_hashes, content.RES_KIND_ITEM, bits, meta_id) {
+        if !eio_can_fold_raw_item_hash(raw_hashes, bits, meta_id) {
+            return .None
+        }
+        match content.canonical_to_resource_key_bits(content.CanonicalKey.new(content.RES_KIND_ITEM, bits), meta_id) {
+            .Some(packed) => return .Some(resource.key_from_bits(packed)),
+            .None => return .None,
+        }
+    }
+    let rk: resource.ResourceKey = resource.key_from_bits(bits)
+    if meta_id != 0u32 && resource.key_meta_hash(rk) == 0u32 {
+        .Some(resource.key_with_meta(rk, meta_id))
+    } else {
+        .Some(rk)
+    }
+}
+
 /// Records a folded `RES_KIND_FLUID` base key -> canonical 64-bit `xxh64` hash mapping in `map`.
 pub fn eio_register_raw_fluid_hash(mut map: Map<u64, u64>, raw_hash: u64) {
     if raw_hash == 0u64 {
@@ -810,6 +967,11 @@ pub fn eio_item_bits_to_host_hash(raw_hashes: Map<u64, u64>, bits: u64) -> u64 {
     if resource.key_kind_raw(rk) != resource.kind_to_u8(.Item) {
         return bits
     }
+    if content.canonical_to_resource_key_bits(content.CanonicalKey.new(content.RES_KIND_ITEM, bits), 0u32) is .Some(folded) {
+        if folded != 0u64 && raw_hashes.lookup(folded) == .Some(bits) {
+            return bits
+        }
+    }
     let base: u64 = resource.key_base(rk).bits
     if base == 0u64 {
         return bits
@@ -851,14 +1013,16 @@ pub fn eio_rstack_to_slot_norm(
     if resource.stack_is_empty(stk) {
         storage.SlotStack.empty()
     } else {
-        let cnt: i32 = if stk.amount > max_stack.to_i64() { max_stack } else { stk.amount.to_i32() }
+        let cnt: i32 = if stk.amount > 2_147_483_647i64 { 2_147_483_647i32 } else { stk.amount.to_i32() }
+        let base_max: i32 = if max_stack > 0i32 { max_stack } else { 64i32 }
+        let eff_max: i32 = if cnt > base_max { cnt } else { base_max }
         let host_h: u64 = eio_item_bits_to_host_hash(raw_hashes, stk.key.bits)
         let meta: u32 = if resource.key_kind_raw(stk.key) <= resource.kind_to_u8(.Experience) {
             resource.key_meta_hash(stk.key)
         } else {
             0u32
         }
-        storage.SlotStack.new(host_h, cnt, max_stack, meta)
+        storage.SlotStack.new(host_h, cnt, eff_max, meta)
     }
 }
 

@@ -46,6 +46,11 @@ pub const EIO_FLUID_BUCKET_COUNT: u32 = EIO_FLUID_COUNT
 /// Number of vanilla-safe machine `io_overlay` block models emitted (`pull`, `push`, `push_pull`, `disabled`).
 pub const EIO_IO_OVERLAY_MODEL_COUNT: u32 = 4u32
 
+/// Number of sorted English translation entries emitted in `assets/enderio_marrow/lang/en_us.json`
+/// (612 collision-predicate glass variants, 4 named glass aliases, 10 other blocks,
+/// 17 standalone conduits, 14 other standalone items, and 4 creative tab titles).
+pub const EIO_LANG_OVERLAY_KEY_COUNT: u32 = EIO_GLASS_COLLISION_VARIANT_COUNT + 4u32 + 10u32 + 17u32 + 14u32 + EIO_CREATIVE_TAB_COUNT
+
 priv const EPB_MOD_VERSION: str = "0.1.0"
 priv const EPB_SIDE_BOTH: u8 = 2u8
 priv const EPB_ITEM_MODEL_BASE: u32 = 3000u32
@@ -648,13 +653,246 @@ priv fn epb_add_client_item_defs_from_mcnt(mut clot: pack.ClotBuilder, mcnt: [u8
     }
 }
 
-// Non-colliding client lang overlay supplying the 4 creative tab titles and
-// `item.enderio.*_conduit` display names for all 17 Marrow-registered conduit items
-// (upstream `assets/enderio/lang/en_us.json` only defines `itemGroup.enderio.enderio`
-// and `conduit.enderio.*` keys, so a distinct namespace avoids shadowing the upstream
-// file while Minecraft merges all namespace `en_us.json` files together).
-priv const EPB_CONDUIT_LANG_PATH: str = "assets/enderio_marrow/lang/en_us.json"
-priv const EPB_CONDUIT_LANG_EN_US: str = "{\"itemGroup.enderio.main\":\"Ender IO\",\"itemGroup.enderio.machines\":\"Ender IO: Machines\",\"itemGroup.enderio.conduits\":\"Ender IO: Conduits\",\"itemGroup.enderio.gear\":\"Ender IO: Gear\",\"item.enderio.energy_conduit\":\"Energy Conduit\",\"item.enderio.enhanced_energy_conduit\":\"Energetic Energy Conduit\",\"item.enderio.ender_energy_conduit\":\"Vibrant Energy Conduit\",\"item.enderio.fluid_conduit\":\"Fluid Conduit\",\"item.enderio.pressurized_fluid_conduit\":\"Energetic Fluid Conduit\",\"item.enderio.ender_fluid_conduit\":\"Vibrant Fluid Conduit\",\"item.enderio.item_conduit\":\"Item Conduit\",\"item.enderio.enhanced_item_conduit\":\"Energetic Item Conduit\",\"item.enderio.ender_item_conduit\":\"Vibrant Item Conduit\",\"item.enderio.redstone_conduit\":\"Redstone Conduit\",\"item.enderio.chemical_conduit\":\"Chemical Conduit\",\"item.enderio.pressurized_chemical_conduit\":\"Pressurized Chemical Conduit\",\"item.enderio.ender_chemical_conduit\":\"Ender Chemical Conduit\",\"item.enderio.heat_conduit\":\"Heat Conduit\",\"item.enderio.me_conduit\":\"ME Conduit\",\"item.enderio.dense_me_conduit\":\"Dense ME Conduit\",\"item.enderio.rs_conduit\":\"Refined Storage Conduit\"}"
+// Non-colliding client lang overlay supplying every registered block, item, and
+// creative tab translation key absent from upstream `assets/enderio/lang/en_us.json`
+// (pinned at `Team-EnderIO/EnderIO` `f13c8fb2`). Using the `enderio_marrow` namespace
+// avoids shadowing upstream `assets/enderio/lang/en_us.json` on Marrow 0.3.7 while
+// Minecraft merges all namespace `en_us.json` files together. Keep the generated
+// output byte-identical (LF) to `assets/enderio_marrow/lang/en_us.json`, which
+// `marrow fuse` ingests from the mod directory ahead of auto-exported `.clot` assets.
+priv const EPB_LANG_OVERLAY_PATH: str = "assets/enderio_marrow/lang/en_us.json"
+
+priv struct EpbLangEntry {
+    priv key: str
+    priv val: str
+}
+
+priv fn epb_push_lang(mut out: Vec<EpbLangEntry>, key: str, val: str) {
+    out.push(EpbLangEntry { key: key.clone(), val: val.clone() })
+}
+
+@budget(max_heap_allocs: 0)
+priv fn epb_cmp_bytes_lex(a: [u8], b: [u8]) -> Ordering {
+    let lim: u64 = if a.len() < b.len() { a.len() } else { b.len() }
+    let i: u64 = 0u64
+    while i < lim {
+        if a[i] < b[i] {
+            return Ordering.Less
+        }
+        if a[i] > b[i] {
+            return Ordering.Greater
+        }
+        i += 1u64
+    }
+    if a.len() < b.len() {
+        Ordering.Less
+    } else if a.len() > b.len() {
+        Ordering.Greater
+    } else {
+        Ordering.Equal
+    }
+}
+
+priv fn epb_push_json_str(mut out: std.bytes.Bytes, s: str) {
+    let hex: [u8] = "0123456789abcdef"
+    let raw: [u8] = s
+    out.push_byte('"')
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let c: u8 = raw[i]
+        if c == '"' {
+            out.push_str("\\\"")
+        } else if c == '\\' {
+            out.push_str("\\\\")
+        } else if c == 0x08u8 {
+            out.push_str("\\b")
+        } else if c == 0x0Cu8 {
+            out.push_str("\\f")
+        } else if c == '\n' {
+            out.push_str("\\n")
+        } else if c == '\r' {
+            out.push_str("\\r")
+        } else if c == '\t' {
+            out.push_str("\\t")
+        } else if c < 0x20u8 {
+            out.push_str("\\u00")
+            out.push_byte(hex[((c >> 4u8) & 0x0Fu8).to_u64()])
+            out.push_byte(hex[(c & 0x0Fu8).to_u64()])
+        } else {
+            out.push_byte(c)
+        }
+        i += 1u64
+    }
+    out.push_byte('"')
+}
+
+priv fn epb_append_glass_collision_lang(mut out: Vec<EpbLangEntry>) {
+    let bases: [str; 2] = ["clear_glass", "fused_quartz"]
+    let base_titles: [str; 2] = ["Clear Glass", "Fused Quartz"]
+    let lights: [str; 3] = ["", "e", "d"]
+    let light_titles: [str; 3] = ["", "Enlightened", "Dark"]
+    let colls: [str; 6] = ["p", "np", "m", "nm", "a", "na"]
+    let bi: u64 = 0u64
+    while bi < 2u64 {
+        let li: u64 = 0u64
+        while li < 3u64 {
+            let ci: u64 = 0u64
+            while ci < 6u64 {
+                let di: u64 = 0u64
+                while di < 17u64 {
+                    let kb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(48u64)
+                    kb.push_str("block.enderio.")
+                    kb.push_str(bases[bi])
+                    kb.push_byte('_')
+                    kb.push_str(lights[li])
+                    kb.push_str(colls[ci])
+                    if di != 0u64 {
+                        kb.push_byte('_')
+                        kb.push_str(ed_glass_dye_name(di))
+                    }
+                    let vb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(40u64)
+                    if di != 0u64 {
+                        vb.push_str(ed_glass_dye_title(di))
+                        vb.push_byte(' ')
+                    }
+                    if li != 0u64 {
+                        vb.push_str(light_titles[li])
+                        vb.push_byte(' ')
+                    }
+                    vb.push_str(base_titles[bi])
+                    out.push(EpbLangEntry {
+                        key: ed_finish_utf8(move kb)
+                        val: ed_finish_utf8(move vb)
+                    })
+                    di += 1u64
+                }
+                ci += 1u64
+            }
+            li += 1u64
+        }
+        bi += 1u64
+    }
+}
+
+/// Builds the deterministic, sorted, 2-space-indented JSON payload for
+/// `assets/enderio_marrow/lang/en_us.json`, covering all `EIO_LANG_OVERLAY_KEY_COUNT`
+/// registered block, item, and creative tab keys absent from upstream
+/// `assets/enderio/lang/en_us.json` (`Team-EnderIO/EnderIO` `f13c8fb2`).
+pub fn build_enderio_lang_overlay_en_us() -> str {
+    let entries: Vec<EpbLangEntry> = Vec.with_capacity<EpbLangEntry>(EIO_LANG_OVERLAY_KEY_COUNT.to_u64())
+
+    // 4 named glass aliases (upstream defines `clear_glass_e`/`_d` and `fused_quartz_e`/`_d`).
+    epb_push_lang(mut entries, "block.enderio.dark_clear_glass", "Dark Clear Glass")
+    epb_push_lang(mut entries, "block.enderio.dark_fused_quartz", "Dark Fused Quartz")
+    epb_push_lang(mut entries, "block.enderio.enlightened_clear_glass", "Enlightened Clear Glass")
+    epb_push_lang(mut entries, "block.enderio.enlightened_fused_quartz", "Enlightened Fused Quartz")
+
+    // 10 other registered blocks absent from upstream 8.2.12 `en_us.json`.
+    epb_push_lang(mut entries, "block.enderio.advanced_photovoltaic_cell", "Advanced Photovoltaic Cell")
+    epb_push_lang(mut entries, "block.enderio.basic_photovoltaic_cell", "Basic Photovoltaic Cell")
+    epb_push_lang(mut entries, "block.enderio.conduit_bundle", "Conduit Bundle")
+    epb_push_lang(mut entries, "block.enderio.copper_alloy_block", "Copper Alloy Block")
+    epb_push_lang(mut entries, "block.enderio.dimensional_transceiver", "Dimensional Transceiver")
+    epb_push_lang(mut entries, "block.enderio.simple_photovoltaic_cell", "Simple Photovoltaic Cell")
+    epb_push_lang(mut entries, "block.enderio.slice_n_splice", "Slice'N'Splice")
+    epb_push_lang(mut entries, "block.enderio.stoneworks_factory", "Stoneworks Factory")
+    epb_push_lang(mut entries, "block.enderio.vibrant_photovoltaic_cell", "Vibrant Photovoltaic Cell")
+    epb_push_lang(mut entries, "block.enderio.wall_enderman_head", "Enderman Head")
+
+    // 612 collision-predicate clear glass and fused quartz variants.
+    epb_append_glass_collision_lang(mut entries)
+
+    // 17 standalone conduit items (upstream only defines `conduit.enderio.*`).
+    epb_push_lang(mut entries, "item.enderio.chemical_conduit", "Chemical Conduit")
+    epb_push_lang(mut entries, "item.enderio.dense_me_conduit", "Dense ME Conduit")
+    epb_push_lang(mut entries, "item.enderio.ender_chemical_conduit", "Ender Chemical Conduit")
+    epb_push_lang(mut entries, "item.enderio.ender_energy_conduit", "Vibrant Energy Conduit")
+    epb_push_lang(mut entries, "item.enderio.ender_fluid_conduit", "Vibrant Fluid Conduit")
+    epb_push_lang(mut entries, "item.enderio.ender_item_conduit", "Vibrant Item Conduit")
+    epb_push_lang(mut entries, "item.enderio.energy_conduit", "Energy Conduit")
+    epb_push_lang(mut entries, "item.enderio.enhanced_energy_conduit", "Energetic Energy Conduit")
+    epb_push_lang(mut entries, "item.enderio.enhanced_item_conduit", "Energetic Item Conduit")
+    epb_push_lang(mut entries, "item.enderio.fluid_conduit", "Fluid Conduit")
+    epb_push_lang(mut entries, "item.enderio.heat_conduit", "Heat Conduit")
+    epb_push_lang(mut entries, "item.enderio.item_conduit", "Item Conduit")
+    epb_push_lang(mut entries, "item.enderio.me_conduit", "ME Conduit")
+    epb_push_lang(mut entries, "item.enderio.pressurized_chemical_conduit", "Pressurized Chemical Conduit")
+    epb_push_lang(mut entries, "item.enderio.pressurized_fluid_conduit", "Energetic Fluid Conduit")
+    epb_push_lang(mut entries, "item.enderio.redstone_conduit", "Redstone Conduit")
+    epb_push_lang(mut entries, "item.enderio.rs_conduit", "Refined Storage Conduit")
+
+    // 14 other registered standalone items absent from upstream 8.2.12 `en_us.json`.
+    // Dark Steel armor/tool names match upstream Ender IO 1.12 (alongside "The Ender").
+    epb_push_lang(mut entries, "item.enderio.copper_alloy_ingot", "Copper Alloy Ingot")
+    epb_push_lang(mut entries, "item.enderio.copper_alloy_nugget", "Copper Alloy Nugget")
+    epb_push_lang(mut entries, "item.enderio.dark_steel_axe", "Dark Axe")
+    epb_push_lang(mut entries, "item.enderio.dark_steel_boots", "Dark Boots")
+    epb_push_lang(mut entries, "item.enderio.dark_steel_bow", "Dark Bow")
+    epb_push_lang(mut entries, "item.enderio.dark_steel_chestplate", "Dark Plate")
+    epb_push_lang(mut entries, "item.enderio.dark_steel_helmet", "Dark Helm")
+    epb_push_lang(mut entries, "item.enderio.dark_steel_leggings", "Dark Leggings")
+    epb_push_lang(mut entries, "item.enderio.dark_steel_pickaxe", "Dark Pick")
+    epb_push_lang(mut entries, "item.enderio.dark_steel_shears", "Dark Shears")
+    epb_push_lang(mut entries, "item.enderio.empty_soul_vial", "Empty Soul Vial")
+    epb_push_lang(mut entries, "item.enderio.extraction_speed_upgrade", "Extraction Speed Upgrade")
+    epb_push_lang(mut entries, "item.enderio.filled_soul_vial", "Filled Soul Vial")
+    epb_push_lang(mut entries, "item.enderio.flint_grinding_ball", "Flint Grinding Ball")
+
+    // 4 creative tab titles (upstream only defines `itemGroup.enderio.enderio`).
+    epb_push_lang(mut entries, "itemGroup.enderio.conduits", "Ender IO: Conduits")
+    epb_push_lang(mut entries, "itemGroup.enderio.gear", "Ender IO: Gear")
+    epb_push_lang(mut entries, "itemGroup.enderio.machines", "Ender IO: Machines")
+    epb_push_lang(mut entries, "itemGroup.enderio.main", "Ender IO")
+
+    // Deterministic lexicographical sort over entry indices (shell sort, no string moves).
+    let n: u64 = entries.len()
+    let order: Vec<u64> = Vec.with_capacity<u64>(n)
+    let oi: u64 = 0u64
+    while oi < n {
+        order.push(oi)
+        oi += 1u64
+    }
+    let gap: u64 = n / 2u64
+    while gap > 0u64 {
+        let i: u64 = gap
+        while i < n {
+            let cur: u64 = order[i]
+            let j: u64 = i
+            while j >= gap && epb_cmp_bytes_lex(entries[order[j - gap]].key, entries[cur].key) == Ordering.Greater {
+                let prev: u64 = order[j - gap]
+                order[j] = prev
+                j -= gap
+            }
+            order[j] = cur
+            i += 1u64
+        }
+        gap = gap / 2u64
+    }
+
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n * 68u64)
+    out.push_str("{\n")
+    let k: u64 = 0u64
+    let wrote: bool = false
+    while k < n {
+        let idx: u64 = order[k]
+        if k == 0u64 || epb_cmp_bytes_lex(entries[order[k - 1u64]].key, entries[idx].key) != Ordering.Equal {
+            if wrote {
+                out.push_str(",\n")
+            }
+            out.push_str("  ")
+            epb_push_json_str(mut out, entries[idx].key)
+            out.push_str(": ")
+            epb_push_json_str(mut out, entries[idx].val)
+            wrote = true
+        }
+        k += 1u64
+    }
+    if wrote {
+        out.push_byte('\n')
+    }
+    out.push_str("}\n")
+    ed_finish_utf8(move out)
+}
 
 priv fn epb_build_mcnt_clot_builder(mcnt_view: [u8]) -> pack.ClotBuilder {
     let clot: pack.ClotBuilder = pack.ClotBuilder.new()
@@ -667,7 +905,8 @@ priv fn epb_build_mcnt_clot_builder(mcnt_view: [u8]) -> pack.ClotBuilder {
     clot.set_topo_order(topo)
 
     clot.add_asset("pack.mcmeta", EPB_PACK_MCMETA)
-    clot.add_asset(EPB_CONDUIT_LANG_PATH, EPB_CONDUIT_LANG_EN_US)
+    let lang_overlay: str = build_enderio_lang_overlay_en_us()
+    clot.add_asset(EPB_LANG_OVERLAY_PATH, lang_overlay)
     epb_add_machine_blockstates(mut clot)
     epb_add_conduit_and_model_overrides(mut clot)
     epb_add_missing_companion_models(mut clot)
@@ -714,8 +953,11 @@ priv fn epb_add_sound_pack_assets(mut clot: pack.ClotBuilder) {
 /// Zero upstream textures, `.ogg` files, or `assets/enderio/lang/en_us.json` files are
 /// included so the mounted `enderio_assets.clot` continues supplying all real Unlicense/CC0
 /// PNGs and upstream localization without shadowing. A non-colliding
-/// `assets/enderio_marrow/lang/en_us.json` overlay supplies the 17 standalone
-/// `item.enderio.*_conduit` display names absent from upstream `assets/enderio/lang/en_us.json`.
+/// `assets/enderio_marrow/lang/en_us.json` overlay supplies the `EIO_LANG_OVERLAY_KEY_COUNT`
+/// registered block, item, and creative tab display names absent from upstream
+/// `assets/enderio/lang/en_us.json` (including all 612 collision-predicate glass variants,
+/// 4 named glass aliases, 10 other blocks, 17 standalone conduits, 14 other standalone items,
+/// and 4 creative tab titles).
 pub fn build_enderio_mcnt_clot() -> Vec<u8> {
     let mcnt: Vec<u8> = build_enderio_extended_content_pack()
     let clot: pack.ClotBuilder = epb_build_mcnt_clot_builder(mcnt.view_of())

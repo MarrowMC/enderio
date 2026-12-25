@@ -2636,9 +2636,7 @@ priv fn egs_render_conduit(
                 if bundle_has_type(pb, egs_tab_to_cond_type(pt)) {
                     tab = pt
                     ui_st.conduit_tab = pt
-                    if pt < EIO_GUI_TAB_COUNT {
-                        st.conduit_view.active_tab = pt
-                    }
+                    st.conduit_view.active_tab = pt
                     break
                 }
                 pt += 1u8
@@ -3916,7 +3914,12 @@ pub fn eio_gui_sdk_render_live(
     let act: EioGuiSdkAction = if sid == EIO_SCREEN_ALLOY_SMELTER {
         egs_render_alloy(th, dark, st, host.base.container, ui_st, dim, bx, by, bz, ox, oy)
     } else if sid == EIO_SCREEN_CONDUIT {
-        egs_render_conduit(th, dark, mut st, host.base.container, mut ui_st, dim, bx, by, bz, ox, oy)
+        let prev_ctab: u8 = st.conduit_view.active_tab
+        let cact: EioGuiSdkAction = egs_render_conduit(th, dark, mut st, host.base.container, mut ui_st, dim, bx, by, bz, ox, oy)
+        if st.conduit_view.active_tab != prev_ctab {
+            eio_pull_session_from_state(st, EIO_SCREEN_CONDUIT, mut host.base.container)
+        }
+        cact
     } else if sid == EIO_SCREEN_SAG_MILL {
         egs_render_sag_mill(th, dark, st, host.base.container, ui_st, dim, bx, by, bz, ox, oy)
     } else if sid == EIO_SCREEN_CAPACITOR_BANK {
@@ -4309,8 +4312,9 @@ pub fn eio_gui_sdk_apply_action(
                 ui_st.conduit_tab = tab
                 ui_st.conduit_tab_picked = true
                 ui_st.conduit_color_picker = 0u8
-                if tab < EIO_GUI_TAB_COUNT {
-                    st.conduit_view.active_tab = tab
+                st.conduit_view.active_tab = tab
+                if sid == EIO_SCREEN_CONDUIT {
+                    eio_pull_session_from_state(st, EIO_SCREEN_CONDUIT, mut host.base.container)
                 }
             }
             false
@@ -4319,6 +4323,9 @@ pub fn eio_gui_sdk_apply_action(
             if face < FACE_COUNT {
                 st.conduit_view.selected_face = face
                 ui_st.conduit_color_picker = 0u8
+                if sid == EIO_SCREEN_CONDUIT {
+                    eio_pull_session_from_state(st, EIO_SCREEN_CONDUIT, mut host.base.container)
+                }
             }
             false
         },

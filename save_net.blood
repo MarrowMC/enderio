@@ -1198,6 +1198,10 @@ pub fn decode_eio_mod_save_bounded(
         tx_view: move tx_view,
         raw_item_hashes: Map.new<u64, u64>(),
         seeded_raw_item_keys: Map.new<u64, u8>(),
+        obelisk_slots: Vec.new<EioObeliskSlotsEntry>(),
+        conduit_filter_items: Vec.new<EioConduitFilterSlotEntry>(),
+        hopper_caps: Vec.new<EioPosSlotEntry>(),
+        pending_wrench_drops: Vec.new<(u64, i32)>(),
     }
     esn_restore_hopper_spatial(mut st)
     eio_sync_spatial(mut st)
@@ -1233,7 +1237,12 @@ priv const ESN_MTLV_CREATIVE_POWER: u16 = 23u16
 priv const ESN_MTLV_STONEWORKS: u16 = 24u16
 priv const ESN_MTLV_VACUUM_STORAGE: u16 = 25u16
 priv const ESN_MTLV_RAW_ITEM_HASHES: u16 = 26u16
+priv const ESN_MTLV_OBELISK_SLOTS: u16 = 27u16
+priv const ESN_MTLV_CONDUIT_FILTER_ITEMS: u16 = 28u16
+priv const ESN_MTLV_HOPPER_CAPS: u16 = 29u16
 priv const ESN_MAX_RAW_ITEM_HASHES: u64 = 65_536u64
+priv const ESN_MAX_AUX_ENTRIES: u64 = 65_536u64
+priv const ESN_META_ID_INVALID: u32 = 0xFFFF_FFFFu32
 priv const ESN_MAX_EXT_BLOCKS: u64 = 1_048_576u64
 priv const ESN_MAX_COMP_REFCOUNT: u32 = 1_048_576u32
 priv const ESN_COMP_BLOB_HASH: u64 = 0x4549_4F43_4D50_0001u64
@@ -3070,7 +3079,72 @@ pub fn EioWorldExtras.new() -> EioWorldExtras {
     }
 }
 
+priv fn esn_mark_seen_dim_pos(mut seen: Map<i32, Set<u64>>, dim: i32, pos: u64) -> bool {
+    let s: Set<u64> = match seen.remove(dim) {
+        .Some(v) => move v,
+        .None => Set.new<u64>(),
+    }
+    let inserted: bool = s.insert(pos)
+    seen.insert(dim, move s)
+    inserted
+}
+
+priv fn esn_mtlv_write_slot_stack(mut w: save.SaveWriter, tag: u16, stk: storage.SlotStack) {
+    w.begin_nested(tag)
+    w.put_u64(1u16, stk.item_hash)
+    w.put_i64(2u16, stk.count.to_i64())
+    if stk.max_stack > 0i32 && stk.max_stack != 64i32 {
+        w.put_i64(3u16, stk.max_stack.to_i64())
+    }
+    if stk.meta_id != 0u32 {
+        w.put_u32(4u16, stk.meta_id)
+    }
+    w.end_nested()
+}
+
+priv fn esn_mtlv_decode_slot_stack(mut r: save.SaveReader) -> storage.SlotStack fails { save.SaveError } {
+    let ih: u64 = 0u64
+    let cnt: i32 = 0i32
+    let ms: i32 = 64i32
+    let mid: u32 = 0u32
+    let seen: u8 = 0u8
+    while r.next_field() is .Some(f) {
+        if f.tag >= 1u16 && f.tag <= 4u16 {
+            let bit: u8 = 1u8 << f.tag.to_u8()
+            if (seen & bit) != 0u8 { fail save.SaveError.DuplicateKey }
+            seen = seen | bit
+        }
+        if f.tag == 1u16 {
+            let .Some(v) = r.read_u64(f) else { fail save.SaveError.BadHeader }
+            ih = v
+        } else if f.tag == 2u16 {
+            let .Some(v) = r.read_i64(f) else { fail save.SaveError.BadHeader }
+            let .Some(iv) = esn_i64_to_i32(v) else { fail save.SaveError.BadHeader }
+            if iv <= 0i32 { fail save.SaveError.BadHeader }
+            cnt = iv
+        } else if f.tag == 3u16 {
+            let .Some(v) = r.read_i64(f) else { fail save.SaveError.BadHeader }
+            let .Some(iv) = esn_i64_to_i32(v) else { fail save.SaveError.BadHeader }
+            if iv <= 0i32 { fail save.SaveError.BadHeader }
+            ms = iv
+        } else if f.tag == 4u16 {
+            let .Some(v) = r.read_u32(f) else { fail save.SaveError.BadHeader }
+            if v == ESN_META_ID_INVALID { fail save.SaveError.BadHeader }
+            mid = v
+        } else {
+            r.skip_field(f)
+        }
+    }
+    if ih == 0u64 || cnt <= 0i32 {
+        fail save.SaveError.BadHeader
+    }
+    storage.SlotStack.new(ih, cnt, ms, mid)
+}
+
 priv fn esn_vacuum_entry_has_items(ent: EioVacuumStorageEntry) -> bool {
+    if !storage.SlotStack.is_empty(ent.filter_slot) && ent.filter_slot.meta_id != ESN_META_ID_INVALID {
+        return true
+    }
     let o: u64 = 0u64
     while o < EIO_VACUUM_OVERFLOW_SLOTS {
         if !resource.stack_is_empty(resource.Inventory.get(ent.overflow, o)) {
@@ -3081,7 +3155,10 @@ priv fn esn_vacuum_entry_has_items(ent: EioVacuumStorageEntry) -> bool {
     false
 }
 
-priv fn esn_mtlv_write_vacuum_storage(mut w: save.SaveWriter, entries: [EioVacuumStorageEntry]) {
+priv fn esn_mtlv_write_vacuum_storage(mut w: save.SaveWriter, entries: [EioVacuumStorageEntry]) fails { save.SaveError } {
+    if entries.len() > ESN_MAX_EXT_INVS {
+        fail save.SaveError.TooLarge
+    }
     let any: bool = false
     let i: u64 = 0u64
     while i < entries.len() {
@@ -3113,6 +3190,10 @@ priv fn esn_mtlv_write_vacuum_storage(mut w: save.SaveWriter, entries: [EioVacuu
                 }
                 o += 1u64
             }
+            let vf: storage.SlotStack = entries[i].filter_slot
+            if !storage.SlotStack.is_empty(vf) && vf.meta_id != ESN_META_ID_INVALID {
+                esn_mtlv_write_slot_stack(mut w, 4u16, vf)
+            }
             w.end_nested()
         }
         i += 1u64
@@ -3122,16 +3203,21 @@ priv fn esn_mtlv_write_vacuum_storage(mut w: save.SaveWriter, entries: [EioVacuu
 
 priv fn esn_mtlv_decode_vacuum_storage(mut r: save.SaveReader) -> Vec<EioVacuumStorageEntry> fails { save.SaveError } {
     let out: Vec<EioVacuumStorageEntry> = Vec.new<EioVacuumStorageEntry>()
+    let seen_pos: Map<i32, Set<u64>> = Map.new<i32, Set<u64>>()
+    let record_count: u64 = 0u64
     while r.next_field() is .Some(f) {
         if f.tag == 1u16 {
-            if out.len() >= ESN_MAX_EXT_INVS {
+            if record_count >= ESN_MAX_EXT_INVS {
                 fail save.SaveError.TooLarge
             }
+            record_count += 1u64
             let .Some(er) = r.read_nested(f) else { fail save.SaveError.BadHeader }
             let dm: i32 = 0i32
             let pos: u64 = 0u64
             let has_dim: bool = false
             let has_pos: bool = false
+            let has_flt: bool = false
+            let flt: storage.SlotStack = storage.SlotStack.empty()
             let slot_mask: u32 = 0u32
             let inv: resource.Inventory = resource.Inventory.new(EIO_VACUUM_OVERFLOW_SLOTS, 64i64)
             while er.next_field() is .Some(ef) {
@@ -3151,7 +3237,13 @@ priv fn esn_mtlv_decode_vacuum_storage(mut r: save.SaveReader) -> Vec<EioVacuumS
                     let sidx: u8 = 255u8
                     let kbits: u64 = 0u64
                     let amt: i64 = 0i64
+                    let sseen: u8 = 0u8
                     while sr.next_field() is .Some(sf) {
+                        if sf.tag >= 1u16 && sf.tag <= 3u16 {
+                            let sbit: u8 = 1u8 << sf.tag.to_u8()
+                            if (sseen & sbit) != 0u8 { fail save.SaveError.DuplicateKey }
+                            sseen = sseen | sbit
+                        }
                         if sf.tag == 1u16 {
                             let .Some(v) = sr.read_u8(sf) else { fail save.SaveError.BadHeader }
                             sidx = v
@@ -3165,7 +3257,14 @@ priv fn esn_mtlv_decode_vacuum_storage(mut r: save.SaveReader) -> Vec<EioVacuumS
                             sr.skip_field(sf)
                         }
                     }
-                    if sidx.to_u64() >= EIO_VACUUM_OVERFLOW_SLOTS || kbits == 0u64 || amt <= 0i64 || amt > 64i64 {
+                    if (sseen & 0x0Eu8) != 0x0Eu8 || sidx.to_u64() >= EIO_VACUUM_OVERFLOW_SLOTS || kbits == 0u64 || amt <= 0i64 || amt > 64i64 {
+                        fail save.SaveError.BadHeader
+                    }
+                    let rk: resource.ResourceKey = resource.key_from_bits(kbits)
+                    if resource.key_kind_raw(rk) != resource.kind_to_u8(.Item)
+                        || resource.key_id(rk) == 0u32
+                        || resource.key_meta_hash(rk) == ESN_META_ID_INVALID
+                    {
                         fail save.SaveError.BadHeader
                     }
                     let bit: u32 = 1u32 << sidx.to_u32()
@@ -3173,7 +3272,12 @@ priv fn esn_mtlv_decode_vacuum_storage(mut r: save.SaveReader) -> Vec<EioVacuumS
                         fail save.SaveError.DuplicateKey
                     }
                     slot_mask = slot_mask | bit
-                    resource.Inventory.set(mut inv, sidx.to_u64(), resource.stack_new(resource.key_from_bits(kbits), amt))
+                    resource.Inventory.set(mut inv, sidx.to_u64(), resource.stack_new(rk, amt))
+                } else if ef.tag == 4u16 {
+                    if has_flt { fail save.SaveError.DuplicateKey }
+                    let .Some(fr) = er.read_nested(ef) else { fail save.SaveError.BadHeader }
+                    flt = esn_mtlv_decode_slot_stack(mut fr)?
+                    has_flt = true
                 } else {
                     er.skip_field(ef)
                 }
@@ -3181,15 +3285,333 @@ priv fn esn_mtlv_decode_vacuum_storage(mut r: save.SaveReader) -> Vec<EioVacuumS
             if !has_dim || !has_pos {
                 fail save.SaveError.BadHeader
             }
-            if eio_find_vacuum_storage(out.view_of(), dm, pos).is_some() {
+            if !esn_mark_seen_dim_pos(mut seen_pos, dm, pos) {
                 fail save.SaveError.DuplicateKey
             }
-            let entry: EioVacuumStorageEntry = EioVacuumStorageEntry {
-                dim: dm,
-                packed_pos: pos,
-                overflow: move inv,
+            if slot_mask != 0u32 || has_flt {
+                out.push(EioVacuumStorageEntry {
+                    dim: dm,
+                    packed_pos: pos,
+                    overflow: move inv,
+                    filter_slot: flt,
+                })
             }
-            out.push(move entry)
+        } else {
+            r.skip_field(f)
+        }
+    }
+    out
+}
+
+priv fn esn_mtlv_write_obelisk_slots(mut w: save.SaveWriter, entries: [EioObeliskSlotsEntry]) fails { save.SaveError } {
+    if entries.len() > ESN_MAX_AUX_ENTRIES {
+        fail save.SaveError.TooLarge
+    }
+    let any_entry: bool = false
+    let i: u64 = 0u64
+    while i < entries.len() && !any_entry {
+        let s: u64 = 0u64
+        while s < EIO_OBELISK_MAX_SLOTS {
+            if !storage.SlotStack.is_empty(entries[i].slots[s]) && entries[i].slots[s].meta_id != ESN_META_ID_INVALID {
+                any_entry = true
+                break
+            }
+            s += 1u64
+        }
+        i += 1u64
+    }
+    if !any_entry {
+        return
+    }
+    w.begin_nested(ESN_MTLV_OBELISK_SLOTS)
+    i = 0u64
+    while i < entries.len() {
+        let e: EioObeliskSlotsEntry = entries[i]
+        let has_slot: bool = false
+        let s: u64 = 0u64
+        while s < EIO_OBELISK_MAX_SLOTS {
+            if !storage.SlotStack.is_empty(e.slots[s]) && e.slots[s].meta_id != ESN_META_ID_INVALID {
+                has_slot = true
+                break
+            }
+            s += 1u64
+        }
+        if has_slot {
+            w.begin_nested(1u16)
+            w.put_i64(1u16, e.dim.to_i64())
+            w.put_u64(2u16, e.packed_pos)
+            s = 0u64
+            while s < EIO_OBELISK_MAX_SLOTS {
+                let stk: storage.SlotStack = e.slots[s]
+                if !storage.SlotStack.is_empty(stk) && stk.meta_id != ESN_META_ID_INVALID {
+                    w.begin_nested(3u16)
+                    w.put_u8(1u16, s.to_u8())
+                    esn_mtlv_write_slot_stack(mut w, 2u16, stk)
+                    w.end_nested()
+                }
+                s += 1u64
+            }
+            w.end_nested()
+        }
+        i += 1u64
+    }
+    w.end_nested()
+}
+
+priv fn esn_mtlv_decode_obelisk_slots(mut r: save.SaveReader) -> Vec<EioObeliskSlotsEntry> fails { save.SaveError } {
+    let out: Vec<EioObeliskSlotsEntry> = Vec.new<EioObeliskSlotsEntry>()
+    let seen_pos: Map<i32, Set<u64>> = Map.new<i32, Set<u64>>()
+    let record_count: u64 = 0u64
+    while r.next_field() is .Some(f) {
+        if f.tag == 1u16 {
+            if record_count >= ESN_MAX_AUX_ENTRIES { fail save.SaveError.TooLarge }
+            record_count += 1u64
+            let .Some(er) = r.read_nested(f) else { fail save.SaveError.BadHeader }
+            let dim: i32 = 0i32
+            let pos: u64 = 0u64
+            let has_dim: bool = false
+            let has_pos: bool = false
+            let slot_mask: u16 = 0u16
+            let slots: [storage.SlotStack; 13] = [storage.SlotStack.empty(); 13]
+            while er.next_field() is .Some(ef) {
+                if ef.tag == 1u16 {
+                    if has_dim { fail save.SaveError.DuplicateKey }
+                    let .Some(v) = er.read_i64(ef) else { fail save.SaveError.BadHeader }
+                    let .Some(iv) = esn_i64_to_i32(v) else { fail save.SaveError.BadHeader }
+                    dim = iv
+                    has_dim = true
+                } else if ef.tag == 2u16 {
+                    if has_pos { fail save.SaveError.DuplicateKey }
+                    let .Some(v) = er.read_u64(ef) else { fail save.SaveError.BadHeader }
+                    pos = v
+                    has_pos = true
+                } else if ef.tag == 3u16 {
+                    let .Some(sr) = er.read_nested(ef) else { fail save.SaveError.BadHeader }
+                    let sidx: u8 = 0xFFu8
+                    let has_stk: bool = false
+                    let stk: storage.SlotStack = storage.SlotStack.empty()
+                    while sr.next_field() is .Some(sf) {
+                        if sf.tag == 1u16 {
+                            if sidx != 0xFFu8 { fail save.SaveError.DuplicateKey }
+                            let .Some(v) = sr.read_u8(sf) else { fail save.SaveError.BadHeader }
+                            if v.to_u64() >= EIO_OBELISK_MAX_SLOTS { fail save.SaveError.BadHeader }
+                            sidx = v
+                        } else if sf.tag == 2u16 {
+                            if has_stk { fail save.SaveError.DuplicateKey }
+                            let .Some(kr) = sr.read_nested(sf) else { fail save.SaveError.BadHeader }
+                            stk = esn_mtlv_decode_slot_stack(mut kr)?
+                            has_stk = true
+                        } else {
+                            sr.skip_field(sf)
+                        }
+                    }
+                    if sidx == 0xFFu8 || !has_stk { fail save.SaveError.BadHeader }
+                    let sbit: u16 = 1u16 << sidx.to_u16()
+                    if (slot_mask & sbit) != 0u16 { fail save.SaveError.DuplicateKey }
+                    slot_mask = slot_mask | sbit
+                    slots[sidx.to_u64()] = stk
+                } else {
+                    er.skip_field(ef)
+                }
+            }
+            if !has_dim || !has_pos { fail save.SaveError.BadHeader }
+            if !esn_mark_seen_dim_pos(mut seen_pos, dim, pos) { fail save.SaveError.DuplicateKey }
+            if slot_mask != 0u16 {
+                out.push(EioObeliskSlotsEntry { dim: dim, packed_pos: pos, slots: slots })
+            }
+        } else {
+            r.skip_field(f)
+        }
+    }
+    out
+}
+
+priv fn esn_mtlv_write_conduit_filter_items(mut w: save.SaveWriter, entries: [EioConduitFilterSlotEntry]) fails { save.SaveError } {
+    if entries.len() > ESN_MAX_AUX_ENTRIES {
+        fail save.SaveError.TooLarge
+    }
+    let any_entry: bool = false
+    let i: u64 = 0u64
+    while i < entries.len() {
+        let e: EioConduitFilterSlotEntry = entries[i]
+        let has_ext: bool = !storage.SlotStack.is_empty(e.extract_filter) && e.extract_filter.meta_id != ESN_META_ID_INVALID
+        let has_ins: bool = !storage.SlotStack.is_empty(e.insert_filter) && e.insert_filter.meta_id != ESN_META_ID_INVALID
+        if (has_ext || has_ins) && e.face < FACE_COUNT && e.cond_type < COND_TYPE_COUNT {
+            any_entry = true
+            break
+        }
+        i += 1u64
+    }
+    if !any_entry {
+        return
+    }
+    w.begin_nested(ESN_MTLV_CONDUIT_FILTER_ITEMS)
+    i = 0u64
+    while i < entries.len() {
+        let e: EioConduitFilterSlotEntry = entries[i]
+        let has_ext: bool = !storage.SlotStack.is_empty(e.extract_filter) && e.extract_filter.meta_id != ESN_META_ID_INVALID
+        let has_ins: bool = !storage.SlotStack.is_empty(e.insert_filter) && e.insert_filter.meta_id != ESN_META_ID_INVALID
+        if (has_ext || has_ins) && e.face < FACE_COUNT && e.cond_type < COND_TYPE_COUNT {
+            w.begin_nested(1u16)
+            w.put_i64(1u16, e.dim.to_i64())
+            w.put_u64(2u16, e.packed_pos)
+            w.put_u8(3u16, e.face)
+            w.put_u8(4u16, e.cond_type)
+            if has_ext {
+                esn_mtlv_write_slot_stack(mut w, 5u16, e.extract_filter)
+            }
+            if has_ins {
+                esn_mtlv_write_slot_stack(mut w, 6u16, e.insert_filter)
+            }
+            w.end_nested()
+        }
+        i += 1u64
+    }
+    w.end_nested()
+}
+
+priv fn esn_mtlv_decode_conduit_filter_items(mut r: save.SaveReader) -> Vec<EioConduitFilterSlotEntry> fails { save.SaveError } {
+    let out: Vec<EioConduitFilterSlotEntry> = Vec.new<EioConduitFilterSlotEntry>()
+    // Bucket key packs `(dim_u32 << 8) | (face << 3) | cond_type` (face < 6, cond_type < 8).
+    let seen_keys: Map<u64, Set<u64>> = Map.new<u64, Set<u64>>()
+    let record_count: u64 = 0u64
+    while r.next_field() is .Some(f) {
+        if f.tag == 1u16 {
+            if record_count >= ESN_MAX_AUX_ENTRIES { fail save.SaveError.TooLarge }
+            record_count += 1u64
+            let .Some(er) = r.read_nested(f) else { fail save.SaveError.BadHeader }
+            let dim: i32 = 0i32
+            let pos: u64 = 0u64
+            let face: u8 = 0xFFu8
+            let ct: u8 = 0xFFu8
+            let ext_s: storage.SlotStack = storage.SlotStack.empty()
+            let ins_s: storage.SlotStack = storage.SlotStack.empty()
+            let seen: u8 = 0u8
+            while er.next_field() is .Some(ef) {
+                if ef.tag >= 1u16 && ef.tag <= 6u16 {
+                    let bit: u8 = 1u8 << ef.tag.to_u8()
+                    if (seen & bit) != 0u8 { fail save.SaveError.DuplicateKey }
+                    seen = seen | bit
+                }
+                if ef.tag == 1u16 {
+                    let .Some(v) = er.read_i64(ef) else { fail save.SaveError.BadHeader }
+                    let .Some(iv) = esn_i64_to_i32(v) else { fail save.SaveError.BadHeader }
+                    dim = iv
+                } else if ef.tag == 2u16 {
+                    let .Some(v) = er.read_u64(ef) else { fail save.SaveError.BadHeader }
+                    pos = v
+                } else if ef.tag == 3u16 {
+                    let .Some(v) = er.read_u8(ef) else { fail save.SaveError.BadHeader }
+                    if v >= FACE_COUNT { fail save.SaveError.BadHeader }
+                    face = v
+                } else if ef.tag == 4u16 {
+                    let .Some(v) = er.read_u8(ef) else { fail save.SaveError.BadHeader }
+                    if v >= COND_TYPE_COUNT { fail save.SaveError.BadHeader }
+                    ct = v
+                } else if ef.tag == 5u16 {
+                    let .Some(sr) = er.read_nested(ef) else { fail save.SaveError.BadHeader }
+                    ext_s = esn_mtlv_decode_slot_stack(mut sr)?
+                } else if ef.tag == 6u16 {
+                    let .Some(sr) = er.read_nested(ef) else { fail save.SaveError.BadHeader }
+                    ins_s = esn_mtlv_decode_slot_stack(mut sr)?
+                } else {
+                    er.skip_field(ef)
+                }
+            }
+            if (seen & 0x1Eu8) != 0x1Eu8 { fail save.SaveError.BadHeader }
+            let bucket: u64 = (dim.to_u32().to_u64() << 8u64) | (face.to_u64() << 3u64) | ct.to_u64()
+            let bs: Set<u64> = match seen_keys.remove(bucket) {
+                .Some(v) => move v,
+                .None => Set.new<u64>(),
+            }
+            let fresh: bool = bs.insert(pos)
+            seen_keys.insert(bucket, move bs)
+            if !fresh { fail save.SaveError.DuplicateKey }
+            if !storage.SlotStack.is_empty(ext_s) || !storage.SlotStack.is_empty(ins_s) {
+                out.push(EioConduitFilterSlotEntry {
+                    dim: dim,
+                    packed_pos: pos,
+                    face: face,
+                    cond_type: ct,
+                    extract_filter: ext_s,
+                    insert_filter: ins_s,
+                })
+            }
+        } else {
+            r.skip_field(f)
+        }
+    }
+    out
+}
+
+priv fn esn_mtlv_write_pos_slots(mut w: save.SaveWriter, tag: u16, entries: [EioPosSlotEntry]) fails { save.SaveError } {
+    if entries.len() > ESN_MAX_AUX_ENTRIES {
+        fail save.SaveError.TooLarge
+    }
+    let any_entry: bool = false
+    let i: u64 = 0u64
+    while i < entries.len() {
+        if !storage.SlotStack.is_empty(entries[i].slot) && entries[i].slot.meta_id != ESN_META_ID_INVALID {
+            any_entry = true
+            break
+        }
+        i += 1u64
+    }
+    if !any_entry {
+        return
+    }
+    w.begin_nested(tag)
+    i = 0u64
+    while i < entries.len() {
+        let e: EioPosSlotEntry = entries[i]
+        if !storage.SlotStack.is_empty(e.slot) && e.slot.meta_id != ESN_META_ID_INVALID {
+            w.begin_nested(1u16)
+            w.put_i64(1u16, e.dim.to_i64())
+            w.put_u64(2u16, e.packed_pos)
+            esn_mtlv_write_slot_stack(mut w, 3u16, e.slot)
+            w.end_nested()
+        }
+        i += 1u64
+    }
+    w.end_nested()
+}
+
+priv fn esn_mtlv_decode_pos_slots(mut r: save.SaveReader) -> Vec<EioPosSlotEntry> fails { save.SaveError } {
+    let out: Vec<EioPosSlotEntry> = Vec.new<EioPosSlotEntry>()
+    let seen_pos: Map<i32, Set<u64>> = Map.new<i32, Set<u64>>()
+    let record_count: u64 = 0u64
+    while r.next_field() is .Some(f) {
+        if f.tag == 1u16 {
+            if record_count >= ESN_MAX_AUX_ENTRIES { fail save.SaveError.TooLarge }
+            record_count += 1u64
+            let .Some(er) = r.read_nested(f) else { fail save.SaveError.BadHeader }
+            let dim: i32 = 0i32
+            let pos: u64 = 0u64
+            let stk: storage.SlotStack = storage.SlotStack.empty()
+            let seen: u8 = 0u8
+            while er.next_field() is .Some(ef) {
+                if ef.tag >= 1u16 && ef.tag <= 3u16 {
+                    let bit: u8 = 1u8 << ef.tag.to_u8()
+                    if (seen & bit) != 0u8 { fail save.SaveError.DuplicateKey }
+                    seen = seen | bit
+                }
+                if ef.tag == 1u16 {
+                    let .Some(v) = er.read_i64(ef) else { fail save.SaveError.BadHeader }
+                    let .Some(iv) = esn_i64_to_i32(v) else { fail save.SaveError.BadHeader }
+                    dim = iv
+                } else if ef.tag == 2u16 {
+                    let .Some(v) = er.read_u64(ef) else { fail save.SaveError.BadHeader }
+                    pos = v
+                } else if ef.tag == 3u16 {
+                    let .Some(sr) = er.read_nested(ef) else { fail save.SaveError.BadHeader }
+                    stk = esn_mtlv_decode_slot_stack(mut sr)?
+                } else {
+                    er.skip_field(ef)
+                }
+            }
+            if (seen & 0x0Eu8) != 0x0Eu8 { fail save.SaveError.BadHeader }
+            if !esn_mark_seen_dim_pos(mut seen_pos, dim, pos) { fail save.SaveError.DuplicateKey }
+            out.push(EioPosSlotEntry { dim: dim, packed_pos: pos, slot: stk })
         } else {
             r.skip_field(f)
         }
@@ -3688,8 +4110,11 @@ pub fn encode_eio_mtlv_with_all_extras(
     }
     esn_mtlv_write_creative_power(mut w, creative_power)
     esn_mtlv_write_stoneworks(mut w, stoneworks_pos, stoneworks)
-    esn_mtlv_write_vacuum_storage(mut w, vacuum_storage)
+    esn_mtlv_write_vacuum_storage(mut w, vacuum_storage)?
     esn_mtlv_write_raw_item_hashes(mut w, st.raw_item_hashes, st.seeded_raw_item_keys)?
+    esn_mtlv_write_obelisk_slots(mut w, st.obelisk_slots.view_of())?
+    esn_mtlv_write_conduit_filter_items(mut w, st.conduit_filter_items.view_of())?
+    esn_mtlv_write_pos_slots(mut w, ESN_MTLV_HOPPER_CAPS, st.hopper_caps.view_of())?
 
     match w.try_finish() {
         .Some(bytes) => move bytes,
@@ -3751,7 +4176,7 @@ pub fn decode_eio_mtlv_with_extras_warnings(
     let cond_field: Option<save.SaveField> = .None
     while r.next_field() is .Some(f) {
         let t: u16 = f.tag
-        if t >= 1u16 && t <= 26u16 {
+        if t >= 1u16 && t <= 29u16 {
             let bit: u32 = 1u32 << t.to_u32()
             if (seen_mask & bit) != 0u32 {
                 fail save.SaveError.DuplicateKey
@@ -3952,6 +4377,15 @@ pub fn decode_eio_mtlv_with_extras_warnings(
         } else if t == ESN_MTLV_RAW_ITEM_HASHES {
             let .Some(rr) = r.read_nested(f) else { fail save.SaveError.BadHeader }
             esn_mtlv_decode_raw_item_hashes(mut rr, mut st.raw_item_hashes)?
+        } else if t == ESN_MTLV_OBELISK_SLOTS {
+            let .Some(osr) = r.read_nested(f) else { fail save.SaveError.BadHeader }
+            st.obelisk_slots = esn_mtlv_decode_obelisk_slots(mut osr)?
+        } else if t == ESN_MTLV_CONDUIT_FILTER_ITEMS {
+            let .Some(cfr) = r.read_nested(f) else { fail save.SaveError.BadHeader }
+            st.conduit_filter_items = esn_mtlv_decode_conduit_filter_items(mut cfr)?
+        } else if t == ESN_MTLV_HOPPER_CAPS {
+            let .Some(hcr) = r.read_nested(f) else { fail save.SaveError.BadHeader }
+            st.hopper_caps = esn_mtlv_decode_pos_slots(mut hcr)?
         } else {
             r.skip_field(f)
         }

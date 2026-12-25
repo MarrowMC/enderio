@@ -2052,6 +2052,12 @@ priv fn elh_sync_conduit_view(mut st: EnderIoModState, bidx: u32, clicked_face: 
     let active_ct: u8 = elh_gui_tab_to_cond_type(st.conduit_view.active_tab)
     st.conduit_view.tier = bundle_get_tier(b, active_ct)
     st.conduit_view.connected_faces = bundle_face_mask(b, active_ct)
+    let active_face: u8 = if st.conduit_view.selected_face < FACE_COUNT { st.conduit_view.selected_face } else { FACE_NORTH }
+    let (ext_s, ins_s): (storage.SlotStack, storage.SlotStack) = eio_get_conduit_filter_slots(
+        st.conduit_filter_items.view_of(), b.dim, b.pos, active_face, active_ct,
+    )
+    st.conduit_view.extract_filter_key = if storage.SlotStack.is_empty(ext_s) { 0u64 } else { ext_s.item_hash }
+    st.conduit_view.insert_filter_key = if storage.SlotStack.is_empty(ins_s) { 0u64 } else { ins_s.item_hash }
 }
 
 // ---------------------------------------------------------------------------
@@ -2273,6 +2279,13 @@ pub fn eio_try_wrench_at(
     let removed: bool = ConduitWorld.remove_conduit(mut st.conduits, dim, pos, ct)
     if !removed {
         return EioInteractOutcome.none()
+    }
+    let flt_drops: Vec<(u64, i32)> = Vec.new<(u64, i32)>()
+    eio_drain_conduit_filter_drops(mut st, dim, pos, .Some(ct), mut flt_drops)
+    let fdi: u64 = 0u64
+    while fdi < flt_drops.len() {
+        st.pending_wrench_drops.push(flt_drops[fdi])
+        fdi += 1u64
     }
 
     match elh_alive_bundle_index(st.conduits, dim, pos) {
@@ -2892,8 +2905,12 @@ pub fn eio_handle_block_interact(
         if elh_alive_bundle_index(st.conduits, dim, pos) is .Some(bidx) {
             st.selected_index = bidx.to_u64()
             elh_sync_conduit_view(mut st, bidx, clicked_face)
-        } else if clicked_face < FACE_COUNT {
-            st.conduit_view.selected_face = clicked_face
+        } else {
+            if clicked_face < FACE_COUNT {
+                st.conduit_view.selected_face = clicked_face
+            }
+            st.conduit_view.extract_filter_key = 0u64
+            st.conduit_view.insert_filter_key = 0u64
         }
         open_screen(mut st, .Conduit)
     } else if sid == EIO_SCREEN_CAPACITOR_BANK {
@@ -2999,15 +3016,7 @@ priv fn elh_obelisk_drop_id(kind: ObeliskKind) -> u32 {
 }
 
 priv fn elh_ball_drop_id(ball: GrindingBall) -> u32 {
-    if ball.max_durability == ELH_BALL_DUR_DARK_STEEL {
-        ID_BALL_DARK_STEEL
-    } else if ball.max_durability == ELH_BALL_DUR_END_STEEL {
-        ID_BALL_END_STEEL
-    } else if ball.max_durability == ELH_BALL_DUR_SOULARIUM {
-        ID_BALL_SOULARIUM
-    } else {
-        ID_BALL_FLINT
-    }
+    eio_grinding_ball_item_id(ball) ?? ID_BALL_FLINT
 }
 
 priv fn elh_facade_drop_id(flags: u8) -> u32 {
@@ -3095,7 +3104,10 @@ priv fn elh_handle_block_break_core(
             t += 1u8
         }
         let _ = EnderIoWorld.unregister_spatial(mut st.world, world_pool.DimPos.new(dim, x, y, z))
+        eio_drain_conduit_filter_drops(mut st, dim, pos, .None, mut drops)
         if is_selected && st.active_screen == .Conduit {
+            st.conduit_view.extract_filter_key = 0u64
+            st.conduit_view.insert_filter_key = 0u64
             close_screen(mut st)
         }
     }
@@ -3158,15 +3170,29 @@ priv fn elh_handle_block_break_core(
         }
     }
 
+    // Drain any orphaned conduit filter entries after the machine row so `drops[0]`
+    // remains the machine block for Yeta Wrench dismantle metadata attachment.
+    eio_drain_conduit_filter_drops(mut st, dim, pos, .None, mut drops)
+
     // 2b. Coordinate-backed capacitor bank member block (BFS split + energy conservation).
     if eio_break_capacitor_bank_at(mut st, dim, x, y, z) is .Some((cb_key, cb_cnt, _)) {
         elh_push_drop_i64(mut drops, cb_key, cb_cnt.to_i64())
     }
 
-    // 3. Standalone spatial/weather obelisk.
+    // 3. Standalone spatial/weather obelisk (block + all stored container slots).
     if elh_find_obelisk(st, dim, x, y, z) is .Some(oi) {
         let kind: ObeliskKind = st.obelisks.obelisks[oi].kind
         elh_push_drop_i64(mut drops, eio_item_key(elh_obelisk_drop_id(kind)).bits, 1i64)
+        if eio_take_obelisk_slots(mut st.obelisk_slots, dim, pos) is .Some(ob_ent) {
+            let os: u64 = 0u64
+            while os < EIO_OBELISK_MAX_SLOTS {
+                let stk: storage.SlotStack = ob_ent.slots[os]
+                if !storage.SlotStack.is_empty(stk) {
+                    elh_push_drop_i64(mut drops, eio_slot_stack_to_drop_key(st.raw_item_hashes, stk), stk.count.to_i64())
+                }
+                os += 1u64
+            }
+        }
         let _: Obelisk = try {
             st.obelisks.obelisks.remove(oi)?
         } catch {
@@ -3183,11 +3209,24 @@ priv fn elh_handle_block_break_core(
             }
             si += 1u64
         }
+    } else if eio_take_obelisk_slots(mut st.obelisk_slots, dim, pos) is .Some(ob_orphan) {
+        let os: u64 = 0u64
+        while os < EIO_OBELISK_MAX_SLOTS {
+            let stk: storage.SlotStack = ob_orphan.slots[os]
+            if !storage.SlotStack.is_empty(stk) {
+                elh_push_drop_i64(mut drops, eio_slot_stack_to_drop_key(st.raw_item_hashes, stk), stk.count.to_i64())
+            }
+            os += 1u64
+        }
     }
 
-    // 3b. Impulse hopper (block + 6 input and 6 output lanes).
+    // 3b. Impulse hopper (block + capacitor + 6 input and 6 output lanes).
     if elh_find_impulse_hopper(st, dim, x, y, z) is .Some(hi) {
         elh_push_drop_i64(mut drops, eio_item_key(ID_BLOCK_IMPULSE_HOPPER).bits, 1i64)
+        let hcap: storage.SlotStack = eio_take_pos_slot(mut st.hopper_caps, dim, pos)
+        if !storage.SlotStack.is_empty(hcap) {
+            elh_push_drop_i64(mut drops, eio_slot_stack_to_drop_key(st.raw_item_hashes, hcap), hcap.count.to_i64())
+        }
         let s: u64 = 0u64
         while s < IMPULSE_HOPPER_SLOTS {
             let in_stk: resource.ResourceStack = resource.Inventory.get(st.obelisks.hoppers[hi].input, s)
@@ -3714,6 +3753,32 @@ priv fn elh_set_slot_if_diff(mut sess: storage.ContainerSession, slot_id: u16, s
     }
 }
 
+priv fn elh_obelisk_session_slot_count(sess: storage.ContainerSession) -> u64 {
+    let n: u64 = 0u64
+    while n < sess.defs.len() && n < EIO_OBELISK_MAX_SLOTS {
+        let dk: storage.SlotKind = sess.defs[n].kind
+        if dk == .PlayerMain || dk == .PlayerHotbar || dk == .GhostFilter {
+            break
+        }
+        n += 1u64
+    }
+    n
+}
+
+priv fn elh_is_firework_rocket(stk: storage.SlotStack) -> bool {
+    if storage.SlotStack.is_empty(stk) {
+        return false
+    }
+    let fw: u64 = content.id_hash("minecraft", "firework_rocket")
+    if stk.item_hash == fw {
+        return true
+    }
+    match eio_item_key_from_hash(fw) {
+        .Some(folded) => stk.item_hash == folded,
+        .None => false,
+    }
+}
+
 priv fn elh_obelisk_kind_for_ext(kind: EioExtScreenKind) -> Option<ObeliskKind> {
     match kind {
         .AttractorObelisk => .Some(.Attractor),
@@ -3923,12 +3988,14 @@ priv fn elh_ext_pull_from_state(
                             )
                             o += 1u64
                         }
+                        elh_set_slot_if_diff(mut sess, VACUUM_CHEST_FILTER_SLOT, host.vacuum_storage[ei].filter_slot)
                     } else {
                         let o: u64 = 0u64
                         while o < EIO_VACUUM_OVERFLOW_SLOTS {
                             elh_set_slot_if_diff(mut sess, (MACHINE_IN_STRIDE + o).to_u16(), storage.SlotStack.empty())
                             o += 1u64
                         }
+                        elh_set_slot_if_diff(mut sess, VACUUM_CHEST_FILTER_SLOT, storage.SlotStack.empty())
                     }
                 }
             }
@@ -4030,6 +4097,8 @@ priv fn elh_ext_pull_from_state(
                 host.impulse_hopper.energy_cap = st.obelisks.hoppers[hi].energy_cap
                 host.impulse_hopper.match_meta = st.obelisks.hoppers[hi].match_meta
                 if sync_slots {
+                    let hpos: u64 = graph.pack_pos(x, y, z)
+                    elh_set_slot_if_diff(mut sess, IH_SLOT_CAPACITOR, eio_get_pos_slot(st.hopper_caps.view_of(), dim, hpos))
                     let s: u64 = 0u64
                     while s < IMPULSE_HOPPER_SLOTS {
                         let su: u16 = s.to_u16()
@@ -4054,6 +4123,22 @@ priv fn elh_ext_pull_from_state(
                 host.obelisk.energy = ob.energy
                 host.obelisk.range = ob.range
                 host.obelisk.active = ob.active
+                if sync_slots {
+                    let opos: u64 = graph.pack_pos(x, y, z)
+                    let scnt: u64 = elh_obelisk_session_slot_count(sess)
+                    let stored: [storage.SlotStack; 13] = match eio_find_obelisk_slots(st.obelisk_slots.view_of(), dim, opos) {
+                        .Some(si) => st.obelisk_slots[si].slots,
+                        .None => [storage.SlotStack.empty(); 13],
+                    }
+                    let s: u64 = 0u64
+                    while s < scnt {
+                        elh_set_slot_if_diff(mut sess, s.to_u16(), stored[s])
+                        s += 1u64
+                    }
+                    if ob.kind == .Weather {
+                        host.obelisk.has_firework = elh_is_firework_rocket(stored[0u64])
+                    }
+                }
             }
         },
         .ConduitFilter => (),
@@ -4171,6 +4256,11 @@ priv fn elh_ext_push_to_state(
             if elh_find_impulse_hopper(st, dim, x, y, z) is .Some(hi) {
                 st.obelisks.hoppers[hi].match_meta = host.impulse_hopper.match_meta
                 if sync_slots {
+                    let hpos: u64 = graph.pack_pos(x, y, z)
+                    if sess.defs.len() > IH_SLOT_CAPACITOR.to_u64() {
+                        let hc: storage.SlotStack = storage.ContainerSession.get_slot(sess, IH_SLOT_CAPACITOR)
+                        eio_set_pos_slot(mut st.hopper_caps, dim, hpos, hc)
+                    }
                     let s: u64 = 0u64
                     while s < IMPULSE_HOPPER_SLOTS {
                         let su: u16 = s.to_u16()
@@ -4190,6 +4280,20 @@ priv fn elh_ext_push_to_state(
             if elh_find_obelisk(st, dim, x, y, z) is .Some(oi) {
                 st.obelisks.obelisks[oi].range = host.obelisk.range
                 st.obelisks.obelisks[oi].active = host.obelisk.active
+                if sync_slots {
+                    let opos: u64 = graph.pack_pos(x, y, z)
+                    let scnt: u64 = elh_obelisk_session_slot_count(sess)
+                    let slots: [storage.SlotStack; 13] = match eio_find_obelisk_slots(st.obelisk_slots.view_of(), dim, opos) {
+                        .Some(si) => st.obelisk_slots[si].slots,
+                        .None => [storage.SlotStack.empty(); 13],
+                    }
+                    let s: u64 = 0u64
+                    while s < scnt {
+                        slots[s] = storage.ContainerSession.get_slot(sess, s.to_u16())
+                        s += 1u64
+                    }
+                    eio_set_obelisk_slots(mut st.obelisk_slots, dim, opos, slots)
+                }
             }
         },
         .ConduitFilter => (),
@@ -4254,6 +4358,7 @@ pub fn eio_live_open_screen(
         build_ext_screen_session(kind, player_id, dim, x, y, z)
     }
     sess.screen_id = net_sid
+    eio_register_default_item_tags(mut sess)
     if kind != .ConduitFilter {
         host.modal_parent_screen = .None
     }
@@ -4483,6 +4588,10 @@ pub fn eio_live_break_block(
                 elh_push_drop_i64(mut drops, stk.key.bits, stk.amount)
             }
             o += 1u64
+        }
+        let vf: storage.SlotStack = host.vacuum_storage[vi].filter_slot
+        if !storage.SlotStack.is_empty(vf) {
+            elh_push_drop_i64(mut drops, eio_slot_stack_to_drop_key(st.raw_item_hashes, vf), vf.count.to_i64())
         }
         if (try host.vacuum_storage.swap_remove(vi)) is .Err(_) {
             // Already removed; unreachable while vi < len.
@@ -5070,6 +5179,9 @@ priv fn elh_ext_sync_host_buffers(mut host: EioLiveScreenHost, mut raw_hashes: M
             resource.Inventory.set(mut host.vacuum_storage[ei].overflow, o, rs)
             o += 1u64
         }
+        host.vacuum_storage[ei].filter_slot = storage.ContainerSession.get_slot(host.base.container, VACUUM_CHEST_FILTER_SLOT)
+    } else if kind == .WeatherObelisk && host.base.container.defs.len() > 0u64 {
+        host.obelisk.has_firework = elh_is_firework_rocket(storage.ContainerSession.get_slot(host.base.container, 0u16))
     } else if kind == .Crafter && host.base.container.defs.len() >= CRAFTER_TOTAL_SLOTS.to_u64() {
         let pat: [(u64, u32); 9] = [(0u64, 0u32); 9]
         let g: u64 = 0u64
@@ -5592,6 +5704,13 @@ pub fn eio_live_apply_jei_transfer(
     let empty_caps: [(u64, i32); 0] = []
     let base_opts: storage.TransferOptions = storage.TransferOptions.default(elh_mode_net_to_storage(pkt.mode), true)
     let opts: storage.TransferOptions = storage.TransferOptions.with_partial_ghost(base_opts, pkt.allow_partial_ghost)
+    let prev_slots: Vec<storage.SlotStack> = emh_copy_slots(host.base.container.slots.view_of())
+    let prev_carried: storage.SlotStack = host.base.container.carried
+    let prev_dirty: Vec<u16> = emh_copy_u16s(host.base.container.dirty_slots.view_of())
+    let prev_dropped_len: u64 = host.base.container.dropped_items.len()
+    let prev_drag_mode: storage.DragMode = host.base.container.drag_state.mode
+    let prev_drag_active: bool = host.base.container.drag_state.active
+    let prev_drag_slots: Vec<u16> = emh_copy_u16s(host.base.container.drag_state.slots.view_of())
     let res: storage.TransferResultExt = storage.apply_jei_recipe_transfer_ext(
         mut host.base.container,
         pkt.screen_rev,
@@ -5602,6 +5721,14 @@ pub fn eio_live_apply_jei_transfer(
         opts,
     )
     if res.changed {
+        if !emh_changed_slots_valid(st.raw_item_hashes, sid, host.base.container, prev_slots.view_of()) {
+            emh_restore_session_click(
+                mut host.base.container, move prev_slots, prev_carried, cur_rev,
+                move prev_dirty, prev_dropped_len, prev_drag_mode, prev_drag_active,
+                move prev_drag_slots, false,
+            )
+            return elh_jei_result(pkt, .NoChange, false, 0u32, 0u32, 0u64, 0u64, 0u8, cur_rev)
+        }
         elh_sync_active_screen_back(mut host, mut st, sid)
         let _: u32 = net.ScreenSessionTable.bump_rev(mut host.base.sessions, pkt.player_entity_id)
     }

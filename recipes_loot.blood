@@ -452,10 +452,30 @@ priv fn erl_eio_item_path(id: u32) -> Option<str> {
     else if id == ID_ITEM_BIG_ITEM_FILTER { .Some("big_item_filter") }
     else if id == ID_ITEM_BIG_ADVANCED_ITEM_FILTER { .Some("big_advanced_item_filter") }
     else if id == ID_ITEM_BASIC_FLUID_FILTER { .Some("basic_fluid_filter") }
+    else if id == ID_ITEM_LIMITED_ITEM_FILTER { .Some("limited_item_filter") }
+    else if id == ID_ITEM_BASIC_SOUL_FILTER { .Some("basic_soul_filter") }
+    else if id == ID_ITEM_BASIC_CHEMICAL_FILTER { .Some("basic_chemical_filter") }
+    else if id == ID_ITEM_REDSTONE_FILTER_BASE { .Some("redstone_filter_base") }
+    else if id == ID_ITEM_REDSTONE_NOT_FILTER { .Some("redstone_not_filter") }
+    else if id == ID_ITEM_REDSTONE_OR_FILTER { .Some("redstone_or_filter") }
+    else if id == ID_ITEM_REDSTONE_AND_FILTER { .Some("redstone_and_filter") }
+    else if id == ID_ITEM_REDSTONE_NOR_FILTER { .Some("redstone_nor_filter") }
+    else if id == ID_ITEM_REDSTONE_NAND_FILTER { .Some("redstone_nand_filter") }
+    else if id == ID_ITEM_REDSTONE_XOR_FILTER { .Some("redstone_xor_filter") }
+    else if id == ID_ITEM_REDSTONE_XNOR_FILTER { .Some("redstone_xnor_filter") }
+    else if id == ID_ITEM_REDSTONE_TOGGLE_FILTER { .Some("redstone_toggle_filter") }
+    else if id == ID_ITEM_REDSTONE_COUNTING_FILTER { .Some("redstone_counting_filter") }
+    else if id == ID_ITEM_REDSTONE_SENSOR_FILTER { .Some("redstone_sensor_filter") }
+    else if id == ID_ITEM_REDSTONE_TIMER_FILTER { .Some("redstone_timer_filter") }
     else if id == ID_BALL_FLINT { .Some("flint_grinding_ball") }
     else if id == ID_BALL_DARK_STEEL { .Some("dark_steel_grinding_ball") }
     else if id == ID_BALL_END_STEEL { .Some("end_steel_grinding_ball") }
     else if id == ID_BALL_SOULARIUM { .Some("soularium_grinding_ball") }
+    else if id == ID_BALL_CONDUCTIVE_ALLOY { .Some("conductive_alloy_grinding_ball") }
+    else if id == ID_BALL_ENERGETIC_ALLOY { .Some("energetic_alloy_grinding_ball") }
+    else if id == ID_BALL_VIBRANT_ALLOY { .Some("vibrant_alloy_grinding_ball") }
+    else if id == ID_BALL_REDSTONE_ALLOY { .Some("redstone_alloy_grinding_ball") }
+    else if id == ID_BALL_PULSATING_ALLOY { .Some("pulsating_alloy_grinding_ball") }
     else if id == ID_ITEM_COPPER_ALLOY_INGOT { .Some("copper_alloy_ingot") }
     else if id == ID_ITEM_ENERGETIC_ALLOY_INGOT { .Some("energetic_alloy_ingot") }
     else if id == ID_ITEM_VIBRANT_ALLOY_INGOT { .Some("vibrant_alloy_ingot") }
@@ -1995,7 +2015,40 @@ pub fn grinding_ball_from_item_id(item_id: u32) -> GrindingBall {
         402u32 => GrindingBall.dark_steel(),
         403u32 => GrindingBall.end_steel(),
         404u32 => GrindingBall.soularium(),
+        405u32 => GrindingBall.conductive_alloy(),
+        406u32 => GrindingBall.energetic_alloy(),
+        407u32 => GrindingBall.vibrant_alloy(),
+        408u32 => GrindingBall.redstone_alloy(),
+        409u32 => GrindingBall.pulsating_alloy(),
         _ => GrindingBall.none(),
+    }
+}
+
+/// Converts a `storage.SlotStack` into a `WorldWrite.drop_item` key, preserving the full 64-bit
+/// canonical hash when `meta_id == 0` and packing `(id28, meta_id)` when `meta_id != 0`.
+pub fn eio_slot_stack_to_drop_key(raw_hashes: Map<u64, u64>, stk: storage.SlotStack) -> u64 {
+    if storage.SlotStack.is_empty(stk) {
+        return 0u64
+    }
+    let rk: resource.ResourceKey = resource.key_from_bits(stk.item_hash)
+    if stk.meta_id == 0u32 {
+        if resource.key_kind_raw(rk) == resource.kind_to_u8(.Item)
+            && resource.key_id(rk) != 0u32
+            && resource.key_meta_hash(rk) == 0u32
+            && !eio_is_raw_canonical_hash(raw_hashes, content.RES_KIND_ITEM, stk.item_hash, 0u32)
+        {
+            return eio_item_bits_to_host_hash(raw_hashes, stk.item_hash)
+        }
+        return stk.item_hash
+    }
+    if !eio_is_raw_canonical_hash(raw_hashes, content.RES_KIND_ITEM, stk.item_hash, stk.meta_id)
+        && resource.key_kind_raw(rk) == resource.kind_to_u8(.Item)
+    {
+        return resource.key_with_meta(rk, stk.meta_id).bits
+    }
+    match content.canonical_to_resource_key_bits(content.CanonicalKey.new(content.RES_KIND_ITEM, stk.item_hash), stk.meta_id) {
+        .Some(packed) => packed,
+        .None => stk.item_hash,
     }
 }
 

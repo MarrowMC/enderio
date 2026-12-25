@@ -835,3 +835,811 @@ test "epbt_hud_2d_pulls_and_writes_back_player_slot_and_carried" {
         on_shutdown()
     }
 }
+
+priv fn epbt_box_handle(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) -> u64 {
+    provide { marrow.SimHost(s) } {
+        ehk_load_handle()
+    }
+}
+
+priv fn epbt_tick_n(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, count: u32) {
+    let i: u32 = 0u32
+    while i < count {
+        marrow.sim_set_active_mod_slot(s, EPBT_SLOT_EIO)
+        provide { marrow.SimHost(s) } {
+            let _: u64 = on_server_tick()
+        }
+        i += 1u32
+    }
+}
+
+
+test "epbt_obelisks_portbus_registration_push_pull_reload_and_break" {
+    assert obelisk_uses_energy(.Aversion)
+    assert obelisk_uses_energy(.Inhibitor)
+    assert obelisk_uses_energy(.Relocator)
+    assert obelisk_uses_energy(.Attractor)
+    assert !obelisk_uses_energy(.Weather)
+    assert !obelisk_uses_energy(.Experience)
+
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+
+    let fe_key: u64 = eio_port_energy_key()
+    marrow.sim_set_active_mod_slot(s, EPBT_SLOT_EIO)
+    provide { marrow.SimHost(s) } {
+        on_init()
+    }
+
+    let powered: [str; 4] = [
+        "enderio:aversion_obelisk",
+        "enderio:inhibitor_obelisk",
+        "enderio:relocator_obelisk",
+        "enderio:attractor_obelisk",
+    ]
+    let i: u64 = 0u64
+    while i < 4u64 {
+        let bx: i32 = (i * 4u64).to_i32()
+        assert epbt_place(s, 0i32, bx, 64i32, 0i32, powered[i])
+        let f: u8 = 0u8
+        while f < FACE_COUNT {
+            let k: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, bx, 64i32, 0i32, f, marrow.PORT_DOMAIN_ENERGY)
+            let .Some(v) = marrow.sim_port_get(s, k) else {
+                assert false
+                return
+            }
+            assert v.owner_mod_slot == EPBT_SLOT_EIO
+            assert v.access == marrow.PORT_ACCESS_INSERT
+            assert v.capacity == OBELISK_DEFAULT_ENERGY_CAP
+            f += 1u8
+        }
+        i += 1u64
+    }
+
+    // Weather and Experience obelisks do not consume FE and must not expose energy ports.
+    assert epbt_place(s, 0i32, 16i32, 64i32, 0i32, "enderio:weather_obelisk")
+    assert epbt_place(s, 0i32, 20i32, 64i32, 0i32, "enderio:xp_obelisk")
+    let f0: u8 = 0u8
+    while f0 < FACE_COUNT {
+        assert marrow.sim_port_get(s, marrow.port_endpoint_key(0i32, 16i32, 64i32, 0i32, f0, marrow.PORT_DOMAIN_ENERGY)) is .None
+        assert marrow.sim_port_get(s, marrow.port_endpoint_key(0i32, 20i32, 64i32, 0i32, f0, marrow.PORT_DOMAIN_ENERGY)) is .None
+        f0 += 1u8
+    }
+    assert marrow.sim_port_get(s, marrow.port_endpoint_key(0i32, 20i32, 64i32, 0i32, FACE_UP, marrow.PORT_DOMAIN_FLUID)) is .Some(_)
+
+    // External push, zero/negative/overflow clamping, and insert-only rejection on all 4 powered variants.
+    marrow.sim_set_active_mod_slot(s, EPBT_SLOT_OTHER)
+    provide { marrow.SimHost(s) } {
+        assert marrow.WorldWrite.port_insert(0i32, 0i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, 0i64, false) == 0i64
+        assert marrow.WorldWrite.port_insert(0i32, 0i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, -1i64, false) == 0i64
+        assert marrow.WorldWrite.port_insert(0i32, 0i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, std.i64.MIN, false) == 0i64
+        assert marrow.WorldWrite.port_insert(0i32, 0i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, std.i64.MAX, false) == OBELISK_DEFAULT_ENERGY_CAP
+        assert marrow.WorldWrite.port_extract(0i32, 0i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, 100i64, false) == 0i64
+        assert marrow.WorldWrite.port_insert(0i32, 4i32, 64i32, 0i32, FACE_NORTH, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, 2_500i64, false) == 2_500i64
+        assert marrow.WorldWrite.port_insert(0i32, 8i32, 64i32, 0i32, FACE_DOWN, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, 3_500i64, false) == 3_500i64
+        assert marrow.WorldWrite.port_insert(0i32, 12i32, 64i32, 0i32, FACE_UP, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, 99_500i64, false) == 99_500i64
+    }
+
+    // Also attach a slot-9 extract-only battery next to Inhibitor (4,64,0) at (5,64,0) WEST to verify active pull rate cap.
+    let k_bat: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 5i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ENERGY)
+    assert marrow.sim_port_register_full(s, k_bat, EPBT_SLOT_OTHER, marrow.PORT_ACCESS_EXTRACT, fe_key, 0u32, 5_000i64, 10_000i64, 0u32)
+
+    epbt_tick_n(s, 1u32)
+    assert epbt_port_amount(s, k_bat) == 5_000i64 - DEFAULT_MACHINE_MAX_IO
+
+    // Push 2,000 FE into Attractor (12,64,0) which holds 99,500/100,000 -> 500 absorbed, 1,500 remains buffered.
+    marrow.sim_set_active_mod_slot(s, EPBT_SLOT_OTHER)
+    provide { marrow.SimHost(s) } {
+        assert marrow.WorldWrite.port_insert(0i32, 12i32, 64i32, 0i32, FACE_UP, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, 2_000i64, false) == 2_000i64
+    }
+
+    // Save, shut down, re-init, and reload: verify exact conservation, overflow persistence, and re-registration.
+    marrow.sim_set_active_mod_slot(s, EPBT_SLOT_EIO)
+    provide { marrow.SimHost(s) } {
+        assert on_world_save()
+        on_shutdown()
+    }
+    assert marrow.sim_port_get(s, marrow.port_endpoint_key(0i32, 0i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ENERGY)) is .None
+    provide { marrow.SimHost(s) } {
+        on_init()
+        assert on_world_load()
+    }
+
+    let h: u64 = epbt_box_handle(s)
+    match ehk_test_try_claim(h) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let .Some(i_av) = ehk_find_obelisk_index_at(bv.live.state, 0i32, 0i32, 64i32, 0i32) else { assert false; return }
+            let .Some(i_in) = ehk_find_obelisk_index_at(bv.live.state, 0i32, 4i32, 64i32, 0i32) else { assert false; return }
+            let .Some(i_re) = ehk_find_obelisk_index_at(bv.live.state, 0i32, 8i32, 64i32, 0i32) else { assert false; return }
+            let .Some(i_at) = ehk_find_obelisk_index_at(bv.live.state, 0i32, 12i32, 64i32, 0i32) else { assert false; return }
+            assert bv.live.state.obelisks.obelisks[i_av].energy == OBELISK_DEFAULT_ENERGY_CAP
+            assert bv.live.state.obelisks.obelisks[i_in].energy == 2_500i64 + DEFAULT_MACHINE_MAX_IO
+            assert bv.live.state.obelisks.obelisks[i_re].energy == 3_500i64
+            assert bv.live.state.obelisks.obelisks[i_at].energy == OBELISK_DEFAULT_ENERGY_CAP
+
+            // Direct deposit guards: negative stored energy, zero/negative/MAX amounts, and unpowered Weather obelisk.
+            let rec_re: EhkPortEntry = EhkPortEntry {
+                key: marrow.port_endpoint_key(0i32, 8i32, 64i32, 0i32, FACE_UP, marrow.PORT_DOMAIN_ENERGY),
+                access: marrow.PORT_ACCESS_INSERT,
+                src_kind: EHK_PORT_SRC_OBELISK,
+                role_flags: EHK_PORT_FLAG_PULL,
+                cond_type: 0u8,
+                capacity: OBELISK_DEFAULT_ENERGY_CAP,
+                rate: DEFAULT_MACHINE_MAX_IO,
+                src_idx: i_re.to_u32(),
+                seen_epoch: 0u64,
+            }
+            assert ehk_deposit_internal(mut bv.live.state, rec_re, fe_key, 0u32, 0i64, false, .Low, false) == 0i64
+            assert ehk_deposit_internal(mut bv.live.state, rec_re, fe_key, 0u32, std.i64.MIN, false, .Low, false) == 0i64
+            assert ehk_deposit_internal(mut bv.live.state, rec_re, fe_key, 0u32, std.i64.MAX, false, .Low, true) == OBELISK_DEFAULT_ENERGY_CAP - 3_500i64
+            bv.live.state.obelisks.obelisks[i_re].energy = -50i64
+            assert ehk_deposit_internal(mut bv.live.state, rec_re, fe_key, 0u32, 100i64, false, .Low, false) == 0i64
+            bv.live.state.obelisks.obelisks[i_re].energy = 3_500i64
+
+            let rec_we: EhkPortEntry = EhkPortEntry {
+                key: marrow.port_endpoint_key(0i32, 16i32, 64i32, 0i32, FACE_UP, marrow.PORT_DOMAIN_ENERGY),
+                access: marrow.PORT_ACCESS_INSERT,
+                src_kind: EHK_PORT_SRC_OBELISK,
+                role_flags: EHK_PORT_FLAG_PULL,
+                cond_type: 0u8,
+                capacity: OBELISK_DEFAULT_ENERGY_CAP,
+                rate: DEFAULT_MACHINE_MAX_IO,
+                src_idx: 0u32,
+                seen_epoch: 0u64,
+            }
+            assert ehk_deposit_internal(mut bv.live.state, rec_we, fe_key, 0u32, 100i64, false, .Low, false) == 0i64
+
+            // Side gating via `st.world.ports`: wrench-disable EAST and set SOUTH to Output-only on Relocator.
+            let dp_re: world_pool.DimPos = world_pool.DimPos.new(0i32, 8i32, 64i32, 0i32)
+            let .Some(wh) = world_pool.WorldPool.get_at(bv.live.state.world.spatial, dp_re) else { assert false; return }
+            let .Some(wd) = world_pool.WorldPool.dense_of(bv.live.state.world.spatial, wh) else { assert false; return }
+            assert world_pool.SidePortTable.set_wrench_disabled(mut bv.live.state.world.ports, wd, FACE_EAST, true)
+            assert world_pool.SidePortTable.set_mode(mut bv.live.state.world.ports, wd, FACE_SOUTH, resource.kind_mask_bit(.Energy), .Output)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h, move bv)
+        },
+        _ => { assert false; return },
+    }
+    assert epbt_port_amount(s, marrow.port_endpoint_key(0i32, 12i32, 64i32, 0i32, FACE_UP, marrow.PORT_DOMAIN_ENERGY)) == 1_500i64
+    assert marrow.sim_port_get(s, marrow.port_endpoint_key(0i32, 0i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ENERGY)) is .Some(_)
+
+    // Tick reconciles side-port disables on Relocator.
+    epbt_tick_n(s, 1u32)
+    assert marrow.sim_port_get(s, marrow.port_endpoint_key(0i32, 8i32, 64i32, 0i32, FACE_EAST, marrow.PORT_DOMAIN_ENERGY)) is .None
+    assert marrow.sim_port_get(s, marrow.port_endpoint_key(0i32, 8i32, 64i32, 0i32, FACE_SOUTH, marrow.PORT_DOMAIN_ENERGY)) is .None
+    assert marrow.sim_port_get(s, marrow.port_endpoint_key(0i32, 8i32, 64i32, 0i32, FACE_NORTH, marrow.PORT_DOMAIN_ENERGY)) is .Some(_)
+
+    // Break Attractor (which has 1,500 buffered FE) -> all 6 faces unregistered; replacement starts at 0 FE.
+    assert epbt_break(s, 0i32, 12i32, 64i32, 0i32)
+    let fb: u8 = 0u8
+    while fb < FACE_COUNT {
+        assert marrow.sim_port_get(s, marrow.port_endpoint_key(0i32, 12i32, 64i32, 0i32, fb, marrow.PORT_DOMAIN_ENERGY)) is .None
+        fb += 1u8
+    }
+    assert epbt_place(s, 0i32, 12i32, 64i32, 0i32, "enderio:attractor_obelisk")
+    epbt_tick_n(s, 1u32)
+    let snap: EioLiveState = epbt_snapshot_state(s)
+    let .Some(i_new) = ehk_find_obelisk_index_at(snap.state, 0i32, 12i32, 64i32, 0i32) else { assert false; return }
+    assert snap.state.obelisks.obelisks[i_new].energy == 0i64
+
+    provide { marrow.SimHost(s) } {
+        on_shutdown()
+    }
+}
+
+test "epbt_transceiver_portbus_energy_item_fluid_reload_and_break" {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+
+    let fe_key: u64 = eio_port_energy_key()
+    let iron: resource.ResourceKey = eio_canonical_item_key("minecraft", "iron_ingot")
+    let gold: resource.ResourceKey = eio_canonical_item_key("minecraft", "gold_ingot")
+    let water: resource.ResourceKey = eio_fluid_key(ID_FLUID_WATER)
+    let hootch: resource.ResourceKey = eio_fluid_key(ID_FLUID_HOOTCH)
+
+    marrow.sim_set_active_mod_slot(s, EPBT_SLOT_EIO)
+    provide { marrow.SimHost(s) } {
+        on_init()
+    }
+    assert epbt_place(s, 0i32, 0i32, 64i32, 0i32, "enderio:dimensional_transceiver")
+
+    // All 6 faces expose Energy, Item, and Fluid as PORT_ACCESS_BOTH.
+    let f: u8 = 0u8
+    while f < FACE_COUNT {
+        let .Some(ve) = marrow.sim_port_get(s, marrow.port_endpoint_key(0i32, 0i32, 64i32, 0i32, f, marrow.PORT_DOMAIN_ENERGY)) else { assert false; return }
+        let .Some(vi) = marrow.sim_port_get(s, marrow.port_endpoint_key(0i32, 0i32, 64i32, 0i32, f, marrow.PORT_DOMAIN_ITEM)) else { assert false; return }
+        let .Some(vf) = marrow.sim_port_get(s, marrow.port_endpoint_key(0i32, 0i32, 64i32, 0i32, f, marrow.PORT_DOMAIN_FLUID)) else { assert false; return }
+        assert ve.access == marrow.PORT_ACCESS_BOTH && ve.capacity == TRANSCEIVER_DEFAULT_ENERGY_CAP
+        assert vi.access == marrow.PORT_ACCESS_BOTH && vi.capacity == EHK_PORT_ITEM_CAP
+        assert vf.access == marrow.PORT_ACCESS_BOTH && vf.capacity == TRANSCEIVER_DEFAULT_FLUID_CAP * EPBT_DROPLETS_PER_MB
+        f += 1u8
+    }
+
+    // Zero, negative, and overflow clamping on direct PortBus insert; plus item & fractional-droplet fluid insert.
+    marrow.sim_set_active_mod_slot(s, EPBT_SLOT_OTHER)
+    provide { marrow.SimHost(s) } {
+        assert marrow.WorldWrite.port_insert(0i32, 0i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, 0i64, false) == 0i64
+        assert marrow.WorldWrite.port_insert(0i32, 0i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, -5i64, false) == 0i64
+        assert marrow.WorldWrite.port_insert(0i32, 0i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, std.i64.MIN, false) == 0i64
+        assert marrow.WorldWrite.port_insert(0i32, 0i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, std.i64.MAX, true) == TRANSCEIVER_DEFAULT_ENERGY_CAP
+        assert marrow.WorldWrite.port_insert(0i32, 0i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, 1_000i64, false) == 1_000i64
+        assert marrow.WorldWrite.port_insert(0i32, 0i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ITEM, iron.bits, 0u32, 12i64, false) == 12i64
+        let water_u: i64 = 250i64 * EPBT_DROPLETS_PER_MB + 17i64
+        assert marrow.WorldWrite.port_insert(0i32, 0i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_FLUID, water.bits, 0u32, water_u, false) == water_u
+    }
+
+    // Seed recv_items and recv_fluid so we also verify outbound push and own-reclaim routing.
+    let h0: u64 = epbt_box_handle(s)
+    match ehk_test_try_claim(h0) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert resource.Inventory.insert(mut bv.live.state.transceivers.nodes[0u64].recv_items, gold, 10i64, false) == 10i64
+            bv.live.state.transceivers.nodes[0u64].recv_fluid = resource.stack_new(hootch, 500i64)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h0, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    // Attach slot-9 extract-only battery (50,000 FE) on EAST and insert-only sinks on NORTH (item/fluid/energy).
+    let k_bat: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 1i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ENERGY)
+    let k_sink_i: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 0i32, 64i32, -1i32, FACE_SOUTH, marrow.PORT_DOMAIN_ITEM)
+    let k_sink_f: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 0i32, 64i32, -1i32, FACE_SOUTH, marrow.PORT_DOMAIN_FLUID)
+    assert marrow.sim_port_register_full(s, k_bat, EPBT_SLOT_OTHER, marrow.PORT_ACCESS_EXTRACT, fe_key, 0u32, 50_000i64, 50_000i64, 0u32)
+    assert marrow.sim_port_register_full(s, k_sink_i, EPBT_SLOT_OTHER, marrow.PORT_ACCESS_INSERT, 0u64, 0u32, 0i64, 6i64, 0u32)
+    assert marrow.sim_port_register_full(s, k_sink_f, EPBT_SLOT_OTHER, marrow.PORT_ACCESS_INSERT, 0u64, 0u32, 0i64, 200i64 * EPBT_DROPLETS_PER_MB, 0u32)
+
+    // Tick 1: reclaims 1,000 FE, pays 10 FE upkeep (online = true), pulls 20,480 FE from battery,
+    // pushes 6 gold and 200 mB hootch to NORTH sinks, and leaves 17 fractional water droplets on WEST.
+    epbt_tick_n(s, 1u32)
+    assert epbt_port_amount(s, k_bat) == 50_000i64 - TRANSCEIVER_DEFAULT_ENERGY_IO
+    assert epbt_port_amount(s, k_sink_i) == 6i64
+    assert epbt_port_amount(s, k_sink_f) == 200i64 * EPBT_DROPLETS_PER_MB
+    assert epbt_port_amount(s, marrow.port_endpoint_key(0i32, 0i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_FLUID)) == 17i64
+
+    // External mod can extract staged FE directly from the transceiver's EAST face (highest-rank external neighbor).
+    marrow.sim_set_active_mod_slot(s, EPBT_SLOT_OTHER)
+    provide { marrow.SimHost(s) } {
+        assert marrow.WorldWrite.port_extract(0i32, 0i32, 64i32, 0i32, FACE_EAST, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, 400i64, false) == 400i64
+    }
+
+    // Save + shutdown + reload: unextracted staged gold (4) and hootch (300 mB) must return to recv_*, not send_*.
+    marrow.sim_set_active_mod_slot(s, EPBT_SLOT_EIO)
+    provide { marrow.SimHost(s) } {
+        assert on_world_save()
+        on_shutdown()
+        on_init()
+        assert on_world_load()
+    }
+    let expected_fe: i64 = 1_000i64 - TRANSCEIVER_DEFAULT_UPKEEP_FE_T + TRANSCEIVER_DEFAULT_ENERGY_IO - 400i64
+    let h1: u64 = epbt_box_handle(s)
+    match ehk_test_try_claim(h1) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.live.state.transceivers.nodes.len() == 1u64
+            assert bv.live.state.transceivers.nodes[0u64].online
+            assert bv.live.state.transceivers.nodes[0u64].energy == expected_fe
+            assert resource.Inventory.count_of(bv.live.state.transceivers.nodes[0u64].send_items, iron, false) == 12i64
+            assert resource.Inventory.count_of(bv.live.state.transceivers.nodes[0u64].send_items, gold, false) == 0i64
+            assert resource.Inventory.count_of(bv.live.state.transceivers.nodes[0u64].recv_items, gold, false) == 4i64
+            assert bv.live.state.transceivers.nodes[0u64].send_fluid.key.bits == water.bits
+            assert bv.live.state.transceivers.nodes[0u64].send_fluid.amount == 250i64
+            assert bv.live.state.transceivers.nodes[0u64].recv_fluid.key.bits == hootch.bits
+            assert bv.live.state.transceivers.nodes[0u64].recv_fluid.amount == 300i64
+
+            // Unit checks on extract_energy and deposit guards (negative/zero/overflow/cap=0).
+            assert DimensionalTransceiver.extract_energy(mut bv.live.state.transceivers.nodes[0u64], 0i64) == 0i64
+            assert DimensionalTransceiver.extract_energy(mut bv.live.state.transceivers.nodes[0u64], -1i64) == 0i64
+            assert DimensionalTransceiver.extract_energy(mut bv.live.state.transceivers.nodes[0u64], std.i64.MIN) == 0i64
+            let rec_tx: EhkPortEntry = EhkPortEntry {
+                key: marrow.port_endpoint_key(0i32, 0i32, 64i32, 0i32, FACE_UP, marrow.PORT_DOMAIN_ENERGY),
+                access: marrow.PORT_ACCESS_BOTH,
+                src_kind: EHK_PORT_SRC_TRANSCEIVER,
+                role_flags: EHK_PORT_FLAG_PUSH | EHK_PORT_FLAG_PULL,
+                cond_type: 0u8,
+                capacity: TRANSCEIVER_DEFAULT_ENERGY_CAP,
+                rate: TRANSCEIVER_DEFAULT_ENERGY_IO,
+                src_idx: 0u32,
+                seen_epoch: 0u64,
+            }
+            assert ehk_deposit_internal(mut bv.live.state, rec_tx, fe_key, 0u32, std.i64.MAX, false, .Low, true) == TRANSCEIVER_DEFAULT_ENERGY_CAP - expected_fe
+            bv.live.state.transceivers.nodes[0u64].energy = -10i64
+            assert ehk_deposit_internal(mut bv.live.state, rec_tx, fe_key, 0u32, 50i64, false, .Low, false) == 0i64
+            bv.live.state.transceivers.nodes[0u64].energy = 0i64
+            bv.live.state.transceivers.nodes[0u64].energy_cap = 0i64
+            assert ehk_deposit_internal(mut bv.live.state, rec_tx, fe_key, 0u32, 50i64, false, .Low, false) == 0i64
+            bv.live.state.transceivers.nodes[0u64].energy_cap = TRANSCEIVER_DEFAULT_ENERGY_CAP
+            bv.live.state.transceivers.nodes[0u64].energy = expected_fe
+
+            // Configure per-face modes via st.world.ports: UP=Input, DOWN=Output, SOUTH=Disabled.
+            let dp: world_pool.DimPos = world_pool.DimPos.new(0i32, 0i32, 64i32, 0i32)
+            let .Some(wh) = world_pool.WorldPool.get_at(bv.live.state.world.spatial, dp) else { assert false; return }
+            let .Some(wd) = world_pool.WorldPool.dense_of(bv.live.state.world.spatial, wh) else { assert false; return }
+            let km_all: u8 = resource.kind_mask_bit(.Item) | resource.kind_mask_bit(.Fluid) | resource.kind_mask_bit(.Energy)
+            assert world_pool.SidePortTable.set_mode(mut bv.live.state.world.ports, wd, FACE_UP, km_all, .Input)
+            assert world_pool.SidePortTable.set_mode(mut bv.live.state.world.ports, wd, FACE_DOWN, km_all, .Output)
+            assert world_pool.SidePortTable.set_mode(mut bv.live.state.world.ports, wd, FACE_SOUTH, km_all, .Disabled)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h1, move bv)
+        },
+        _ => { assert false; return },
+    }
+    // 17 fractional droplets also survived reload.
+    assert epbt_port_amount(s, marrow.port_endpoint_key(0i32, 0i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_FLUID)) == 17i64
+
+    epbt_tick_n(s, 1u32)
+    let .Some(v_up) = marrow.sim_port_get(s, marrow.port_endpoint_key(0i32, 0i32, 64i32, 0i32, FACE_UP, marrow.PORT_DOMAIN_ENERGY)) else { assert false; return }
+    let .Some(v_dn) = marrow.sim_port_get(s, marrow.port_endpoint_key(0i32, 0i32, 64i32, 0i32, FACE_DOWN, marrow.PORT_DOMAIN_ENERGY)) else { assert false; return }
+    assert v_up.access == marrow.PORT_ACCESS_INSERT
+    assert v_dn.access == marrow.PORT_ACCESS_EXTRACT
+    assert marrow.sim_port_get(s, marrow.port_endpoint_key(0i32, 0i32, 64i32, 0i32, FACE_SOUTH, marrow.PORT_DOMAIN_ENERGY)) is .None
+    assert marrow.sim_port_get(s, marrow.port_endpoint_key(0i32, 0i32, 64i32, 0i32, FACE_SOUTH, marrow.PORT_DOMAIN_ITEM)) is .None
+    assert marrow.sim_port_get(s, marrow.port_endpoint_key(0i32, 0i32, 64i32, 0i32, FACE_SOUTH, marrow.PORT_DOMAIN_FLUID)) is .None
+
+    // Break unregisters all 18 endpoints cleanly.
+    assert epbt_break(s, 0i32, 0i32, 64i32, 0i32)
+    let fb: u8 = 0u8
+    while fb < FACE_COUNT {
+        assert marrow.sim_port_get(s, marrow.port_endpoint_key(0i32, 0i32, 64i32, 0i32, fb, marrow.PORT_DOMAIN_ENERGY)) is .None
+        assert marrow.sim_port_get(s, marrow.port_endpoint_key(0i32, 0i32, 64i32, 0i32, fb, marrow.PORT_DOMAIN_ITEM)) is .None
+        assert marrow.sim_port_get(s, marrow.port_endpoint_key(0i32, 0i32, 64i32, 0i32, fb, marrow.PORT_DOMAIN_FLUID)) is .None
+        fb += 1u8
+    }
+
+    provide { marrow.SimHost(s) } {
+        on_shutdown()
+    }
+}
+
+test "epbt_wireless_charger_and_ext_sinks_portbus_pull_overflow_and_lazy_hydrate" {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+
+    let fe_key: u64 = eio_port_energy_key()
+    marrow.sim_set_active_mod_slot(s, EPBT_SLOT_EIO)
+    provide { marrow.SimHost(s) } {
+        on_init()
+    }
+
+    assert epbt_place(s, 0i32, 0i32, 64i32, 0i32, "enderio:wireless_charger")
+    assert epbt_place(s, 0i32, 4i32, 64i32, 0i32, "enderio:vat")
+    assert epbt_place(s, 0i32, 8i32, 64i32, 0i32, "enderio:drain")
+    assert epbt_place(s, 0i32, 12i32, 64i32, 0i32, "enderio:niard")
+    assert epbt_place(s, 0i32, 16i32, 64i32, 0i32, "enderio:mind_killer")
+    assert epbt_place(s, 0i32, 20i32, 64i32, 0i32, "enderio:farming_station")
+    assert epbt_place(s, 0i32, -1i32, 64i32, 0i32, "enderio:stoneworks_factory")
+
+    // Verify Wireless Charger is discoverable from all 6 sides via port_query_neighbor (FACE_NONE, insert-only).
+    let origin: world_pool.DimPos = world_pool.DimPos.new(0i32, 0i32, 64i32, 0i32)
+    marrow.sim_set_active_mod_slot(s, EPBT_SLOT_OTHER)
+    provide { marrow.SimHost(s) } {
+        let f: u8 = 0u8
+        while f < FACE_COUNT {
+            let .Some(np) = world_pool.DimPos.offset(origin, f) else { assert false; return }
+            let v: marrow.PortView = marrow.WorldRead.port_query_neighbor(np.dim, np.x, np.y, np.z, f ^ 1u8, marrow.PORT_DOMAIN_ENERGY)
+            assert v.present && v.face == mesh.FACE_NONE
+            assert v.access == marrow.PORT_ACCESS_INSERT
+            assert v.capacity == EHK_WCHARGER_ENERGY_CAP
+            f += 1u8
+        }
+        assert marrow.WorldWrite.port_insert(0i32, 0i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, 0i64, false) == 0i64
+        assert marrow.WorldWrite.port_insert(0i32, 0i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, -1i64, false) == 0i64
+        assert marrow.WorldWrite.port_insert(0i32, 0i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, std.i64.MIN, false) == 0i64
+        assert marrow.WorldWrite.port_insert(0i32, 0i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, std.i64.MAX, true) == EHK_WCHARGER_ENERGY_CAP
+        assert marrow.WorldWrite.port_insert(0i32, 0i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, 1_500i64, false) == 1_500i64
+        assert marrow.WorldWrite.port_extract(0i32, 0i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, 100i64, false) == 0i64
+    }
+
+    // Give Vat a Basic capacitor, disable Drain's EAST face, and fill adjacent Stoneworks + seed its FACE_NONE overflow.
+    let h0: u64 = epbt_box_handle(s)
+    match ehk_test_try_claim(h0) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            VatPool.set_capacitor(mut bv.ext.vats, 0u64, CapacitorSlot.from_kind(.Basic))
+            bv.ext.drains[0u64].io_cfg = io_config_set(bv.ext.drains[0u64].io_cfg, FACE_EAST, .Disabled)
+            bv.stoneworks[0u64].fe_stored = bv.stoneworks[0u64].fe_cap
+            bv.stoneworks[0u64].enabled = false
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h0, move bv)
+        },
+        _ => { assert false; return },
+    }
+    let k_sw_e: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, -1i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ENERGY)
+    marrow.sim_set_active_mod_slot(s, EPBT_SLOT_OTHER)
+    provide { marrow.SimHost(s) } {
+        assert marrow.WorldWrite.port_insert(0i32, -1i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, 777i64, false) == 777i64
+    }
+
+    // Register slot-9 extract-only batteries on EAST of each ext energy sink (and on WEST of Drain).
+    let xs: [i32; 6] = [0i32, 4i32, 8i32, 12i32, 16i32, 20i32]
+    let bi: u64 = 0u64
+    while bi < 6u64 {
+        let kb: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, xs[bi] + 1i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ENERGY)
+        assert marrow.sim_port_register_full(s, kb, EPBT_SLOT_OTHER, marrow.PORT_ACCESS_EXTRACT, fe_key, 0u32, 5_000i64, 10_000i64, 0u32)
+        bi += 1u64
+    }
+    let k_drain_w: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 7i32, 64i32, 0i32, FACE_EAST, marrow.PORT_DOMAIN_ENERGY)
+    assert marrow.sim_port_register_full(s, k_drain_w, EPBT_SLOT_OTHER, marrow.PORT_ACCESS_EXTRACT, fe_key, 0u32, 5_000i64, 10_000i64, 0u32)
+
+    // on_world_save must reclaim own FACE_NONE (1,500) without pulling from adjacent batteries.
+    marrow.sim_set_active_mod_slot(s, EPBT_SLOT_EIO)
+    provide { marrow.SimHost(s) } {
+        assert on_world_save()
+    }
+    assert epbt_port_amount(s, marrow.port_endpoint_key(0i32, 1i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ENERGY)) == 5_000i64
+
+    // One server tick pulls up to each sink's rate cap and skips Stoneworks overflow & Drain's disabled EAST face.
+    epbt_tick_n(s, 1u32)
+    assert epbt_port_amount(s, marrow.port_endpoint_key(0i32, 1i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ENERGY)) == 5_000i64 - EHK_WCHARGER_RATE_FE
+    assert epbt_port_amount(s, marrow.port_endpoint_key(0i32, 5i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ENERGY)) == 5_000i64 - DEFAULT_MACHINE_MAX_IO
+    assert epbt_port_amount(s, marrow.port_endpoint_key(0i32, 9i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ENERGY)) == 5_000i64
+    assert epbt_port_amount(s, k_drain_w) == 5_000i64 - DEFAULT_MACHINE_MAX_IO
+    assert epbt_port_amount(s, marrow.port_endpoint_key(0i32, 13i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ENERGY)) == 5_000i64 - DEFAULT_MACHINE_MAX_IO
+    assert epbt_port_amount(s, marrow.port_endpoint_key(0i32, 17i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ENERGY)) == 5_000i64 - DEFAULT_MACHINE_MAX_IO
+    assert epbt_port_amount(s, marrow.port_endpoint_key(0i32, 21i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ENERGY)) == 5_000i64 - DEFAULT_MACHINE_MAX_IO
+    assert epbt_port_amount(s, k_sw_e) == 777i64
+
+    // Remove the battery next to WirelessCharger and test overflow persistence (190,000 + 50,000 = 240,000).
+    marrow.sim_set_active_mod_slot(s, EPBT_SLOT_OTHER)
+    provide { marrow.SimHost(s) } {
+        assert marrow.WorldWrite.port_unregister(0i32, 1i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ENERGY)
+    }
+    match ehk_test_try_claim(h0) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.ext.wchargers[0u64].energy == 1_500i64 + EHK_WCHARGER_RATE_FE
+            assert bv.ext.vats.energy[0u64] == DEFAULT_MACHINE_MAX_IO
+            assert bv.ext.drains[0u64].energy == DEFAULT_MACHINE_MAX_IO
+            assert bv.ext.niards[0u64].energy == DEFAULT_MACHINE_MAX_IO
+            assert bv.ext.mind_killers[0u64].energy == DEFAULT_MACHINE_MAX_IO
+            assert bv.ext.farms[0u64].energy == DEFAULT_MACHINE_MAX_IO
+            bv.ext.wchargers[0u64].energy = 190_000i64
+            bv.ext.mind_killers[0u64].energy = EHK_MK_ENERGY_CAP
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h0, move bv)
+        },
+        _ => { assert false; return },
+    }
+    let k_wc_e: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 0i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ENERGY)
+    let k_mk_e: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 16i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ENERGY)
+    provide { marrow.SimHost(s) } {
+        assert marrow.WorldWrite.port_insert(0i32, 0i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, 50_000i64, false) == 50_000i64
+        assert marrow.WorldWrite.port_insert(0i32, 16i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, 4_321i64, false) == 4_321i64
+    }
+
+    // Save twice in a row (no duplication), shut down, re-init, and reload.
+    marrow.sim_set_active_mod_slot(s, EPBT_SLOT_EIO)
+    provide { marrow.SimHost(s) } {
+        assert on_world_save()
+        assert on_world_save()
+        on_shutdown()
+        on_init()
+        assert on_world_load()
+    }
+    assert epbt_port_amount(s, k_wc_e) == 40_000i64
+    assert epbt_port_amount(s, k_mk_e) == 4_321i64
+    let h1: u64 = epbt_box_handle(s)
+    match ehk_test_try_claim(h1) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.ext.wchargers[0u64].energy == EHK_WCHARGER_ENERGY_CAP
+            assert bv.ext.mind_killers[0u64].energy == EHK_MK_ENERGY_CAP
+            // Spend 15,000 FE so next tick drains 15,000 from the restaged 40,000 overflow.
+            bv.ext.wchargers[0u64].energy = EHK_WCHARGER_ENERGY_CAP - 15_000i64
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h1, move bv)
+        },
+        _ => { assert false; return },
+    }
+    epbt_tick_n(s, 1u32)
+    assert epbt_port_amount(s, k_wc_e) == 25_000i64
+
+    // Break WirelessCharger and verify FACE_NONE is unregistered and a replacement starts empty.
+    assert epbt_break(s, 0i32, 0i32, 64i32, 0i32)
+    assert marrow.sim_port_get(s, k_wc_e) is .None
+    assert epbt_place(s, 0i32, 0i32, 64i32, 0i32, "enderio:wireless_charger")
+    epbt_tick_n(s, 1u32)
+    match ehk_test_try_claim(h1) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let .Some(wi) = ehk_wp_dense_at(bv.ext.wchargers_pos, 0i32, 0i32, 64i32, 0i32) else { assert false; return }
+            assert bv.ext.wchargers[wi].energy == 0i64
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h1, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    // Lazy hydration: shut down, re-init (without calling on_world_load), place a new WirelessCharger,
+    // push 3,000 FE before the first server tick, and verify on_server_tick does not wipe it to 0.
+    marrow.sim_set_active_mod_slot(s, EPBT_SLOT_EIO)
+    provide { marrow.SimHost(s) } {
+        on_shutdown()
+        on_init()
+    }
+    assert epbt_place(s, 0i32, 30i32, 64i32, 0i32, "enderio:wireless_charger")
+    marrow.sim_set_active_mod_slot(s, EPBT_SLOT_OTHER)
+    provide { marrow.SimHost(s) } {
+        assert marrow.WorldWrite.port_insert(0i32, 30i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, 3_000i64, false) == 3_000i64
+    }
+    epbt_tick_n(s, 1u32)
+    let h2: u64 = epbt_box_handle(s)
+    match ehk_test_try_claim(h2) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let .Some(wi2) = ehk_wp_dense_at(bv.ext.wchargers_pos, 0i32, 30i32, 64i32, 0i32) else { assert false; return }
+            assert bv.ext.wchargers[wi2].energy == 3_000i64
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h2, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    marrow.sim_set_active_mod_slot(s, EPBT_SLOT_EIO)
+    provide { marrow.SimHost(s) } {
+        on_shutdown()
+    }
+}
+
+test "epbt_conduit_energy_delivery_obelisk_transceiver_and_wireless_charger" {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+
+    marrow.sim_set_active_mod_slot(s, EPBT_SLOT_EIO)
+    provide { marrow.SimHost(s) } {
+        on_init()
+    }
+
+    // Line 1 (z=0): Stirling(0) -> EnergyConduit(1, auto) -> AversionObelisk(2).
+    // Line 2 (z=4): Stirling(0) -> EnergyConduit(1, auto) -> DimensionalTransceiver(2, active=false for exact sum).
+    // Line 3 (z=8): Stirling(0) -> EnergyConduit(1, auto) -> EnergyConduit(2, auto) -> WirelessCharger(3).
+    // Line 4 (z=12): CapBank(0) -> EnergyConduit(1, WEST=OUT, EAST=IN) -> WirelessCharger(2).
+    // Line 5 (z=16): DimensionalTransceiver(0, active=false, 2,000 FE) -> EnergyConduit(1, WEST=OUT, EAST=IN) -> AlloySmelter(2).
+    let live: EioLiveState = EioLiveState.new()
+    let .Some(g1) = eio_place_machine_at(mut live.state, 0i32, 0i32, 64i32, 0i32, content.id_hash_full("enderio:stirling_generator"), CapacitorSlot.from_kind(.Basic)) else { assert false; return }
+    let .Some(g2) = eio_place_machine_at(mut live.state, 0i32, 0i32, 64i32, 4i32, content.id_hash_full("enderio:stirling_generator"), CapacitorSlot.from_kind(.Basic)) else { assert false; return }
+    let .Some(g3) = eio_place_machine_at(mut live.state, 0i32, 0i32, 64i32, 8i32, content.id_hash_full("enderio:stirling_generator"), CapacitorSlot.from_kind(.Basic)) else { assert false; return }
+    assert MachinePool.insert_energy(mut live.state.world.machines, g1, 1_500i64, false) == 1_500i64
+    assert MachinePool.insert_energy(mut live.state.world.machines, g2, 1_500i64, false) == 1_500i64
+    assert MachinePool.insert_energy(mut live.state.world.machines, g3, 1_500i64, false) == 1_500i64
+
+    assert eio_place_conduit_at(mut live.state, 0i32, 1i32, 64i32, 0i32, content.id_hash_full("enderio:energy_conduit")).handled
+    assert eio_place_obelisk_at(mut live.state, 0i32, 2i32, 64i32, 0i32, .Aversion).is_some()
+
+    assert eio_place_conduit_at(mut live.state, 0i32, 1i32, 64i32, 4i32, content.id_hash_full("enderio:energy_conduit")).handled
+    let .Some(tx2) = eio_place_transceiver_at(mut live.state, 0i32, 2i32, 64i32, 4i32) else { assert false; return }
+    live.state.transceivers.nodes[tx2].active = false
+
+    assert eio_place_conduit_at(mut live.state, 0i32, 1i32, 64i32, 8i32, content.id_hash_full("enderio:energy_conduit")).handled
+    assert eio_place_conduit_at(mut live.state, 0i32, 2i32, 64i32, 8i32, content.id_hash_full("enderio:energy_conduit")).handled
+
+    assert eio_place_capacitor_bank_at(mut live.state, 0i32, 0i32, 64i32, 12i32, .Basic, 2_000i64).is_some()
+    assert eio_place_conduit_at(mut live.state, 0i32, 1i32, 64i32, 12i32, content.id_hash_full("enderio:energy_conduit")).handled
+    let .Some(b4) = ConduitWorld.bundle_index_at(live.state.conduits, 0i32, graph.pack_pos(1i32, 64i32, 12i32)) else { assert false; return }
+    assert ConduitWorld.set_endpoint_with_target(mut live.state.conduits, b4, endpoint_new(b4, FACE_WEST, COND_ENERGY, EP_MODE_OUT, 0u8, 0i16, 0u8, 0u8, 0u32), 0xFFFF_FFFFu32)
+    assert ConduitWorld.set_endpoint_with_target(mut live.state.conduits, b4, endpoint_new(b4, FACE_EAST, COND_ENERGY, EP_MODE_IN, 0u8, 0i16, 0u8, 0u8, 0u32), 0xFFFF_FFFFu32)
+
+    let .Some(tx5) = eio_place_transceiver_at(mut live.state, 0i32, 0i32, 64i32, 16i32) else { assert false; return }
+    live.state.transceivers.nodes[tx5].active = false
+    assert DimensionalTransceiver.insert_energy(mut live.state.transceivers.nodes[tx5], 2_000i64) == 2_000i64
+    assert eio_place_conduit_at(mut live.state, 0i32, 1i32, 64i32, 16i32, content.id_hash_full("enderio:energy_conduit")).handled
+    let .Some(b5) = ConduitWorld.bundle_index_at(live.state.conduits, 0i32, graph.pack_pos(1i32, 64i32, 16i32)) else { assert false; return }
+    assert ConduitWorld.set_endpoint_with_target(mut live.state.conduits, b5, endpoint_new(b5, FACE_WEST, COND_ENERGY, EP_MODE_OUT, 0u8, 0i16, 0u8, 0u8, 0u32), 0xFFFF_FFFFu32)
+    assert ConduitWorld.set_endpoint_with_target(mut live.state.conduits, b5, endpoint_new(b5, FACE_EAST, COND_ENERGY, EP_MODE_IN, 0u8, 0i16, 0u8, 0u8, 0u32), 0xFFFF_FFFFu32)
+    assert eio_place_machine_at(mut live.state, 0i32, 2i32, 64i32, 16i32, content.id_hash_full("enderio:alloy_smelter"), CapacitorSlot.from_kind(.Basic)).is_some()
+
+    epbt_save_and_load(s, mut live)
+    assert epbt_place(s, 0i32, 3i32, 64i32, 8i32, "enderio:wireless_charger")
+    assert epbt_place(s, 0i32, 2i32, 64i32, 12i32, "enderio:wireless_charger")
+
+    // Verify auto-connected conduit endpoints appeared for Obelisk, Transceiver, and WirelessCharger.
+    assert marrow.sim_port_get(s, marrow.port_endpoint_key(0i32, 1i32, 64i32, 0i32, FACE_EAST, marrow.PORT_DOMAIN_ENERGY)) is .Some(_)
+    assert marrow.sim_port_get(s, marrow.port_endpoint_key(0i32, 1i32, 64i32, 4i32, FACE_EAST, marrow.PORT_DOMAIN_ENERGY)) is .Some(_)
+    assert marrow.sim_port_get(s, marrow.port_endpoint_key(0i32, 2i32, 64i32, 8i32, FACE_EAST, marrow.PORT_DOMAIN_ENERGY)) is .Some(_)
+
+    epbt_tick_n(s, 16u32)
+
+    // Reclaim via save so all staged/buffered FE returns to internal pools, then check exact conservation.
+    let snap: EioLiveState = epbt_snapshot_state(s)
+    let .Some(oi) = ehk_find_obelisk_index_at(snap.state, 0i32, 2i32, 64i32, 0i32) else { assert false; return }
+    let .Some(ti2) = ehk_find_transceiver_index_at(snap.state, 0i32, 2i32, 64i32, 4i32) else { assert false; return }
+    let .Some(ti5) = ehk_find_transceiver_index_at(snap.state, 0i32, 0i32, 64i32, 16i32) else { assert false; return }
+    let .Some(ai5) = eio_machine_index_at(snap.state, 0i32, 2i32, 64i32, 16i32) else { assert false; return }
+    let .Some(sg1) = eio_machine_index_at(snap.state, 0i32, 0i32, 64i32, 0i32) else { assert false; return }
+    let .Some(sg2) = eio_machine_index_at(snap.state, 0i32, 0i32, 64i32, 4i32) else { assert false; return }
+    let .Some(sg3) = eio_machine_index_at(snap.state, 0i32, 0i32, 64i32, 8i32) else { assert false; return }
+
+    let ob_fe: i64 = snap.state.obelisks.obelisks[oi].energy
+    let tx2_fe: i64 = snap.state.transceivers.nodes[ti2].energy
+    let tx5_fe: i64 = snap.state.transceivers.nodes[ti5].energy
+    let al5_fe: i64 = snap.state.world.machines.energy[ai5]
+    assert ob_fe == 1_500i64
+    assert tx2_fe == 1_500i64
+    assert tx5_fe == 0i64 && al5_fe == 2_000i64
+
+    let wc3_fe: i64 = 0i64
+    let wc4_fe: i64 = 0i64
+    let h: u64 = epbt_box_handle(s)
+    match ehk_test_try_claim(h) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let .Some(w3) = ehk_wp_dense_at(bv.ext.wchargers_pos, 0i32, 3i32, 64i32, 8i32) else { assert false; return }
+            let .Some(w4) = ehk_wp_dense_at(bv.ext.wchargers_pos, 0i32, 2i32, 64i32, 12i32) else { assert false; return }
+            wc3_fe = bv.ext.wchargers[w3].energy
+            wc4_fe = bv.ext.wchargers[w4].energy
+            let .Some(cb3) = ConduitWorld.bundle_index_at(bv.live.state.conduits, 0i32, graph.pack_pos(2i32, 64i32, 8i32)) else { assert false; return }
+            assert (bv.live.state.conduits.bundles[cb3.to_u64()].end_masks[COND_ENERGY.to_u64()] & (1u8 << FACE_EAST)) != 0u8
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h, move bv)
+        },
+        _ => { assert false; return },
+    }
+    assert wc3_fe >= 1_400i64 && wc3_fe <= 1_500i64
+    assert wc4_fe == 2_000i64
+
+    let total_fe: i64 = ob_fe
+        + tx2_fe
+        + tx5_fe
+        + al5_fe
+        + wc3_fe
+        + wc4_fe
+        + snap.state.world.machines.energy[sg1]
+        + snap.state.world.machines.energy[sg2]
+        + snap.state.world.machines.energy[sg3]
+        + CapacitorBankPool.total_energy(snap.state.world.banks)
+        + ConduitWorld.total_bundle_energy(snap.state.conduits)
+        + epbt_port_amount(s, marrow.port_endpoint_key(0i32, 3i32, 64i32, 8i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ENERGY))
+        + epbt_port_amount(s, marrow.port_endpoint_key(0i32, 2i32, 64i32, 12i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ENERGY))
+    assert total_fe == 8_500i64
+
+    // Creative Power adjacent to Obelisk, Transceiver, and WirelessCharger powers all three.
+    assert epbt_place(s, 0i32, 10i32, 64i32, 30i32, "enderio:creative_power")
+    assert epbt_place(s, 0i32, 11i32, 64i32, 30i32, "enderio:inhibitor_obelisk")
+    assert epbt_place(s, 0i32, 9i32, 64i32, 30i32, "enderio:dimensional_transceiver")
+    assert epbt_place(s, 0i32, 10i32, 64i32, 31i32, "enderio:wireless_charger")
+    epbt_tick_n(s, 2u32)
+    let snap2: EioLiveState = epbt_snapshot_state(s)
+    let .Some(coi) = ehk_find_obelisk_index_at(snap2.state, 0i32, 11i32, 64i32, 30i32) else { assert false; return }
+    let .Some(cti) = ehk_find_transceiver_index_at(snap2.state, 0i32, 9i32, 64i32, 30i32) else { assert false; return }
+    assert snap2.state.obelisks.obelisks[coi].energy == OBELISK_DEFAULT_ENERGY_CAP
+    assert snap2.state.transceivers.nodes[cti].energy == TRANSCEIVER_DEFAULT_ENERGY_CAP
+    assert snap2.state.transceivers.nodes[cti].online
+    match ehk_test_try_claim(h) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let .Some(cwi) = ehk_wp_dense_at(bv.ext.wchargers_pos, 0i32, 10i32, 64i32, 31i32) else { assert false; return }
+            assert bv.ext.wchargers[cwi].energy == EHK_WCHARGER_ENERGY_CAP
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    provide { marrow.SimHost(s) } {
+        on_shutdown()
+    }
+}
+
+test "epbt_conduit_bridge_transceiver_and_obelisk_unit_invariants" {
+    let st: EnderIoModState = EnderIoModState.new()
+    ConduitWorld.set_use_8212_rates(mut st.conduits, true)
+
+    // 1. Vibrant CapBank (25k/t) -> Ender Energy Conduit (192k/t) -> Transceiver caps at energy_max_io (20,480).
+    assert CapacitorBankPool.place_at(mut st.world.banks, world_pool.DimPos.new(0i32, 0i32, 64i32, 0i32), .Vibrant, 100_000i64).is_some()
+    let .Some(ti) = eio_place_transceiver_at(mut st, 0i32, 2i32, 64i32, 0i32) else { assert false; return }
+    let .Some(b0) = ConduitWorld.add_conduit(mut st.conduits, 0i32, graph.pack_pos(1i32, 64i32, 0i32), COND_ENERGY, COND_TIER_ENDER) else { assert false; return }
+    assert ConduitWorld.set_endpoint_with_target(mut st.conduits, b0, endpoint_new(b0, FACE_WEST, COND_ENERGY, EP_MODE_OUT, 0u8, 0i16, 0u8, 0u8, 0u32), 0xFFFF_FFFFu32)
+    assert ConduitWorld.set_endpoint_with_target(mut st.conduits, b0, endpoint_new(b0, FACE_EAST, COND_ENERGY, EP_MODE_IN, 0u8, 0i16, 0u8, 0u8, 0u32), 0xFFFF_FFFFu32)
+    let r1: ConduitBridgeStats = eio_step_conduit_machine_bridge_at_tick(mut st, 1u64)
+    assert r1.energy_moved == TRANSCEIVER_DEFAULT_ENERGY_IO
+    assert st.transceivers.nodes[ti].energy == TRANSCEIVER_DEFAULT_ENERGY_IO
+    assert CapacitorBankPool.total_energy(st.world.banks) == 100_000i64 - TRANSCEIVER_DEFAULT_ENERGY_IO
+
+    // 2. Single transceiver OUT endpoint serving 2 destinations still caps total extracted at energy_max_io.
+    st.transceivers.nodes[ti].energy = 100_000i64
+    let m_a: u64 = MachinePool.add(mut st.world.machines, .AlloySmelter, CapacitorSlot.from_kind(.Basic), 3i32, 64i32, -1i32, 0i32)
+    let m_b: u64 = MachinePool.add(mut st.world.machines, .AlloySmelter, CapacitorSlot.from_kind(.Basic), 3i32, 64i32, 1i32, 0i32)
+    let .Some(b1) = ConduitWorld.add_conduit(mut st.conduits, 0i32, graph.pack_pos(3i32, 64i32, 0i32), COND_ENERGY, COND_TIER_ENDER) else { assert false; return }
+    assert ConduitWorld.set_endpoint_with_target(mut st.conduits, b0, endpoint_new(b0, FACE_EAST, COND_ENERGY, EP_MODE_NONE, 0u8, 0i16, 0u8, 0u8, 0u32), 0xFFFF_FFFFu32)
+    assert ConduitWorld.set_endpoint_with_target(mut st.conduits, b1, endpoint_new(b1, FACE_WEST, COND_ENERGY, EP_MODE_OUT, 0u8, 0i16, 0u8, 0u8, 0u32), 0xFFFF_FFFFu32)
+    assert ConduitWorld.set_endpoint_with_target(mut st.conduits, b1, endpoint_new(b1, FACE_NORTH, COND_ENERGY, EP_MODE_IN, 0u8, 0i16, 0u8, 0u8, 0u32), 0xFFFF_FFFFu32)
+    assert ConduitWorld.set_endpoint_with_target(mut st.conduits, b1, endpoint_new(b1, FACE_SOUTH, COND_ENERGY, EP_MODE_IN, 0u8, 0i16, 0u8, 0u8, 0u32), 0xFFFF_FFFFu32)
+    // Cap m_a so only 5,000 fits and the rest spills to m_b within the single 20,480 budget.
+    st.world.machines.energy[m_a] = st.world.machines.energy_cap[m_a] - 5_000i64
+    let r2: ConduitBridgeStats = eio_step_conduit_machine_bridge_at_tick(mut st, 2u64)
+    assert r2.energy_moved == TRANSCEIVER_DEFAULT_ENERGY_IO
+    assert st.transceivers.nodes[ti].energy == 100_000i64 - TRANSCEIVER_DEFAULT_ENERGY_IO
+    assert st.world.machines.energy[m_a] == st.world.machines.energy_cap[m_a]
+    assert st.world.machines.energy[m_b] == TRANSCEIVER_DEFAULT_ENERGY_IO - 5_000i64
+
+    // 3. Direct zero/negative/overflow/io=0/face-mode guards on cn_bridge_energy_insert & extract.
+    assert cn_bridge_energy_insert(mut st, CN_BTGT_TRANSCEIVER, ti, 0i32, 2i32, 64i32, 0i32, FACE_UP, 0i64, false) == 0i64
+    assert cn_bridge_energy_insert(mut st, CN_BTGT_TRANSCEIVER, ti, 0i32, 2i32, 64i32, 0i32, FACE_UP, -1i64, false) == 0i64
+    assert cn_bridge_energy_insert(mut st, CN_BTGT_TRANSCEIVER, ti, 0i32, 2i32, 64i32, 0i32, FACE_UP, std.i64.MIN, false) == 0i64
+    assert cn_bridge_energy_insert(mut st, CN_BTGT_TRANSCEIVER, ti, 0i32, 2i32, 64i32, 0i32, FACE_UP, std.i64.MAX, true) == TRANSCEIVER_DEFAULT_ENERGY_IO
+    assert cn_bridge_energy_extract(mut st, CN_BTGT_TRANSCEIVER, ti, 0i32, 2i32, 64i32, 0i32, FACE_UP, 0i64, false) == 0i64
+    assert cn_bridge_energy_extract(mut st, CN_BTGT_TRANSCEIVER, ti, 0i32, 2i32, 64i32, 0i32, FACE_UP, std.i64.MIN, false) == 0i64
+    assert cn_bridge_energy_extract(mut st, CN_BTGT_TRANSCEIVER, ti, 0i32, 2i32, 64i32, 0i32, FACE_UP, std.i64.MAX, true) == TRANSCEIVER_DEFAULT_ENERGY_IO
+    st.transceivers.nodes[ti].energy_max_io = 0i64
+    assert cn_bridge_energy_insert(mut st, CN_BTGT_TRANSCEIVER, ti, 0i32, 2i32, 64i32, 0i32, FACE_UP, 100i64, false) == 0i64
+    assert cn_bridge_energy_extract(mut st, CN_BTGT_TRANSCEIVER, ti, 0i32, 2i32, 64i32, 0i32, FACE_UP, 100i64, false) == 0i64
+    st.transceivers.nodes[ti].energy_max_io = TRANSCEIVER_DEFAULT_ENERGY_IO
+    let .Some(twh) = world_pool.WorldPool.get_at(st.world.spatial, world_pool.DimPos.new(0i32, 2i32, 64i32, 0i32)) else { assert false; return }
+    let .Some(twd) = world_pool.WorldPool.dense_of(st.world.spatial, twh) else { assert false; return }
+    assert world_pool.SidePortTable.set_mode(mut st.world.ports, twd, FACE_UP, resource.kind_mask_bit(.Energy), .Output)
+    assert cn_bridge_energy_insert(mut st, CN_BTGT_TRANSCEIVER, ti, 0i32, 2i32, 64i32, 0i32, FACE_UP, 100i64, false) == 0i64
+    assert cn_bridge_energy_extract(mut st, CN_BTGT_TRANSCEIVER, ti, 0i32, 2i32, 64i32, 0i32, FACE_UP, 100i64, true) == 100i64
+    assert world_pool.SidePortTable.set_wrench_disabled(mut st.world.ports, twd, FACE_UP, true)
+    assert cn_bridge_energy_extract(mut st, CN_BTGT_TRANSCEIVER, ti, 0i32, 2i32, 64i32, 0i32, FACE_UP, 100i64, true) == 0i64
+
+    // 4. Same-transceiver loop across two faces moves 0 FE.
+    let st_loop: EnderIoModState = EnderIoModState.new()
+    let .Some(tl) = eio_place_transceiver_at(mut st_loop, 0i32, 0i32, 64i32, 0i32) else { assert false; return }
+    st_loop.transceivers.nodes[tl].energy = 10_000i64
+    let .Some(bl0) = ConduitWorld.add_conduit(mut st_loop.conduits, 0i32, graph.pack_pos(0i32, 65i32, 0i32), COND_ENERGY, COND_TIER_BASIC) else { assert false; return }
+    let .Some(bl1) = ConduitWorld.add_conduit(mut st_loop.conduits, 0i32, graph.pack_pos(1i32, 65i32, 0i32), COND_ENERGY, COND_TIER_BASIC) else { assert false; return }
+    let .Some(bl2) = ConduitWorld.add_conduit(mut st_loop.conduits, 0i32, graph.pack_pos(1i32, 64i32, 0i32), COND_ENERGY, COND_TIER_BASIC) else { assert false; return }
+    let _ = bl1
+    assert ConduitWorld.set_endpoint_with_target(mut st_loop.conduits, bl0, endpoint_new(bl0, FACE_DOWN, COND_ENERGY, EP_MODE_OUT, 0u8, 0i16, 0u8, 0u8, 0u32), 0xFFFF_FFFFu32)
+    assert ConduitWorld.set_endpoint_with_target(mut st_loop.conduits, bl2, endpoint_new(bl2, FACE_WEST, COND_ENERGY, EP_MODE_IN, 0u8, 0i16, 0u8, 0u8, 0u32), 0xFFFF_FFFFu32)
+    assert eio_step_conduit_machine_bridge(mut st_loop).energy_moved == 0i64
+    assert st_loop.transceivers.nodes[tl].energy == 10_000i64
+
+    // 5. Obelisk bridge accepts all 4 powered kinds, rejects Weather and Experience, and honors wrench-disable.
+    let .Some(o_av) = eio_place_obelisk_at(mut st, 0i32, 10i32, 64i32, 0i32, .Aversion) else { assert false; return }
+    let .Some(o_in) = eio_place_obelisk_at(mut st, 0i32, 12i32, 64i32, 0i32, .Inhibitor) else { assert false; return }
+    let .Some(o_re) = eio_place_obelisk_at(mut st, 0i32, 14i32, 64i32, 0i32, .Relocator) else { assert false; return }
+    let .Some(o_at) = eio_place_obelisk_at(mut st, 0i32, 16i32, 64i32, 0i32, .Attractor) else { assert false; return }
+    let .Some(o_we) = eio_place_obelisk_at(mut st, 0i32, 18i32, 64i32, 0i32, .Weather) else { assert false; return }
+    let .Some(o_xp) = eio_place_obelisk_at(mut st, 0i32, 20i32, 64i32, 0i32, .Experience) else { assert false; return }
+    assert cn_bridge_energy_insert(mut st, CN_BTGT_OBELISK, o_av, 0i32, 10i32, 64i32, 0i32, FACE_DOWN, 500i64, false) == 500i64
+    assert cn_bridge_energy_insert(mut st, CN_BTGT_OBELISK, o_in, 0i32, 12i32, 64i32, 0i32, FACE_DOWN, 500i64, false) == 500i64
+    assert cn_bridge_energy_insert(mut st, CN_BTGT_OBELISK, o_re, 0i32, 14i32, 64i32, 0i32, FACE_DOWN, 500i64, false) == 500i64
+    assert cn_bridge_energy_insert(mut st, CN_BTGT_OBELISK, o_at, 0i32, 16i32, 64i32, 0i32, FACE_DOWN, std.i64.MAX, false) == OBELISK_DEFAULT_ENERGY_CAP
+    assert cn_bridge_energy_insert(mut st, CN_BTGT_OBELISK, o_we, 0i32, 18i32, 64i32, 0i32, FACE_DOWN, 500i64, false) == 0i64
+    assert cn_bridge_energy_insert(mut st, CN_BTGT_OBELISK, o_xp, 0i32, 20i32, 64i32, 0i32, FACE_DOWN, 500i64, false) == 0i64
+    let .Some(owh) = world_pool.WorldPool.get_at(st.world.spatial, world_pool.DimPos.new(0i32, 10i32, 64i32, 0i32)) else { assert false; return }
+    let .Some(owd) = world_pool.WorldPool.dense_of(st.world.spatial, owh) else { assert false; return }
+    assert world_pool.SidePortTable.set_wrench_disabled(mut st.world.ports, owd, FACE_DOWN, true)
+    assert cn_bridge_energy_insert(mut st, CN_BTGT_OBELISK, o_av, 0i32, 10i32, 64i32, 0i32, FACE_DOWN, 500i64, false) == 0i64
+
+    // 6. emh_has_bridge_target masks Transceiver so default set_endpoint(target=bundle_idx=0)
+    //    cannot misroute conduit energy_buf into an unrelated machine at index 0.
+    let st_mask: EnderIoModState = EnderIoModState.new()
+    let m0: u64 = MachinePool.add(mut st_mask.world.machines, .AlloySmelter, CapacitorSlot.from_kind(.Basic), 50i32, 64i32, 50i32, 0i32)
+    assert m0 == 0u64
+    let .Some(tm) = eio_place_transceiver_at(mut st_mask, 0i32, 1i32, 64i32, 0i32) else { assert false; return }
+    st_mask.transceivers.nodes[tm].active = false
+    let .Some(bm) = ConduitWorld.add_conduit(mut st_mask.conduits, 0i32, graph.pack_pos(0i32, 64i32, 0i32), COND_ENERGY, COND_TIER_BASIC) else { assert false; return }
+    assert bm == 0u32
+    assert ConduitWorld.insert_bundle_energy(mut st_mask.conduits, bm, 500i64) == 500i64
+    assert ConduitWorld.set_endpoint(mut st_mask.conduits, bm, endpoint_new(bm, FACE_EAST, COND_ENERGY, EP_MODE_IN, 0u8, 0i16, 0u8, 0u8, 0u32))
+    eio_step_server_tick(mut st_mask)
+    assert st_mask.world.machines.energy[0u64] == 0i64
+    assert st_mask.conduits.bundles[0u64].energy_buf == 500i64
+
+    // 7. New conduit endpoints created via GUI SDK or C2S packets bind target 0xFFFF_FFFF (not bundle_idx).
+    let host_g: EioLiveScreenHost = EioLiveScreenHost.new()
+    host_g.base.active_screen_id = .Some(EIO_SCREEN_CONDUIT)
+    let ui_g: EioGuiSdkState = EioGuiSdkState.new()
+    let rc_g: EioRenderCache = EioRenderCache.new()
+    ui_g.conduit_tab = EIO_SDK_TAB_ENERGY
+    st_mask.conduit_view.selected_face = FACE_WEST
+    st_mask.conduit_view.insert_enabled = true
+    st_mask.conduit_view.extract_enabled = false
+    assert eio_gui_sdk_apply_action(mut host_g, mut st_mask, mut ui_g, mut rc_g, 0i32, 0i32, 64i32, 0i32, .ConduitConfigChanged)
+    let .Some((gt_idx, _)) = ehk_cond_find_ep_target(st_mask.conduits, bm, FACE_WEST, COND_ENERGY) else { assert false; return }
+    assert gt_idx == 0xFFFF_FFFFu32
+    let rev: u32 = 1u32
+    let sender: EioSenderContext = EioSenderContext {
+        dim: 0i32, x: 0.5f64, y: 64.0f64, z: 0.5f64,
+        player_hi: 0u64, player_lo: 1u64,
+        has_staff: false, has_passcode: false,
+        max_reach_dist: 0.0f64, max_travel_dist: 0.0f64,
+    }
+    let pkt: EioC2sPacket = .ConduitChannel {
+        screen_rev: 1u32, dim: 0i32, pos: graph.pack_pos(0i32, 64i32, 0i32),
+        face: FACE_NORTH, cond_type: COND_ENERGY, channel: 2u8,
+    }
+    let c2s_ok: bool = match try { apply_eio_c2s(mut st_mask, pkt, sender, mut rev)? } {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+    assert c2s_ok
+    let .Some((ct_idx, _)) = ehk_cond_find_ep_target(st_mask.conduits, bm, FACE_NORTH, COND_ENERGY) else { assert false; return }
+    assert ct_idx == 0xFFFF_FFFFu32
+    eio_step_server_tick(mut st_mask)
+    assert st_mask.world.machines.energy[0u64] == 0i64
+    assert st_mask.conduits.bundles[0u64].energy_buf == 500i64
+}

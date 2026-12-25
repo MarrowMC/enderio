@@ -5112,7 +5112,12 @@ pub fn apply_eio_c2s(
             let had: bool = ConduitWorld.get_endpoint(st.conduits, bidx, face, cond_type) is .Some(_)
             if !had || ep.channel != channel {
                 ep.channel = channel
-                if !ConduitWorld.set_endpoint(mut st.conduits, bidx, ep) {
+                let ok: bool = if had {
+                    ConduitWorld.set_endpoint(mut st.conduits, bidx, ep)
+                } else {
+                    ConduitWorld.set_endpoint_with_target(mut st.conduits, bidx, ep, 0xFFFF_FFFFu32)
+                }
+                if !ok {
                     fail EioNetError.TargetNotFound
                 }
                 changed = true
@@ -5125,7 +5130,12 @@ pub fn apply_eio_c2s(
             let had: bool = ConduitWorld.get_endpoint(st.conduits, bidx, face, cond_type) is .Some(_)
             if !had || ep.priority != clamped {
                 ep.priority = clamped
-                if !ConduitWorld.set_endpoint(mut st.conduits, bidx, ep) {
+                let ok: bool = if had {
+                    ConduitWorld.set_endpoint(mut st.conduits, bidx, ep)
+                } else {
+                    ConduitWorld.set_endpoint_with_target(mut st.conduits, bidx, ep, 0xFFFF_FFFFu32)
+                }
+                if !ok {
                     fail EioNetError.TargetNotFound
                 }
                 changed = true
@@ -5142,7 +5152,12 @@ pub fn apply_eio_c2s(
             let had: bool = ConduitWorld.get_endpoint(st.conduits, bidx, face, cond_type) is .Some(_)
             if !had || ep.flags != next_flags {
                 ep.flags = next_flags
-                if !ConduitWorld.set_endpoint(mut st.conduits, bidx, ep) {
+                let ok: bool = if had {
+                    ConduitWorld.set_endpoint(mut st.conduits, bidx, ep)
+                } else {
+                    ConduitWorld.set_endpoint_with_target(mut st.conduits, bidx, ep, 0xFFFF_FFFFu32)
+                }
+                if !ok {
                     fail EioNetError.TargetNotFound
                 }
                 changed = true
@@ -5159,7 +5174,12 @@ pub fn apply_eio_c2s(
             let had: bool = ConduitWorld.get_endpoint(st.conduits, bidx, face, cond_type) is .Some(_)
             if !had || ep.flags != next_flags {
                 ep.flags = next_flags
-                if !ConduitWorld.set_endpoint(mut st.conduits, bidx, ep) {
+                let ok: bool = if had {
+                    ConduitWorld.set_endpoint(mut st.conduits, bidx, ep)
+                } else {
+                    ConduitWorld.set_endpoint_with_target(mut st.conduits, bidx, ep, 0xFFFF_FFFFu32)
+                }
+                if !ok {
                     fail EioNetError.TargetNotFound
                 }
                 changed = true

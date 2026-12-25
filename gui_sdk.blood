@@ -4342,7 +4342,9 @@ pub fn eio_gui_sdk_apply_action(
                 let prev_fid: u32 = 0u32
                 let prev_rs_ch: u8 = 0u8
                 let prev_rs_m: u8 = EIO_SDK_RS_ALWAYS
+                let had_prev: bool = false
                 if ConduitWorld.get_endpoint(st.conduits, bidx, face, ct) is .Some(prev) {
+                    had_prev = true
                     prev_fid = prev.filter_id
                     prev_rs_ch = ep_rs_channel(prev)
                     prev_rs_m = ep_rs_mode(prev) & 3u8
@@ -4369,7 +4371,12 @@ pub fn eio_gui_sdk_apply_action(
                     | (if st.conduit_view.round_robin { EP_FLAG_RR } else { 0u8 })
                     | (if st.conduit_view.self_feed { EP_FLAG_SELF_FEED } else { 0u8 })
                 let updated: FaceConduitEndpoint = endpoint_new(bidx, face, ct, mode, ins_ch, st.conduit_view.priority, flags, st.conduit_view.speed_upgrades, prev_fid)
-                if ConduitWorld.set_endpoint(mut st.conduits, bidx, updated) {
+                let set_ok: bool = if had_prev {
+                    ConduitWorld.set_endpoint(mut st.conduits, bidx, updated)
+                } else {
+                    ConduitWorld.set_endpoint_with_target(mut st.conduits, bidx, updated, 0xFFFF_FFFFu32)
+                }
+                if set_ok {
                     let dual: FaceEndpointDualConfig = match prev_dual {
                         .Some(d) => d,
                         .None => ep_dual_from_endpoint(updated),

@@ -4651,6 +4651,7 @@ priv const CN_BTGT_MACHINE: u8 = 1u8
 priv const CN_BTGT_BANK: u8 = 2u8
 priv const CN_BTGT_OBELISK: u8 = 3u8
 priv const CN_BTGT_HOPPER: u8 = 4u8
+priv const CN_BTGT_TRANSCEIVER: u8 = 5u8
 
 priv fn cn_bridge_find_hopper(st: EnderIoModState, dim: i32, x: i32, y: i32, z: i32) -> Option<u64> {
     let hn: u64 = st.obelisks.hoppers.len()
@@ -4698,6 +4699,56 @@ priv fn cn_bridge_find_obelisk(st: EnderIoModState, dim: i32, x: i32, y: i32, z:
     .None
 }
 
+priv fn cn_bridge_find_transceiver(st: EnderIoModState, dim: i32, x: i32, y: i32, z: i32) -> Option<u64> {
+    let tn: u64 = st.transceivers.nodes.len()
+    let ti: u64 = 0u64
+    while ti < tn {
+        if st.transceivers.nodes[ti].dim == dim
+            && st.transceivers.nodes[ti].x == x
+            && st.transceivers.nodes[ti].y == y
+            && st.transceivers.nodes[ti].z == z
+        {
+            return .Some(ti)
+        }
+        ti += 1u64
+    }
+    .None
+}
+
+priv fn cn_bridge_world_energy_face_open(
+    w: EnderIoWorld,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    opp: u8,
+    is_insert: bool,
+) -> bool {
+    let dp: world_pool.DimPos = world_pool.DimPos.new(dim, x, y, z)
+    let .Some(h) = world_pool.WorldPool.get_at(w.spatial, dp) else {
+        return true
+    }
+    let .Some(d) = world_pool.WorldPool.dense_of(w.spatial, h) else {
+        return true
+    }
+    if world_pool.SidePortTable.is_wrench_disabled(w.ports, d, opp) {
+        return false
+    }
+    let pm: world_pool.PortMode = world_pool.SidePortTable.get_mode(w.ports, d, opp)
+    let km: u8 = world_pool.SidePortTable.get_kind_mask(w.ports, d, opp)
+    if pm == .Disabled && km == 0u8 {
+        return true
+    }
+    if (km & resource.kind_mask_bit(.Energy)) == 0u8 {
+        return false
+    }
+    if is_insert {
+        world_pool.PortMode.can_input(pm)
+    } else {
+        world_pool.PortMode.can_output(pm)
+    }
+}
+
 priv fn cn_bridge_neighbor(w: ConduitWorld, ep: FaceConduitEndpoint) -> (i32, i32, i32, i32, u8) {
     let b: ConduitBundle = w.bundles[ep.bundle_idx.to_u64()]
     let np: u64 = graph.offset_pos(b.pos, ep.face)
@@ -4718,6 +4769,9 @@ priv fn cn_bridge_resolve_target(st: EnderIoModState, dim: i32, nx: i32, ny: i32
     }
     if cn_bridge_find_hopper(st, dim, nx, ny, nz) is .Some(hi) {
         return (CN_BTGT_HOPPER, hi)
+    }
+    if cn_bridge_find_transceiver(st, dim, nx, ny, nz) is .Some(ti) {
+        return (CN_BTGT_TRANSCEIVER, ti)
     }
     (CN_BTGT_NONE, 0u64)
 }
@@ -4775,6 +4829,21 @@ priv fn cn_bridge_energy_extract(
             return 0i64
         }
         CapacitorBankPool.extract_energy_at(mut st.world.banks, dp, want, simulate)
+    } else if kind == CN_BTGT_TRANSCEIVER {
+        if !cn_bridge_world_energy_face_open(st.world, dim, x, y, z, opp, false) {
+            return 0i64
+        }
+        let cur: i64 = st.transceivers.nodes[idx].energy
+        let io_lim: i64 = st.transceivers.nodes[idx].energy_max_io
+        if cur <= 0i64 || io_lim <= 0i64 {
+            return 0i64
+        }
+        let avail: i64 = if cur < io_lim { cur } else { io_lim }
+        let take: i64 = if want < avail { want } else { avail }
+        if !simulate && take > 0i64 {
+            st.transceivers.nodes[idx].energy = cur - take
+        }
+        take
     } else {
         0i64
     }
@@ -4807,6 +4876,11 @@ priv fn cn_bridge_energy_insert(
         }
         CapacitorBankPool.insert_energy_at(mut st.world.banks, dp, want, simulate)
     } else if kind == CN_BTGT_OBELISK {
+        if !obelisk_uses_energy(st.obelisks.obelisks[idx].kind)
+            || !cn_bridge_world_energy_face_open(st.world, dim, x, y, z, opp, true)
+        {
+            return 0i64
+        }
         let cur: i64 = st.obelisks.obelisks[idx].energy
         if cur < 0i64 || cur >= OBELISK_DEFAULT_ENERGY_CAP {
             return 0i64
@@ -4827,6 +4901,23 @@ priv fn cn_bridge_energy_insert(
         let put: i64 = if want < space { want } else { space }
         if !simulate && put > 0i64 {
             st.obelisks.hoppers[idx].energy = cur + put
+        }
+        put
+    } else if kind == CN_BTGT_TRANSCEIVER {
+        if !cn_bridge_world_energy_face_open(st.world, dim, x, y, z, opp, true) {
+            return 0i64
+        }
+        let cur: i64 = st.transceivers.nodes[idx].energy
+        let cap: i64 = st.transceivers.nodes[idx].energy_cap
+        let io_lim: i64 = st.transceivers.nodes[idx].energy_max_io
+        if cap <= 0i64 || io_lim <= 0i64 || cur < 0i64 || cur >= cap {
+            return 0i64
+        }
+        let space: i64 = cap - cur
+        let room: i64 = if space < io_lim { space } else { io_lim }
+        let put: i64 = if want < room { want } else { room }
+        if !simulate && put > 0i64 {
+            st.transceivers.nodes[idx].energy = cur + put
         }
         put
     } else {
@@ -4923,8 +5014,8 @@ priv fn cn_bridge_move_items(
 }
 
 /// Bridges `st.conduits` endpoints directly to adjacent `MachinePool`, `CapacitorBankPool`,
-/// `Obelisk`, and `ImpulseHopper` blocks at `(dim, x, y, z) + face_offset` for energy, items,
-/// and fluids (in mB) at simulation `tick`.
+/// powered `Obelisk`, `ImpulseHopper`, and `DimensionalTransceiver` blocks at
+/// `(dim, x, y, z) + face_offset` for energy, items, and fluids (in mB) at simulation `tick`.
 ///
 /// Honors compiled `ChannelRouter` channels (including dual insert/extract channels and filters),
 /// endpoint redstone gating, wrench-disabled faces, and either legacy or 8.2.12 transfer rates
@@ -4949,6 +5040,16 @@ pub fn eio_step_conduit_machine_bridge_at_tick(mut st: EnderIoModState, tick: u6
             let tier: u8 = bundle_get_tier(st.conduits.bundles[ep.bundle_idx.to_u64()], ep.cond_type)
             if ep.cond_type == COND_ENERGY {
                 let r: i64 = cn_energy_rate_for(st.conduits, tier)
+                if st.transceivers.nodes.len() > 0u64 {
+                    let (nd, nx, ny, nz, _): (i32, i32, i32, i32, u8) = cn_bridge_neighbor(st.conduits, ep)
+                    if cn_bridge_find_transceiver(st, nd, nx, ny, nz) is .Some(ti) {
+                        let io_lim: i64 = st.transceivers.nodes[ti].energy_max_io
+                        let clean_io: i64 = if io_lim > 0i64 { io_lim } else { 0i64 }
+                        if clean_io < r {
+                            r = clean_io
+                        }
+                    }
+                }
                 st.conduits.scratch_ext_rem[ei] = r
                 st.conduits.scratch_ins_rem[ei] = r
             } else if ep.cond_type == COND_ITEM {
@@ -4996,7 +5097,7 @@ pub fn eio_step_conduit_machine_bridge_at_tick(mut st: EnderIoModState, tick: u6
             if st.conduits.scratch_ext_rem[gi] > 0i64 && cn_ep_is_enabled_now(st.conduits, ext_ep) {
                 let (sd, sx, sy, sz, sopp): (i32, i32, i32, i32, u8) = cn_bridge_neighbor(st.conduits, ext_ep)
                 let (sk, si): (u8, u64) = cn_bridge_resolve_target(st, sd, sx, sy, sz)
-                if sk == CN_BTGT_MACHINE || sk == CN_BTGT_BANK {
+                if sk == CN_BTGT_MACHINE || sk == CN_BTGT_BANK || sk == CN_BTGT_TRANSCEIVER {
                     let prev_cur: u32 = st.conduits.router_banks[et].comps[c].router.rr_cursor[li.to_u64()]
                     let n_routes: u32 = cn_plan_component_routes(
                         mut st.conduits.router_banks.view_of_mut(), et, c, li,
@@ -5031,6 +5132,8 @@ pub fn eio_step_conduit_machine_bridge_at_tick(mut st: EnderIoModState, tick: u6
                                             if st.world.banks.clusters[si].tick_out >= refund {
                                                 st.world.banks.clusters[si].tick_out -= refund
                                             }
+                                        } else if sk == CN_BTGT_TRANSCEIVER && si < st.transceivers.nodes.len() {
+                                            st.transceivers.nodes[si].energy = resource.sat_add_i64(st.transceivers.nodes[si].energy, refund)
                                         } else {
                                             let _: i64 = cn_bridge_energy_insert(mut st, sk, si, sd, sx, sy, sz, sopp, refund, false)
                                         }
@@ -5204,7 +5307,7 @@ pub fn eio_step_conduit_machine_bridge_at_tick(mut st: EnderIoModState, tick: u6
 }
 
 /// Bridges `st.conduits` endpoints directly to adjacent `MachinePool`, `CapacitorBankPool`,
-/// `Obelisk`, and `ImpulseHopper` blocks at `st.tick`.
+/// powered `Obelisk`, `ImpulseHopper`, and `DimensionalTransceiver` blocks at `st.tick`.
 pub fn eio_step_conduit_machine_bridge(mut st: EnderIoModState) -> ConduitBridgeStats {
     eio_step_conduit_machine_bridge_at_tick(mut st, st.tick)
 }

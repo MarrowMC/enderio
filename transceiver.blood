@@ -317,6 +317,19 @@ pub fn DimensionalTransceiver.insert_energy(
     take
 }
 
+/// Extracts up to `amount` FE from `t.energy`, returning the removed amount.
+pub fn DimensionalTransceiver.extract_energy(
+    mut t: DimensionalTransceiver,
+    amount: i64,
+) -> i64 {
+    if amount <= 0i64 || t.energy <= 0i64 {
+        return 0i64
+    }
+    let take: i64 = if amount < t.energy { amount } else { t.energy }
+    t.energy -= take
+    take
+}
+
 /// Inserts up to `amount` mB of `key` into `t.send_fluid`, returning accepted mB.
 pub fn DimensionalTransceiver.insert_send_fluid(
     mut t: DimensionalTransceiver,

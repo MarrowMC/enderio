@@ -461,8 +461,8 @@ pub fn eio_enable_8212_rates(mut st: EnderIoModState) {
 }
 
 /// Returns `true` when the neighbor block faced by `ep` resolves to a coordinate-backed
-/// `MachinePool`, `CapacitorBankPool`, `Obelisk`, or `ImpulseHopper` bridged by
-/// `eio_step_conduit_machine_bridge`.
+/// `MachinePool`, `CapacitorBankPool`, `Obelisk`, `ImpulseHopper`, or
+/// `DimensionalTransceiver` bridged by `eio_step_conduit_machine_bridge`.
 priv fn emh_has_bridge_target(st: EnderIoModState, ep: FaceConduitEndpoint) -> bool {
     let bu: u64 = ep.bundle_idx.to_u64()
     if bu >= st.conduits.bundles.len() {
@@ -485,6 +485,17 @@ priv fn emh_has_bridge_target(st: EnderIoModState, ep: FaceConduitEndpoint) -> b
             return true
         }
         oi += 1u64
+    }
+    let ti: u64 = 0u64
+    while ti < st.transceivers.nodes.len() {
+        if st.transceivers.nodes[ti].dim == b.dim
+            && st.transceivers.nodes[ti].x == nx
+            && st.transceivers.nodes[ti].y == ny
+            && st.transceivers.nodes[ti].z == nz
+        {
+            return true
+        }
+        ti += 1u64
     }
     let hi: u64 = 0u64
     while hi < st.obelisks.hoppers.len() {

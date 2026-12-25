@@ -88,6 +88,17 @@ pub fn obelisk_upkeep_fe_t(kind: ObeliskKind) -> i64 {
     }
 }
 
+/// Returns `true` when `kind` stores and consumes Forge Energy (FE).
+///
+/// `Weather` runs on catalyst fluid plus a firework rocket and `Experience`
+/// stores XP without FE, so neither exposes an energy sink.
+pub fn obelisk_uses_energy(kind: ObeliskKind) -> bool {
+    match kind {
+        .Aversion | .Inhibitor | .Relocator | .Attractor => true,
+        .Weather | .Experience => false,
+    }
+}
+
 /// Placed Ender IO obelisk block covering a cubic Chebyshev radius `range` around `(x, y, z)`.
 @derive(Copy, Eq)
 pub struct Obelisk {

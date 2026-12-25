@@ -539,6 +539,15 @@ test "build_enderio_sound_pack_assets bundles sounds.json and all 5 deterministi
         i += 1u64
     }
 
+    // `build_enderio_sounds_json` matches the manifest byte-for-byte, and every event maps to a canonical `.ogg` path.
+    let sj: str = build_enderio_sounds_json()
+    assert std.bytes.eq(sj, pack_a[0u64].data.view_of())
+    assert audio.ogg_sound_asset_path(EIO_MOD_ID, "enderio:item/wrench_click") == "assets/enderio/sounds/item/wrench_click.ogg"
+    assert audio.ogg_sound_asset_path(EIO_MOD_ID, "enderio:machine/alloy_smelter") == "assets/enderio/sounds/machine/alloy_smelter.ogg"
+    assert audio.ogg_sound_asset_path(EIO_MOD_ID, "enderio:machine/generator") == "assets/enderio/sounds/machine/generator.ogg"
+    assert audio.ogg_sound_asset_path(EIO_MOD_ID, "enderio:machine/sag_mill") == "assets/enderio/sounds/machine/sag_mill.ogg"
+    assert audio.ogg_sound_asset_path(EIO_MOD_ID, "enderio:machine/zlogic_zap") == "assets/enderio/sounds/machine/zlogic_zap.ogg"
+
     // Validate JSON manifest contents for all 5 events.
     let cur: std.json.Cursor = std.json.Cursor.new(pack_a[0u64].data.view_of())
     assert cur.field("machine.sag_mill")?.field("sounds")?.index(0u64)?.field("name")?.as_str()? == "enderio:machine/sag_mill"

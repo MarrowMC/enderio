@@ -912,20 +912,10 @@ priv fn epb_build_mcnt_clot_builder(mcnt_view: [u8]) -> pack.ClotBuilder {
     epb_add_missing_companion_models(mut clot)
     epb_add_fluid_bucket_models_from_mcnt(mut clot, mcnt_view)
     epb_add_client_item_defs_from_mcnt(mut clot, mcnt_view)
-    epb_add_sound_pack_assets(mut clot)
 
     let elem_count: u32 = EIO_TOTAL_BLOCK_COUNT + EIO_TOTAL_ITEM_COUNT + EIO_FLUID_COUNT
     clot.set_section_bytes(pack.SECT_CONTENT_DEFS, elem_count, mcnt_view)
     clot
-}
-
-priv fn epb_add_sound_pack_assets(mut clot: pack.ClotBuilder) {
-    let assets: Vec<audio.SoundPackAsset> = build_enderio_sound_pack_assets()
-    let i: u64 = 0u64
-    while i < assets.len() {
-        clot.add_asset(assets[i].path.clone(), assets[i].data.view_of())
-        i += 1u64
-    }
 }
 
 /// Builds a deterministic, BLAKE3-256-sealed companion `.clot` for Ender IO ready
@@ -944,15 +934,18 @@ priv fn epb_add_sound_pack_assets(mut clot: pack.ClotBuilder) {
 /// loader-free model overrides for `powered_spawner`, fluid tanks, capacitor banks,
 /// conduit facades, and `defs.blood` name aliases, 2-layer fluid-tinted
 /// `models/item/*_bucket.json` + `items/*_bucket.json` for all 11 Ender IO fluid
-/// buckets, the 6 clean-room procedural sound bundle assets (`assets/enderio/sounds.json`
-/// plus 5 RIFF/WAVE PCM16LE clips from `build_enderio_sound_pack_assets`), and
-/// a `models/marrow_fallback/block/conduit.json` compact `[6..10]` `conduit_connector` hub fallback, and
-/// `26.1.2` `assets/enderio/items/<id>.json` definitions for every registered item in
-/// `TBL_ITEM` (including index-0 constant dye RGB tints for dyed glass variants).
+/// buckets, a `models/marrow_fallback/block/conduit.json` compact `[6..10]`
+/// `conduit_connector` hub fallback, and `26.1.2` `assets/enderio/items/<id>.json`
+/// definitions for every registered item in `TBL_ITEM` (including index-0 constant dye
+/// RGB tints for dyed glass variants).
 ///
-/// Zero upstream textures, `.ogg` files, or `assets/enderio/lang/en_us.json` files are
-/// included so the mounted `enderio_assets.clot` continues supplying all real Unlicense/CC0
-/// PNGs and upstream localization without shadowing. A non-colliding
+/// Zero upstream textures, `.wav`/`.ogg` audio files, `assets/enderio/sounds.json`, or
+/// `assets/enderio/lang/en_us.json` files are emitted here: `assets/enderio/sounds.json`
+/// and the 5 clean-room Ogg Vorbis `.ogg` clips (transcoded from `sounds.blood`) live
+/// together under `assets/enderio/` for `marrow fuse` and `enderio-assets-*.zip` so
+/// Minecraft never receives unplayable `.wav` files or a dangling `sounds.json`, and
+/// `enderio_assets.clot` continues supplying all real Unlicense/CC0 PNGs and upstream
+/// localization without shadowing. A non-colliding
 /// `assets/enderio_marrow/lang/en_us.json` overlay supplies the `EIO_LANG_OVERLAY_KEY_COUNT`
 /// registered block, item, and creative tab display names absent from upstream
 /// `assets/enderio/lang/en_us.json` (including all 612 collision-predicate glass variants,

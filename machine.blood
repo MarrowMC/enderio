@@ -361,6 +361,129 @@ pub fn GrindingBall.soularium() -> GrindingBall {
     }
 }
 
+/// Returns a Conductive Alloy grinding ball (`1.35x` main, `1.00x` bonus, `1.00x` power, `40,000` FE durability).
+pub fn GrindingBall.conductive_alloy() -> GrindingBall {
+    GrindingBall {
+        main_mul: 1.35f32,
+        bonus_mul: 1.0f32,
+        power_mul: 1.0f32,
+        durability: 40_000i32,
+        max_durability: 40_000i32,
+    }
+}
+
+/// Returns an Energetic Alloy grinding ball (`1.60x` main, `1.10x` bonus, `1.10x` power, `80,000` FE durability).
+pub fn GrindingBall.energetic_alloy() -> GrindingBall {
+    GrindingBall {
+        main_mul: 1.6f32,
+        bonus_mul: 1.1f32,
+        power_mul: 1.1f32,
+        durability: 80_000i32,
+        max_durability: 80_000i32,
+    }
+}
+
+/// Returns a Vibrant Alloy grinding ball (`1.75x` main, `1.35x` bonus, `1.13x` power, `80,000` FE durability).
+pub fn GrindingBall.vibrant_alloy() -> GrindingBall {
+    GrindingBall {
+        main_mul: 1.75f32,
+        bonus_mul: 1.35f32,
+        power_mul: 1.13f32,
+        durability: 80_000i32,
+        max_durability: 80_000i32,
+    }
+}
+
+/// Returns a Redstone Alloy grinding ball (`1.00x` main, `1.00x` bonus, `0.35x` power, `30,000` FE durability).
+pub fn GrindingBall.redstone_alloy() -> GrindingBall {
+    GrindingBall {
+        main_mul: 1.0f32,
+        bonus_mul: 1.0f32,
+        power_mul: 0.35f32,
+        durability: 30_000i32,
+        max_durability: 30_000i32,
+    }
+}
+
+/// Returns a Pulsating Alloy grinding ball (`1.00x` main, `1.85x` bonus, `1.00x` power, `100,000` FE durability).
+pub fn GrindingBall.pulsating_alloy() -> GrindingBall {
+    GrindingBall {
+        main_mul: 1.0f32,
+        bonus_mul: 1.85f32,
+        power_mul: 1.0f32,
+        durability: 100_000i32,
+        max_durability: 100_000i32,
+    }
+}
+
+/// Resolves the canonical `ID_BALL_*` numeric item ID for an active `GrindingBall`, or `.None` when inactive.
+pub fn eio_grinding_ball_item_id(ball: GrindingBall) -> Option<u32> {
+    if !GrindingBall.is_active(ball) {
+        return .None
+    }
+    if ball.max_durability == 125_000i32 {
+        .Some(ID_BALL_DARK_STEEL)
+    } else if ball.max_durability == 100_000i32 {
+        .Some(ID_BALL_PULSATING_ALLOY)
+    } else if ball.max_durability == 80_000i32 {
+        if ball.main_mul >= 1.68f32 {
+            .Some(ID_BALL_VIBRANT_ALLOY)
+        } else if ball.main_mul >= 1.4f32 {
+            .Some(ID_BALL_ENERGETIC_ALLOY)
+        } else {
+            .Some(ID_BALL_SOULARIUM)
+        }
+    } else if ball.max_durability == 75_000i32 {
+        .Some(ID_BALL_END_STEEL)
+    } else if ball.max_durability == 40_000i32 {
+        .Some(ID_BALL_CONDUCTIVE_ALLOY)
+    } else if ball.max_durability == 30_000i32 {
+        .Some(ID_BALL_REDSTONE_ALLOY)
+    } else {
+        .Some(ID_BALL_FLINT)
+    }
+}
+
+priv fn emch_key_matches_eio_item(key: u64, id: u32, path: str) -> bool {
+    if key == 0u64 {
+        return false
+    }
+    if key == content.id_hash(EIO_MOD_ID, path) {
+        return true
+    }
+    let rk: resource.ResourceKey = resource.key_from_bits(key)
+    if resource.key_kind_raw(rk) != resource.kind_to_u8(.Item) || resource.key_meta_hash(rk) != 0u32 {
+        return false
+    }
+    key == eio_item_key(id).bits || key == resource.key_new(.Item, id, 0u32).bits
+}
+
+/// Resolves a `GrindingBall` strictly from a known grinding ball item key (raw 64-bit hash,
+/// folded canonical key, or legacy numeric key, all with `meta_id == 0`), or `.None` otherwise.
+pub fn eio_grinding_ball_from_key(key: u64) -> Option<GrindingBall> {
+    if emch_key_matches_eio_item(key, ID_BALL_FLINT, "flint_grinding_ball") {
+        .Some(GrindingBall.flint())
+    } else if emch_key_matches_eio_item(key, ID_BALL_DARK_STEEL, "dark_steel_grinding_ball") {
+        .Some(GrindingBall.dark_steel())
+    } else if emch_key_matches_eio_item(key, ID_BALL_END_STEEL, "end_steel_grinding_ball") {
+        .Some(GrindingBall.end_steel())
+    } else if emch_key_matches_eio_item(key, ID_BALL_SOULARIUM, "soularium_grinding_ball") {
+        .Some(GrindingBall.soularium())
+    } else if emch_key_matches_eio_item(key, ID_BALL_CONDUCTIVE_ALLOY, "conductive_alloy_grinding_ball") {
+        .Some(GrindingBall.conductive_alloy())
+    } else if emch_key_matches_eio_item(key, ID_BALL_ENERGETIC_ALLOY, "energetic_alloy_grinding_ball") {
+        .Some(GrindingBall.energetic_alloy())
+    } else if emch_key_matches_eio_item(key, ID_BALL_VIBRANT_ALLOY, "vibrant_alloy_grinding_ball") {
+        .Some(GrindingBall.vibrant_alloy())
+    } else if emch_key_matches_eio_item(key, ID_BALL_REDSTONE_ALLOY, "redstone_alloy_grinding_ball") {
+        .Some(GrindingBall.redstone_alloy())
+    } else if emch_key_matches_eio_item(key, ID_BALL_PULSATING_ALLOY, "pulsating_alloy_grinding_ball") {
+        .Some(GrindingBall.pulsating_alloy())
+    } else {
+        .None
+    }
+}
+
 /// Returns `true` when `ball` still has remaining durability (`> 0`).
 pub fn GrindingBall.is_active(ball: GrindingBall) -> bool {
     ball.durability > 0i32
@@ -2747,27 +2870,10 @@ priv fn emch_is_broken_spawner_bits(bits: u64) -> bool {
 }
 
 priv fn emch_grinding_ball_for_key(k: resource.ResourceKey) -> Option<GrindingBall> {
-    if resource.key_matches(k, resource.key_new(.Item, ID_BALL_FLINT, 0u32), false)
-        || resource.key_matches(k, eio_item_key(ID_BALL_FLINT), false)
-    {
-        return .Some(GrindingBall.flint())
+    if resource.key_kind_raw(k) != resource.kind_to_u8(.Item) || resource.key_meta_hash(k) != 0u32 {
+        return .None
     }
-    if resource.key_matches(k, resource.key_new(.Item, ID_BALL_DARK_STEEL, 0u32), false)
-        || resource.key_matches(k, eio_item_key(ID_BALL_DARK_STEEL), false)
-    {
-        return .Some(GrindingBall.dark_steel())
-    }
-    if resource.key_matches(k, resource.key_new(.Item, ID_BALL_END_STEEL, 0u32), false)
-        || resource.key_matches(k, eio_item_key(ID_BALL_END_STEEL), false)
-    {
-        return .Some(GrindingBall.end_steel())
-    }
-    if resource.key_matches(k, resource.key_new(.Item, ID_BALL_SOULARIUM, 0u32), false)
-        || resource.key_matches(k, eio_item_key(ID_BALL_SOULARIUM), false)
-    {
-        return .Some(GrindingBall.soularium())
-    }
-    .None
+    eio_grinding_ball_from_key(k.bits)
 }
 
 /// Loads one grinding ball from `SagMill` input slot `1` into `pool.ball[idx]` when no active ball is loaded.

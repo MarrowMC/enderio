@@ -640,6 +640,69 @@ pub fn eio_tag_conduit_filter() -> u64 {
     content.id_hash("enderio", "conduit_filters")
 }
 
+priv fn eg_conduit_filter_ids() -> [u32; 19] {
+    [
+        ID_ITEM_BASIC_ITEM_FILTER,
+        ID_ITEM_ADVANCED_ITEM_FILTER,
+        ID_ITEM_BIG_ITEM_FILTER,
+        ID_ITEM_BIG_ADVANCED_ITEM_FILTER,
+        ID_ITEM_BASIC_FLUID_FILTER,
+        ID_ITEM_LIMITED_ITEM_FILTER,
+        ID_ITEM_BASIC_SOUL_FILTER,
+        ID_ITEM_BASIC_CHEMICAL_FILTER,
+        ID_ITEM_REDSTONE_NOT_FILTER,
+        ID_ITEM_REDSTONE_OR_FILTER,
+        ID_ITEM_REDSTONE_AND_FILTER,
+        ID_ITEM_REDSTONE_NOR_FILTER,
+        ID_ITEM_REDSTONE_NAND_FILTER,
+        ID_ITEM_REDSTONE_XOR_FILTER,
+        ID_ITEM_REDSTONE_XNOR_FILTER,
+        ID_ITEM_REDSTONE_TOGGLE_FILTER,
+        ID_ITEM_REDSTONE_COUNTING_FILTER,
+        ID_ITEM_REDSTONE_SENSOR_FILTER,
+        ID_ITEM_REDSTONE_TIMER_FILTER,
+    ]
+}
+
+priv fn eg_grinding_ball_ids() -> [u32; 9] {
+    [
+        ID_BALL_FLINT,
+        ID_BALL_DARK_STEEL,
+        ID_BALL_END_STEEL,
+        ID_BALL_SOULARIUM,
+        ID_BALL_CONDUCTIVE_ALLOY,
+        ID_BALL_ENERGETIC_ALLOY,
+        ID_BALL_VIBRANT_ALLOY,
+        ID_BALL_REDSTONE_ALLOY,
+        ID_BALL_PULSATING_ALLOY,
+    ]
+}
+
+/// Returns `true` when `key` identifies a valid Ender IO conduit filter item (raw 64-bit hash,
+/// folded canonical key, or legacy numeric key).
+pub fn eio_is_valid_conduit_filter_key(key: u64) -> bool {
+    if key == 0u64 {
+        return false
+    }
+    let rk: resource.ResourceKey = resource.key_from_bits(key)
+    let is_packed_item: bool = resource.key_kind_raw(rk) == resource.kind_to_u8(.Item) && resource.key_meta_hash(rk) == 0u32
+    let ids: [u32; 19] = eg_conduit_filter_ids()
+    let i: u64 = 0u64
+    while i < ids.len() {
+        let id: u32 = ids[i]
+        if eio_item_canonical_from_id(id) is .Some(ck) {
+            if key == ck.id_hash {
+                return true
+            }
+        }
+        if is_packed_item && (key == eio_item_key(id).bits || key == resource.key_new(.Item, id, 0u32).bits) {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
 /// Maps a `ui.SlotEvent` into the corresponding `storage.SlotAction` and button parameter.
 @budget(max_heap_allocs: 0)
 pub fn eio_slot_event_to_action(ev: ui.SlotEvent, is_double_click: bool) -> Option<(storage.SlotAction, i32)> {
@@ -664,6 +727,7 @@ pub fn eio_register_default_item_tags(mut session: storage.ContainerSession) {
     let ci: u64 = 0u64
     while ci < 4u64 {
         storage.ContainerSession.add_item_tag(mut session, resource.key_new(.Item, cap_ids[ci], 0u32).bits, cap_tag)
+        storage.ContainerSession.add_item_tag(mut session, eio_item_key(cap_ids[ci]).bits, cap_tag)
         ci += 1u64
     }
     storage.ContainerSession.add_item_tag(mut session, content.id_hash("enderio", "basic_capacitor"), cap_tag)
@@ -685,34 +749,28 @@ pub fn eio_register_default_item_tags(mut session: storage.ContainerSession) {
     storage.ContainerSession.add_item_tag(mut session, content.id_hash("enderio", "dark_steel_shears"), shears_tag)
 
     let ball_tag: u64 = eio_tag_grinding_ball()
-    let ball_ids: [u32; 4] = [ID_BALL_FLINT, ID_BALL_DARK_STEEL, ID_BALL_END_STEEL, ID_BALL_SOULARIUM]
+    let ball_ids: [u32; 9] = eg_grinding_ball_ids()
     let bi: u64 = 0u64
-    while bi < 4u64 {
-        storage.ContainerSession.add_item_tag(mut session, resource.key_new(.Item, ball_ids[bi], 0u32).bits, ball_tag)
-        storage.ContainerSession.add_item_tag(mut session, eio_item_key(ball_ids[bi]).bits, ball_tag)
+    while bi < ball_ids.len() {
+        let bid: u32 = ball_ids[bi]
+        storage.ContainerSession.add_item_tag(mut session, resource.key_new(.Item, bid, 0u32).bits, ball_tag)
+        storage.ContainerSession.add_item_tag(mut session, eio_item_key(bid).bits, ball_tag)
+        if eio_item_canonical_from_id(bid) is .Some(ck) {
+            storage.ContainerSession.add_item_tag(mut session, ck.id_hash, ball_tag)
+        }
         bi += 1u64
     }
-    storage.ContainerSession.add_item_tag(mut session, content.id_hash("enderio", "flint_grinding_ball"), ball_tag)
-    storage.ContainerSession.add_item_tag(mut session, content.id_hash("enderio", "dark_steel_grinding_ball"), ball_tag)
-    storage.ContainerSession.add_item_tag(mut session, content.id_hash("enderio", "end_steel_grinding_ball"), ball_tag)
-    storage.ContainerSession.add_item_tag(mut session, content.id_hash("enderio", "soularium_grinding_ball"), ball_tag)
 
     let flt_tag: u64 = eio_tag_conduit_filter()
-    let flt_names: [str; 10] = [
-        "basic_item_filter",
-        "advanced_item_filter",
-        "big_item_filter",
-        "big_advanced_item_filter",
-        "existing_item_filter",
-        "mod_item_filter",
-        "enchantment_item_filter",
-        "basic_fluid_filter",
-        "fluid_filter",
-        "limited_item_filter",
-    ]
+    let flt_ids: [u32; 19] = eg_conduit_filter_ids()
     let fi: u64 = 0u64
-    while fi < flt_names.len() {
-        storage.ContainerSession.add_item_tag(mut session, content.id_hash("enderio", flt_names[fi]), flt_tag)
+    while fi < flt_ids.len() {
+        let fid: u32 = flt_ids[fi]
+        storage.ContainerSession.add_item_tag(mut session, resource.key_new(.Item, fid, 0u32).bits, flt_tag)
+        storage.ContainerSession.add_item_tag(mut session, eio_item_key(fid).bits, flt_tag)
+        if eio_item_canonical_from_id(fid) is .Some(ck) {
+            storage.ContainerSession.add_item_tag(mut session, ck.id_hash, flt_tag)
+        }
         fi += 1u64
     }
 }

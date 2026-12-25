@@ -2841,7 +2841,8 @@ test "ecr_21_unbacked_session_slots_refund_on_close_switch_break_save_and_leave"
     assert hv2_place(sim, -1i32, 64i32, 2i32, "enderio:impulse_hopper")
     assert hv2_place(sim, -2i32, 64i32, 2i32, "enderio:vacuum_chest")
 
-    // 1. Weather Obelisk: shift-click 38 glass into catalyst slot 0, close via Escape -> refunded.
+    // 1. Weather Obelisk: shift-click 38 glass into catalyst slot 0 -> persists across Escape close,
+    //    reopen, switch directly to Vat (ext screen), and on_world_save, then drops on break.
     provide { marrow.SimHost(sim) } {
         assert marrow.WorldWrite.set_player_slot(HV2_PID, 0u16, ecr_sh(h_glass, 38i64, 0u32))
     }
@@ -2859,53 +2860,56 @@ test "ecr_21_unbacked_session_slots_refund_on_close_switch_break_save_and_leave"
     }
     ecr_tap_escape(sim)
     provide { marrow.SimHost(sim) } { let _: u64 = on_server_tick() }
-    assert eiat_count_player_item(sim, HV2_PID, h_glass) == 38i64
+    assert eiat_count_player_item(sim, HV2_PID, h_glass) == 0i64
 
-    // 2. Weather Obelisk -> tick (pending_srv_inv_write_pid == 0) -> switch directly to Vat (ext screen) -> refunded.
+    // 2. Reopen Weather Obelisk -> verify 38 glass still backed -> switch directly to Vat (no refund/loss).
     assert eiat_interact_block(sim, 0i32, 64i32, 2i32, "enderio:weather_obelisk", "", 0u32)
     match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
-            assert eio_gui_sdk_apply_action(mut bv.live.host, mut bv.live.state, mut bv.gui_sdk, mut bv.render_cache, 0i32, 0i32, 64i32, 2i32, .SlotClick { slot_id: 30i32, action_kind: EIO_SDK_SLOT_QUICK_MOVE, param: 0u8 })
-            bv.pending_srv_inv_write_pid = HV2_PID
+            assert storage.ContainerSession.get_slot(bv.live.host.base.container, 0u16).count == 38i32
+            // An uncommitted excess item placed in slot 1 without pushing still refunds on switch.
+            assert storage.ContainerSession.set_slot(mut bv.live.host.base.container, 1u16, storage.SlotStack.new(h_dirt, 5i32, 64i32, 0u32))
             let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
-    provide { marrow.SimHost(sim) } { let _: u64 = on_server_tick() }
-    assert eiat_count_player_item(sim, HV2_PID, h_glass) == 0i64
     assert eiat_interact_block(sim, 1i32, 64i32, 2i32, "enderio:vat", "", 0u32)
-    assert eiat_count_player_item(sim, HV2_PID, h_glass) == 38i64
+    assert eiat_count_player_item(sim, HV2_PID, h_glass) == 0i64
+    assert eiat_count_player_item(sim, HV2_PID, h_dirt) == 5i64
 
-    // 3. Weather Obelisk: on_world_save while open refunds unbacked slot 0 and keeps container clean.
+    // 3. on_world_save while open keeps committed 38 glass backed and refunds uncommitted slot 1.
+    ecr_clear_player_inv(sim, HV2_PID)
     assert eiat_interact_block(sim, 0i32, 64i32, 2i32, "enderio:weather_obelisk", "", 0u32)
     match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
-            assert eio_gui_sdk_apply_action(mut bv.live.host, mut bv.live.state, mut bv.gui_sdk, mut bv.render_cache, 0i32, 0i32, 64i32, 2i32, .SlotClick { slot_id: 30i32, action_kind: EIO_SDK_SLOT_QUICK_MOVE, param: 0u8 })
-            bv.pending_srv_inv_write_pid = HV2_PID
+            assert storage.ContainerSession.set_slot(mut bv.live.host.base.container, 1u16, storage.SlotStack.new(h_dirt, 3i32, 64i32, 0u32))
             let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
     assert provide { marrow.SimHost(sim) } { on_world_save() }
-    assert eiat_count_player_item(sim, HV2_PID, h_glass) == 38i64
+    assert eiat_count_player_item(sim, HV2_PID, h_glass) == 0i64
+    assert eiat_count_player_item(sim, HV2_PID, h_dirt) == 3i64
 
-    // 4. Weather Obelisk: on_block_break while open refunds unbacked slot 0.
+    // 4. on_block_break while open drops the 38 committed glass and refunds uncommitted slot 1.
+    ecr_clear_player_inv(sim, HV2_PID)
+    hv2_clear_drops(sim)
     match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
-            assert eio_gui_sdk_apply_action(mut bv.live.host, mut bv.live.state, mut bv.gui_sdk, mut bv.render_cache, 0i32, 0i32, 64i32, 2i32, .SlotClick { slot_id: 30i32, action_kind: EIO_SDK_SLOT_QUICK_MOVE, param: 0u8 })
-            bv.pending_srv_inv_write_pid = HV2_PID
+            assert storage.ContainerSession.set_slot(mut bv.live.host.base.container, 1u16, storage.SlotStack.new(h_dirt, 2i32, 64i32, 0u32))
             let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
     assert hv2_break(sim, 0i32, 64i32, 2i32)
-    assert eiat_count_player_item(sim, HV2_PID, h_glass) == 38i64
+    assert ecr_find_drop_amount(sim, h_glass) == 38i64
+    assert eiat_count_player_item(sim, HV2_PID, h_dirt) == 2i64
 
     // 5. Conduit screen: dirt is rejected from filter slots 0/1; a valid filter with meta_id == 42
-    //    keeps its meta_id across pull and refunds on close without respawning on reopen.
+    //    keeps its meta_id across pull, close, and reopen, and drops on bundle break.
     ecr_clear_player_inv(sim, HV2_PID)
     provide { marrow.SimHost(sim) } {
         assert marrow.WorldWrite.set_player_slot(HV2_PID, 0u16, ecr_sh(h_dirt, 64i64, 0u32))
@@ -2932,17 +2936,21 @@ test "ecr_21_unbacked_session_slots_refund_on_close_switch_break_save_and_leave"
     ecr_tap_escape(sim)
     provide { marrow.SimHost(sim) } { let _: u64 = on_server_tick() }
     assert eiat_count_player_item(sim, HV2_PID, h_dirt) == 64i64
-    assert ecr_count_player_item_meta(sim, HV2_PID, h_flt, 42u32) == 1i64
+    assert ecr_count_player_item_meta(sim, HV2_PID, h_flt, 42u32) == 0i64
     assert eiat_interact_block(sim, 2i32, 64i32, 2i32, "enderio:conduit_bundle", "", 0u32)
     match ehk_test_try_claim(h_box) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
-            assert storage.SlotStack.is_empty(storage.ContainerSession.get_slot(bv.live.host.base.container, 0u16))
+            let f0: storage.SlotStack = storage.ContainerSession.get_slot(bv.live.host.base.container, 0u16)
+            assert f0.item_hash == h_flt && f0.count == 1i32 && f0.meta_id == 42u32
             assert storage.SlotStack.is_empty(storage.ContainerSession.get_slot(bv.live.host.base.container, 1u16))
             let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
         _ => { assert false; return },
     }
+    hv2_clear_drops(sim)
+    assert hv2_break(sim, 2i32, 64i32, 2i32)
+    assert ecr_find_drop_amount_meta(sim, h_flt, 42u32) == 1i64
 
     // 6. Slice'N'Splice tool slots 1/2, ImpulseHopper cap slot 0 (NOT ghost slot 7), and VacuumChest filter slot 27 refund.
     ecr_clear_player_inv(sim, HV2_PID)
@@ -3339,6 +3347,495 @@ test "ecr_25_vat_meta_preservation_vacuum_overflow_save_and_id28_collision" {
     assert ecr_find_drop_amount_meta(sim, h_pick, 13u32) == 1i64
     assert ecr_find_drop_amount(sim, col_a) == 17i64
     assert ecr_find_drop_amount(sim, col_b) == 3i64
+
+    provide { marrow.SimHost(sim) } { on_shutdown() }
+}
+
+priv fn ecr_ext_left_click(mut bv: EhkLiveBox, kind: EioExtScreenKind, slot_id: i32) -> bool {
+    let sid: u8 = ext_screen_kind_to_u8(kind)
+    let crev: u32 = bv.live.host.base.container.screen_rev
+    let r: storage.ClickResult = if kind == .ImpulseHopper {
+        emh_apply_guarded_hopper_click(bv.live.state.raw_item_hashes, sid, mut bv.live.host.impulse_hopper, mut bv.live.host.base.container, crev, slot_id, .PickupLeft, 0i32, false, true)
+    } else {
+        emh_apply_guarded_click(bv.live.state.raw_item_hashes, sid, mut bv.live.host.base.container, crev, slot_id, .PickupLeft, 0i32, false, true)
+    }
+    if r.changed {
+        let d: i32 = bv.live.host.base.container.dim
+        let x: i32 = bv.live.host.base.container.bx
+        let y: i32 = bv.live.host.base.container.by
+        let z: i32 = bv.live.host.base.container.bz
+        elh_ext_push_to_state(mut bv.live.state, kind, d, x, y, z, bv.live.host, bv.live.host.base.container, true)
+        elh_ext_sync_host_buffers(mut bv.live.host, mut bv.live.state.raw_item_hashes, kind)
+    }
+    r.changed
+}
+
+test "ecr_26_all_5_obelisks_and_hopper_cap_persist_drop_and_clawback" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = ecr_new_sim()
+    defer marrow.sim_close(move sim)
+    let cfg: std.sync.Shared<std.sync.Mutex<EcrFaultCfg>> = std.sync.Shared.new_mutex<EcrFaultCfg>(ecr_fault_new())
+    defer std.sync.Shared.release_mutex(move cfg)
+    let h_box: u64 = hv2_read_box_handle(sim)
+
+    let h_fw: u64 = content.id_hash_full("minecraft:firework_rocket")
+    let h_bucket: u64 = content.id_hash_full("minecraft:water_bucket")
+    let h_cap: u64 = content.id_hash_full("enderio:octadic_capacitor")
+    let h_cap_b: u64 = content.id_hash_full("enderio:basic_capacitor")
+    let h_vial: u64 = ext_tag_filled_soul_vial()
+    let h_col_a: u64 = 0xA123_4567_89AB_CDEFu64
+    let h_col_b: u64 = 0xB123_4567_89AB_CDEFu64
+
+    assert hv2_place(sim, 0i32, 64i32, 0i32, "enderio:weather_obelisk")
+    assert hv2_place(sim, 1i32, 64i32, 0i32, "enderio:attractor_obelisk")
+    assert hv2_place(sim, 2i32, 64i32, 0i32, "enderio:aversion_obelisk")
+    assert hv2_place(sim, 3i32, 64i32, 0i32, "enderio:inhibitor_obelisk")
+    assert hv2_place(sim, 4i32, 64i32, 0i32, "enderio:relocator_obelisk")
+    assert hv2_place(sim, 5i32, 64i32, 0i32, "enderio:impulse_hopper")
+    assert hv2_place(sim, 6i32, 64i32, 0i32, "enderio:weather_obelisk")
+
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            // Weather obelisk: firework sets has_firework; switching to non-firework resets it to false.
+            assert eio_live_open_screen(mut bv.live.host, mut bv.live.state, 1u64, EIO_SCREEN_WEATHER_OBELISK, 0i32, 6i32, 64i32, 0i32)
+            bv.live.host.base.container.carried = storage.SlotStack.new(h_fw, 1i32, 64i32, 0u32)
+            assert ecr_ext_left_click(mut bv, .WeatherObelisk, 0i32)
+            assert bv.live.host.obelisk.has_firework
+            assert eio_live_open_screen(mut bv.live.host, mut bv.live.state, 1u64, EIO_SCREEN_WEATHER_OBELISK, 0i32, 0i32, 64i32, 0i32)
+            assert !bv.live.host.obelisk.has_firework
+
+            // Weather obelisk at x=0: colliding 64-bit hashes in slots 0 and 1 + meta-tagged bucket in slot 2.
+            bv.live.host.base.container.carried = storage.SlotStack.new(h_col_a, 8i32, 64i32, 0u32)
+            assert ecr_ext_left_click(mut bv, .WeatherObelisk, 0i32)
+            bv.live.host.base.container.carried = storage.SlotStack.new(h_col_b, 5i32, 64i32, 0u32)
+            assert ecr_ext_left_click(mut bv, .WeatherObelisk, 1i32)
+            let _: bool = storage.ContainerSession.set_slot(mut bv.live.host.base.container, 2u16, storage.SlotStack.new(h_bucket, 3i32, 16i32, 77u32))
+            elh_ext_push_to_state(mut bv.live.state, .WeatherObelisk, 0i32, 0i32, 64i32, 0i32, bv.live.host, bv.live.host.base.container, true)
+
+            // Attractor, Aversion, Relocator: capacitor + filled Soul Vial with meta_id.
+            let ob_sids: [u8; 3] = [EIO_SCREEN_ATTRACTOR_OBELISK, EIO_SCREEN_AVERSION_OBELISK, EIO_SCREEN_RELOCATOR_OBELISK]
+            let ob_kinds: [EioExtScreenKind; 3] = [.AttractorObelisk, .AversionObelisk, .RelocatorObelisk]
+            let ob_xs: [i32; 3] = [1i32, 2i32, 4i32]
+            let oi: u64 = 0u64
+            while oi < 3u64 {
+                assert eio_live_open_screen(mut bv.live.host, mut bv.live.state, 1u64, ob_sids[oi], 0i32, ob_xs[oi], 64i32, 0i32)
+                bv.live.host.base.container.carried = storage.SlotStack.new(h_cap, 1i32, 1i32, 0u32)
+                assert ecr_ext_left_click(mut bv, ob_kinds[oi], 0i32)
+                bv.live.host.base.container.carried = storage.SlotStack.new(h_vial, 1i32, 1i32, (500u64 + oi).to_u32())
+                assert ecr_ext_left_click(mut bv, ob_kinds[oi], 1i32)
+                oi += 1u64
+            }
+
+            // Inhibitor and ImpulseHopper capacitor slots preserve meta_id.
+            assert eio_live_open_screen(mut bv.live.host, mut bv.live.state, 1u64, EIO_SCREEN_INHIBITOR_OBELISK, 0i32, 3i32, 64i32, 0i32)
+            bv.live.host.base.container.carried = storage.SlotStack.new(h_cap_b, 1i32, 1i32, 55u32)
+            assert ecr_ext_left_click(mut bv, .InhibitorObelisk, 0i32)
+
+            assert eio_live_open_screen(mut bv.live.host, mut bv.live.state, 1u64, EIO_SCREEN_IMPULSE_HOPPER, 0i32, 5i32, 64i32, 0i32)
+            bv.live.host.base.container.carried = storage.SlotStack.new(h_cap, 1i32, 1i32, 99u32)
+            assert ecr_ext_left_click(mut bv, .ImpulseHopper, IH_SLOT_CAPACITOR.to_i32())
+
+            eio_live_close_screen(mut bv.live.host, mut bv.live.state, false)
+            bv.live.dirty = true
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    provide { marrow.SimHost(sim) } {
+        assert on_world_save()
+        assert on_world_load()
+    }
+    let h_box2: u64 = hv2_read_box_handle(sim)
+
+    // Full-ring disconnect claws back unpaid insert into Weather Obelisk at x=6.
+    provide { marrow.SimHost(sim) } {
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 0u16, ecr_sh(h_fw, 1i64, 0u32))
+    }
+    match ehk_test_try_claim(h_box2) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            ehk_upsert_pending_slot_write(mut bv.pending_srv_slot_writes, HV2_PID, 0u16, marrow.stack_handle_empty())
+            ehk_note_pending_debit_target(mut bv.pending_debit_targets, HV2_PID, 0i32, 6i32, 64i32, 0i32)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box2, move bv)
+        },
+        _ => { assert false; return },
+    }
+    ecr_set_faults(cfg, true, false, false, false)
+    marrow.sim_set_event_context(sim, hv2_ev(12u16, 0i32, 0i32, 0i32, 0i32, 0u8, HV2_PID, 0u64, 0u64, 0u32, 0u32))
+    provide { marrow.SimHost(sim) } {
+        provide { EcrFaultWorldWrite(sim, cfg) } { let _: bool = on_player_leave() }
+    }
+    marrow.sim_set_event_context(sim, marrow.event_context_empty())
+    ecr_set_faults(cfg, false, false, false, false)
+
+    hv2_clear_drops(sim)
+    let bx: i32 = 0i32
+    while bx <= 6i32 {
+        assert hv2_break(sim, bx, 64i32, 0i32)
+        bx += 1i32
+    }
+    assert ecr_find_drop_amount(sim, h_col_a) == 8i64
+    assert ecr_find_drop_amount(sim, h_col_b) == 5i64
+    assert ecr_find_drop_amount_meta(sim, h_bucket, 77u32) == 3i64
+    assert ecr_find_drop_amount(sim, h_cap) == 3i64
+    assert ecr_find_drop_amount_meta(sim, h_vial, 500u32) == 1i64
+    assert ecr_find_drop_amount_meta(sim, h_vial, 501u32) == 1i64
+    assert ecr_find_drop_amount_meta(sim, h_vial, 502u32) == 1i64
+    assert ecr_find_drop_amount_meta(sim, h_cap_b, 55u32) == 1i64
+    assert ecr_find_drop_amount_meta(sim, h_cap, 99u32) == 1i64
+    // Firework at x=6 was clawed back because the player kept slot 0.
+    assert ecr_find_drop_amount(sim, h_fw) == 0i64
+    assert eiat_count_player_item(sim, HV2_PID, h_fw) == 1i64
+
+    provide { marrow.SimHost(sim) } { on_shutdown() }
+}
+
+test "ecr_27_conduit_filters_all_19_per_face_save_wrench_and_break" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = ecr_new_sim()
+    defer marrow.sim_close(move sim)
+    let h_box: u64 = hv2_read_box_handle(sim)
+
+    let h_flt_a: u64 = content.id_hash_full("enderio:basic_item_filter")
+    let h_flt_rs: u64 = content.id_hash_full("enderio:redstone_not_filter")
+    let h_flt_f: u64 = content.id_hash_full("enderio:basic_fluid_filter")
+    let h_flt_base: u64 = content.id_hash_full("enderio:redstone_filter_base")
+    let h_icond: u64 = content.id_hash_full("enderio:item_conduit")
+    let h_fcond: u64 = content.id_hash_full("enderio:fluid_conduit")
+    let h_wrench: u64 = content.id_hash_full("enderio:yeta_wrench")
+
+    assert !eio_is_valid_conduit_filter_key(h_flt_base)
+    assert eio_is_valid_conduit_filter_key(h_flt_rs)
+    assert eio_is_valid_conduit_filter_key(content.id_hash_full("enderio:basic_chemical_filter"))
+    assert eio_is_valid_conduit_filter_key(content.id_hash_full("enderio:basic_soul_filter"))
+
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            bv.has_world = true
+            bv.world_checked = true
+            bv.world_status = EhkWorldStatus.Loaded
+            assert eio_place_conduit_at(mut bv.live.state, 0i32, 0i32, 64i32, 0i32, h_icond).handled
+            assert eio_try_merge_conduit_at(mut bv.live.state, 0i32, 0i32, 64i32, 0i32, h_fcond, FACE_NORTH).handled
+            assert eio_place_conduit_at(mut bv.live.state, 0i32, 2i32, 64i32, 0i32, h_icond).handled
+
+            // 0-strand conduit at (5,64,0) rejects even a valid filter item.
+            bv.live.state.conduit_view.active_tab = EIO_GUI_TAB_ITEM
+            bv.live.state.conduit_view.selected_face = FACE_NORTH
+            assert eio_live_open_screen(mut bv.live.host, mut bv.live.state, 1u64, EIO_SCREEN_CONDUIT, 0i32, 5i32, 64i32, 0i32)
+            bv.live.host.base.container.carried = storage.SlotStack.new(h_flt_a, 1i32, 64i32, 0u32)
+            assert !eio_host_apply_click(mut bv.live.host.base, mut bv.live.state, 0i32, .PickupLeft, 0i32).changed
+            assert bv.live.host.base.container.carried.count == 1i32
+
+            // Live bundle 1, NORTH, Item tab: rejects redstone_filter_base, accepts valid filters with meta_id.
+            assert eio_live_open_screen(mut bv.live.host, mut bv.live.state, 1u64, EIO_SCREEN_CONDUIT, 0i32, 0i32, 64i32, 0i32)
+            bv.live.host.base.container.carried = storage.SlotStack.new(h_flt_base, 1i32, 64i32, 0u32)
+            assert !eio_host_apply_click(mut bv.live.host.base, mut bv.live.state, 0i32, .PickupLeft, 0i32).changed
+            bv.live.host.base.container.carried = storage.SlotStack.new(h_flt_a, 2i32, 64i32, 31u32)
+            assert eio_host_apply_click(mut bv.live.host.base, mut bv.live.state, 0i32, .PickupLeft, 0i32).changed
+            assert bv.live.host.base.container.carried.count == 1i32
+            bv.live.host.base.container.carried = storage.SlotStack.new(h_flt_rs, 1i32, 1i32, 0u32)
+            assert eio_host_apply_click(mut bv.live.host.base, mut bv.live.state, 1i32, .PickupLeft, 0i32).changed
+
+            // Different face (SOUTH), tab (Fluid), and bundle (2,64,0) stay isolated.
+            bv.live.state.conduit_view.selected_face = FACE_SOUTH
+            eio_pull_session_from_state(bv.live.state, EIO_SCREEN_CONDUIT, mut bv.live.host.base.container)
+            assert storage.SlotStack.is_empty(storage.ContainerSession.get_slot(bv.live.host.base.container, 0u16))
+            bv.live.state.conduit_view.selected_face = FACE_NORTH
+            bv.live.state.conduit_view.active_tab = EIO_GUI_TAB_FLUID
+            eio_pull_session_from_state(bv.live.state, EIO_SCREEN_CONDUIT, mut bv.live.host.base.container)
+            assert storage.SlotStack.is_empty(storage.ContainerSession.get_slot(bv.live.host.base.container, 0u16))
+            bv.live.host.base.container.carried = storage.SlotStack.new(h_flt_f, 1i32, 64i32, 42u32)
+            assert eio_host_apply_click(mut bv.live.host.base, mut bv.live.state, 0i32, .PickupLeft, 0i32).changed
+
+            bv.live.state.conduit_view.active_tab = EIO_GUI_TAB_ITEM
+            assert eio_live_open_screen(mut bv.live.host, mut bv.live.state, 1u64, EIO_SCREEN_CONDUIT, 0i32, 2i32, 64i32, 0i32)
+            assert storage.SlotStack.is_empty(storage.ContainerSession.get_slot(bv.live.host.base.container, 0u16))
+
+            // Orphan conduit filter at a machine coordinate drains AFTER drops[0] (the machine block).
+            let .Some(_) = eio_place_machine_at(mut bv.live.state, 0i32, 9i32, 64i32, 0i32, content.id_hash_full("enderio:alloy_smelter"), CapacitorSlot.none()) else { assert false; return }
+            eio_set_conduit_filter_slots(mut bv.live.state.conduit_filter_items, 0i32, graph.pack_pos(9i32, 64i32, 0i32), FACE_UP, COND_ITEM, storage.SlotStack.new(h_flt_a, 1i32, 64i32, 0u32), storage.SlotStack.empty())
+            let mdrops: Vec<(u64, i32)> = eio_handle_block_break(mut bv.live.state, 0i32, 9i32, 64i32, 0i32)
+            assert mdrops.len() == 2u64
+            assert mdrops[0u64].0 == eio_item_key(ID_MACHINE_ALLOY_SMELTER).bits
+            assert mdrops[1u64].0 == h_flt_a
+
+            eio_live_close_screen(mut bv.live.host, mut bv.live.state, false)
+            bv.live.dirty = true
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    provide { marrow.SimHost(sim) } {
+        assert on_world_save()
+        assert on_world_load()
+    }
+    let h_box2: u64 = hv2_read_box_handle(sim)
+    match ehk_test_try_claim(h_box2) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            bv.yeta_mask = COND_BIT_FLUID
+            bv.input_loaded = true
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box2, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    // Sneak-wrench only the Fluid strand: drops fluid conduit + fluid filter#42, keeps item filters.
+    hv2_clear_drops(sim)
+    marrow.sim_set_event_context(sim, hv2_ev(HV2_HOOK_ITEM, 0i32, 0i32, 64i32, 0i32, FACE_NORTH, HV2_PID, 0u64, h_wrench, 0u32, 1u32))
+    assert provide { marrow.SimHost(sim) } { on_item_action() == DS_ACTION_SUCCESS }
+    marrow.sim_set_event_context(sim, marrow.event_context_empty())
+    assert ecr_find_drop_amount(sim, h_fcond) == 1i64
+    assert ecr_find_drop_amount_meta(sim, h_flt_f, 42u32) == 1i64
+    assert ecr_find_drop_amount_meta(sim, h_flt_a, 31u32) == 0i64
+    assert ecr_find_drop_amount(sim, h_flt_rs) == 0i64
+
+    // Break remaining bundle: drops item conduit + both item filters (preserving meta 31).
+    hv2_clear_drops(sim)
+    assert hv2_break(sim, 0i32, 64i32, 0i32)
+    assert ecr_find_drop_amount(sim, h_icond) == 1i64
+    assert ecr_find_drop_amount_meta(sim, h_flt_a, 31u32) == 1i64
+    assert ecr_find_drop_amount(sim, h_flt_rs) == 1i64
+
+    provide { marrow.SimHost(sim) } { on_shutdown() }
+}
+
+test "ecr_28_sag_mill_all_9_grinding_balls_and_slice_n_splice_tools" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = ecr_new_sim()
+    defer marrow.sim_close(move sim)
+    let h_box: u64 = hv2_read_box_handle(sim)
+
+    let ball_names: [str; 9] = [
+        "enderio:flint_grinding_ball",
+        "enderio:dark_steel_grinding_ball",
+        "enderio:end_steel_grinding_ball",
+        "enderio:soularium_grinding_ball",
+        "enderio:conductive_alloy_grinding_ball",
+        "enderio:energetic_alloy_grinding_ball",
+        "enderio:vibrant_alloy_grinding_ball",
+        "enderio:redstone_alloy_grinding_ball",
+        "enderio:pulsating_alloy_grinding_ball",
+    ]
+    let i: u64 = 0u64
+    while i < 9u64 {
+        assert hv2_place(sim, i.to_i32(), 64i32, 0i32, "enderio:sag_mill")
+        i += 1u64
+    }
+    assert hv2_place(sim, 10i32, 64i32, 0i32, "enderio:slice_and_splice")
+    let h_axe: u64 = content.id_hash_full("enderio:dark_steel_axe")
+    let h_shears: u64 = content.id_hash_full("minecraft:shears")
+    let axe_meta: u32 = 0u32
+
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let bi: u64 = 0u64
+            while bi < 9u64 {
+                let bh: u64 = content.id_hash_full(ball_names[bi])
+                assert eio_live_open_screen(mut bv.live.host, mut bv.live.state, 1u64, EIO_SCREEN_SAG_MILL, 0i32, bi.to_i32(), 64i32, 0i32)
+                bv.live.host.base.container.carried = storage.SlotStack.new(bh, 5i32, 64i32, 0u32)
+                assert eio_host_apply_click(mut bv.live.host.base, mut bv.live.state, 6i32, .PickupLeft, 0i32).changed
+                assert bv.live.host.base.container.carried.count == 4i32
+                bv.live.host.base.container.carried = storage.SlotStack.empty()
+                bi += 1u64
+            }
+            let .Some(am) = eio_intern_energy_meta(mut bv.live.host.components, 3_300i64) else { assert false; return }
+            axe_meta = am
+            assert eio_live_open_screen(mut bv.live.host, mut bv.live.state, 1u64, EIO_SCREEN_SLICE_N_SPLICE, 0i32, 10i32, 64i32, 0i32)
+            bv.live.host.base.container.carried = storage.SlotStack.new(h_axe, 1i32, 1i32, am)
+            assert eio_host_apply_click(mut bv.live.host.base, mut bv.live.state, 1i32, .PickupLeft, 0i32).changed
+            bv.live.host.base.container.carried = storage.SlotStack.new(h_shears, 1i32, 1i32, 144u32)
+            assert eio_host_apply_click(mut bv.live.host.base, mut bv.live.state, 2i32, .PickupLeft, 0i32).changed
+            eio_live_close_screen(mut bv.live.host, mut bv.live.state, false)
+            bv.live.dirty = true
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    provide { marrow.SimHost(sim) } {
+        assert on_world_save()
+        assert on_world_load()
+    }
+    hv2_clear_drops(sim)
+    i = 0u64
+    while i < 9u64 {
+        assert hv2_break(sim, i.to_i32(), 64i32, 0i32)
+        i += 1u64
+    }
+    assert hv2_break(sim, 10i32, 64i32, 0i32)
+    i = 0u64
+    while i < 9u64 {
+        assert ecr_find_drop_amount(sim, content.id_hash_full(ball_names[i])) == 1i64
+        i += 1u64
+    }
+    assert ecr_find_drop_amount_meta(sim, h_axe, axe_meta) == 1i64
+    assert ecr_find_drop_amount_meta(sim, h_shears, 144u32) == 1i64
+
+    provide { marrow.SimHost(sim) } { on_shutdown() }
+}
+
+test "ecr_29_deferred_break_drops_separate_from_settled_retries_and_net_on_leave" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = ecr_new_sim()
+    defer marrow.sim_close(move sim)
+    let cfg: std.sync.Shared<std.sync.Mutex<EcrFaultCfg>> = std.sync.Shared.new_mutex<EcrFaultCfg>(ecr_fault_new())
+    defer std.sync.Shared.release_mutex(move cfg)
+    let h_box: u64 = hv2_read_box_handle(sim)
+
+    let h_pick: u64 = content.id_hash_full("minecraft:diamond_pickaxe")
+    let h_cobble: u64 = content.id_hash_full("minecraft:cobblestone")
+    let h_gold: u64 = content.id_hash_full("minecraft:gold_ingot")
+    let h_iron: u64 = content.id_hash_full("minecraft:iron_ingot")
+    assert hv2_place(sim, 0i32, 64i32, 0i32, "enderio:farming_station")
+    assert hv2_place(sim, 2i32, 64i32, 0i32, "enderio:alloy_smelter")
+    provide { marrow.SimHost(sim) } {
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 3u16, ecr_sh(h_pick, 1i64, 0u32))
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 4u16, ecr_sh(h_iron, 5i64, 21u32))
+    }
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            bv.ext.farms[0u64].seeds[0u64] = storage.SlotStack.new(h_pick, 1i32, 1i32, 0u32)
+            bv.ext.farms[0u64].outputs[0u64] = storage.SlotStack.new(h_cobble, 7i32, 64i32, 0u32)
+            let .Some(mi) = eio_machine_index_at(bv.live.state, 0i32, 2i32, 64i32, 0i32) else { assert false; return }
+            let rk_iron21: resource.ResourceKey = eio_raw_item_hash_to_rkey(mut bv.live.state.raw_item_hashes, h_iron, 21u32)
+            let _: i64 = MachinePool.insert_input(mut bv.live.state.world.machines, mi, 0u64, rk_iron21, 5i64, false)
+            ehk_upsert_pending_slot_write(mut bv.pending_srv_slot_writes, HV2_PID, 3u16, marrow.stack_handle_empty())
+            ehk_upsert_pending_slot_write(mut bv.pending_srv_slot_writes, HV2_PID, 4u16, marrow.stack_handle_empty())
+            // Already-settled retry drop (must not be starved or cancelled by the blocked debit).
+            assert ehk_enqueue_world_drop(mut bv.pending_world_drops, 0i32, 0i32, 64i32, 0i32, h_gold, 3i64)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    hv2_clear_drops(sim)
+    ecr_set_faults(cfg, true, false, false, false)
+    let committed_flag: u32 = 1u32 << 3u32
+    marrow.sim_set_event_context(sim, hv2_ev(HV2_HOOK_BREAK, 0i32, 0i32, 64i32, 0i32, FACE_UP, HV2_PID, 0u64, 0u64, 0u32, committed_flag))
+    assert provide { marrow.SimHost(sim) } {
+        provide { EcrFaultWorldWrite(sim, cfg) } { on_block_break() }
+    }
+    marrow.sim_set_event_context(sim, hv2_ev(HV2_HOOK_BREAK, 0i32, 2i32, 64i32, 0i32, FACE_UP, HV2_PID, 0u64, 0u64, 0u32, committed_flag))
+    assert provide { marrow.SimHost(sim) } {
+        provide { EcrFaultWorldWrite(sim, cfg) } { on_block_break() }
+    }
+    marrow.sim_set_event_context(sim, marrow.event_context_empty())
+    assert ecr_find_drop_amount(sim, h_gold) == 3i64
+    assert ecr_find_drop_amount(sim, h_pick) == 0i64
+    assert ecr_find_drop_amount(sim, h_cobble) == 0i64
+    assert ecr_find_drop_amount_meta(sim, h_iron, 21u32) == 0i64
+
+    // Also stage a settled pickaxe retry while drop_item is faulted during leave: it must NOT be cancelled.
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert ehk_enqueue_world_drop(mut bv.pending_world_drops, 0i32, 9i32, 64i32, 0i32, h_pick, 1i64)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    ecr_set_faults(cfg, true, false, true, false)
+    marrow.sim_set_event_context(sim, hv2_ev(12u16, 0i32, 0i32, 0i32, 0i32, 0u8, HV2_PID, 0u64, 0u64, 0u32, 0u32))
+    provide { marrow.SimHost(sim) } {
+        provide { EcrFaultWorldWrite(sim, cfg) } { let _: bool = on_player_leave() }
+    }
+    marrow.sim_set_event_context(sim, marrow.event_context_empty())
+
+    // Unfaulted server tick drops the 1 settled pickaxe retry + 7 unrelated cobble (0 duped pickaxe/iron@21).
+    ecr_set_faults(cfg, false, false, false, false)
+    provide { marrow.SimHost(sim) } { let _: u64 = on_server_tick() }
+    assert eiat_count_player_item(sim, HV2_PID, h_pick) == 1i64
+    assert ecr_find_drop_amount(sim, h_pick) == 1i64
+    assert ecr_find_drop_amount_meta(sim, h_iron, 21u32) == 0i64
+    assert ecr_find_drop_amount(sim, h_cobble) == 7i64
+
+    provide { marrow.SimHost(sim) } { on_shutdown() }
+}
+
+test "ecr_30_vacuum_filter_slot_mtlv_bounds_and_cap_meta_guard" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = ecr_new_sim()
+    defer marrow.sim_close(move sim)
+    let h_box: u64 = hv2_read_box_handle(sim)
+    let h_flt: u64 = content.id_hash_full("enderio:big_item_filter")
+
+    assert hv2_place(sim, 0i32, 64i32, 0i32, "enderio:vacuum_chest")
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert eio_live_open_screen(mut bv.live.host, mut bv.live.state, 1u64, EIO_SCREEN_VACUUM_CHEST, 0i32, 0i32, 64i32, 0i32)
+            bv.live.host.base.container.carried = storage.SlotStack.new(h_flt, 1i32, 64i32, 61u32)
+            assert ecr_ext_left_click(mut bv, .VacuumChest, VACUUM_CHEST_FILTER_SLOT.to_i32())
+            eio_live_close_screen(mut bv.live.host, mut bv.live.state, false)
+            bv.live.dirty = true
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+    provide { marrow.SimHost(sim) } {
+        assert on_world_save()
+        assert on_world_load()
+    }
+    hv2_clear_drops(sim)
+    assert hv2_break(sim, 0i32, 64i32, 0i32)
+    assert ecr_find_drop_amount_meta(sim, h_flt, 61u32) == 1i64
+
+    // Packed capacitor key with embedded meta_hash != 0 is rejected.
+    assert emh_cap_kind_from_key(resource.key_with_meta(eio_item_key(ID_CAP_BASIC), 33u32).bits) == .None
+
+    // Non-item ResourceKey kind (.Fluid) in ESN_MTLV_VACUUM_STORAGE fails closed.
+    let fw: save.SaveWriter = save.SaveWriter.with_capacity(EIO_MTLV_SCHEMA_VER, 64u64)
+    fw.begin_nested(ESN_MTLV_VACUUM_STORAGE)
+    fw.begin_nested(1u16)
+    fw.put_i64(1u16, 0i64)
+    fw.put_u64(2u16, graph.pack_pos(0i32, 64i32, 0i32))
+    fw.begin_nested(3u16)
+    fw.put_u8(1u16, 0u8)
+    fw.put_u64(2u16, resource.key_new(.Fluid, ID_FLUID_XP_JUICE, 0u32).bits)
+    fw.put_i64(3u16, 1i64)
+    fw.end_nested()
+    fw.end_nested()
+    fw.end_nested()
+    let .Some(bad_fluid) = fw.try_finish() else { assert false; return }
+    assert (try decode_eio_mtlv_with_extras(bad_fluid.view_of())) is .Err(_)
+
+    // Empty-record flood exceeding ESN_MAX_AUX_ENTRIES fails closed with TooLarge.
+    let ew: save.SaveWriter = save.SaveWriter.with_capacity(EIO_MTLV_SCHEMA_VER, 1_500_000u64)
+    ew.begin_nested(ESN_MTLV_OBELISK_SLOTS)
+    let ei: u64 = 0u64
+    while ei <= ESN_MAX_AUX_ENTRIES {
+        ew.begin_nested(1u16)
+        ew.put_i64(1u16, 0i64)
+        ew.put_u64(2u16, ei + 1u64)
+        ew.end_nested()
+        ei += 1u64
+    }
+    ew.end_nested()
+    let .Some(bad_empty) = ew.try_finish() else { assert false; return }
+    assert (try decode_eio_mtlv_with_extras(bad_empty.view_of())) is .Err(save.SaveError.TooLarge)
+
+    // Seeded raw item hashes carry over first-writer-wins across blob loads without overriding dynamic bindings.
+    let src: EnderIoModState = EnderIoModState.new()
+    let dst: EnderIoModState = EnderIoModState.new()
+    let h_seed: u64 = 0xC111_2222_3333_4444u64
+    let h_dyn: u64 = 0xD555_6666_7777_8888u64
+    let h_col_a: u64 = 0xA123_4567_89AB_CDEFu64
+    let h_col_b: u64 = 0xB123_4567_89AB_CDEFu64
+    eio_register_seeded_raw_item_hash(mut src.raw_item_hashes, mut src.seeded_raw_item_keys, h_seed)
+    eio_register_seeded_raw_item_hash(mut src.raw_item_hashes, mut src.seeded_raw_item_keys, h_col_a)
+    eio_register_raw_item_hash(mut src.raw_item_hashes, h_dyn)
+    eio_register_raw_item_hash(mut dst.raw_item_hashes, h_col_b)
+    ehk_carry_seeded_item_hashes(src, mut dst)
+    let .Some(f_seed) = content.canonical_to_resource_key_bits(content.CanonicalKey.new(content.RES_KIND_ITEM, h_seed), 0u32) else { assert false; return }
+    let .Some(f_dyn) = content.canonical_to_resource_key_bits(content.CanonicalKey.new(content.RES_KIND_ITEM, h_dyn), 0u32) else { assert false; return }
+    let .Some(f_col) = content.canonical_to_resource_key_bits(content.CanonicalKey.new(content.RES_KIND_ITEM, h_col_b), 0u32) else { assert false; return }
+    assert dst.raw_item_hashes.lookup(f_seed) == .Some(h_seed)
+    assert dst.seeded_raw_item_keys.lookup(f_seed).is_some()
+    assert dst.raw_item_hashes.lookup(f_dyn).is_none()
+    assert dst.raw_item_hashes.lookup(f_col) == .Some(h_col_b)
+    assert dst.seeded_raw_item_keys.lookup(f_col).is_none()
 
     provide { marrow.SimHost(sim) } { on_shutdown() }
 }

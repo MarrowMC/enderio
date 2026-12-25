@@ -211,6 +211,14 @@ pub struct EnderIoModState {
     pub raw_item_hashes: Map<u64, u64>
     /// Folded keys in `raw_item_hashes` seeded from static built-ins, recipes, or `.clot` `MCNT`.
     priv seeded_raw_item_keys: Map<u64, u8>
+    /// Per-obelisk backing container slots (full 64-bit `item_hash`, `count`, and `meta_id`).
+    pub obelisk_slots: Vec<EioObeliskSlotsEntry>
+    /// Per-`(bundle, face, cond_type)` installed conduit extract/insert filter item stacks.
+    pub conduit_filter_items: Vec<EioConduitFilterSlotEntry>
+    /// Per-`ImpulseHopper` installed capacitor slot stack (full 64-bit `item_hash` and `meta_id`).
+    pub hopper_caps: Vec<EioPosSlotEntry>
+    /// Transient extra `(drop_key_bits, count)` drops produced by single-strand Yeta Wrench removal.
+    pub pending_wrench_drops: Vec<(u64, i32)>
 }
 
 /// Returns a zeroed `TransceiverTickStats` record.
@@ -256,6 +264,10 @@ pub fn EnderIoModState.new() -> EnderIoModState {
         tx_view: TransceiverGuiView.empty(),
         raw_item_hashes: Map.new<u64, u64>(),
         seeded_raw_item_keys: Map.new<u64, u8>(),
+        obelisk_slots: Vec.new<EioObeliskSlotsEntry>(),
+        conduit_filter_items: Vec.new<EioConduitFilterSlotEntry>(),
+        hopper_caps: Vec.new<EioPosSlotEntry>(),
+        pending_wrench_drops: Vec.new<(u64, i32)>(),
     }
 }
 
@@ -599,8 +611,282 @@ pub const EIO_VACUUM_OVERFLOW_SLOTS: u64 = 18u64
 /// Total accessible storage slots per `VacuumChest` (`9` in `MachinePool.in_inv` + `18` overflow = `27`).
 pub const EIO_VACUUM_TOTAL_SLOTS: u64 = 27u64
 
+/// Maximum real container slots stored per standalone obelisk (`1` capacitor + `12` Soul Vials).
+pub const EIO_OBELISK_MAX_SLOTS: u64 = 13u64
+
+/// `MachinePool.in_inv` lane storing the `SliceNSplice` axe tool slot (GUI slot `1`).
+pub const EIO_SLICER_TOOL_AXE_IN_SLOT: u64 = 6u64
+
+/// `MachinePool.in_inv` lane storing the `SliceNSplice` shears tool slot (GUI slot `2`).
+pub const EIO_SLICER_TOOL_SHEARS_IN_SLOT: u64 = 7u64
+
+/// Per-obelisk backing item storage keyed by `(dim, packed_pos)`.
+@derive(Copy, Eq)
+pub struct EioObeliskSlotsEntry {
+    /// Dimension identifier of the obelisk.
+    pub dim: i32
+    /// Bit-packed block coordinate (`graph.pack_pos`).
+    pub packed_pos: u64
+    /// Real container slots (`0..3` for `Weather`, `0..1` for `Inhibitor`, `0..13` for others).
+    pub slots: [storage.SlotStack; 13]
+}
+
+/// Per-`(bundle, face, cond_type)` installed conduit filter item stacks.
+@derive(Copy, Eq)
+pub struct EioConduitFilterSlotEntry {
+    /// Dimension identifier of the conduit bundle.
+    pub dim: i32
+    /// Bit-packed block coordinate (`graph.pack_pos`).
+    pub packed_pos: u64
+    /// Block face (`0..FACE_COUNT`).
+    pub face: u8
+    /// Conduit strand type (`COND_*`).
+    pub cond_type: u8
+    /// Installed extract filter stack (GUI slot `0`).
+    pub extract_filter: storage.SlotStack
+    /// Installed insert filter stack (GUI slot `1`).
+    pub insert_filter: storage.SlotStack
+}
+
+/// Single auxiliary item slot keyed by `(dim, packed_pos)` (e.g. `ImpulseHopper` capacitor).
+@derive(Copy, Eq)
+pub struct EioPosSlotEntry {
+    /// Dimension identifier of the owning block.
+    pub dim: i32
+    /// Bit-packed block coordinate (`graph.pack_pos`).
+    pub packed_pos: u64
+    /// Stored item stack (preserving full 64-bit `item_hash`, `count`, and `meta_id`).
+    pub slot: storage.SlotStack
+}
+
+/// Finds the index of `EioObeliskSlotsEntry` matching `(dim, packed_pos)`.
+pub fn eio_find_obelisk_slots(entries: [EioObeliskSlotsEntry], dim: i32, packed_pos: u64) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < entries.len() {
+        if entries[i].dim == dim && entries[i].packed_pos == packed_pos {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Stores `slots` for `(dim, packed_pos)`, removing the entry when all `13` slots are empty.
+pub fn eio_set_obelisk_slots(
+    mut entries: Vec<EioObeliskSlotsEntry>,
+    dim: i32,
+    packed_pos: u64,
+    slots: [storage.SlotStack; 13],
+) {
+    let any: bool = false
+    let i: u64 = 0u64
+    while i < EIO_OBELISK_MAX_SLOTS {
+        if !storage.SlotStack.is_empty(slots[i]) {
+            any = true
+            break
+        }
+        i += 1u64
+    }
+    if eio_find_obelisk_slots(entries.view_of(), dim, packed_pos) is .Some(idx) {
+        if any {
+            entries[idx].slots = slots
+        } else {
+            let _ = try entries.swap_remove(idx)
+        }
+    } else if any {
+        entries.push(EioObeliskSlotsEntry { dim: dim, packed_pos: packed_pos, slots: slots })
+    }
+}
+
+/// Removes and returns the `EioObeliskSlotsEntry` at `(dim, packed_pos)`, if present.
+pub fn eio_take_obelisk_slots(
+    mut entries: Vec<EioObeliskSlotsEntry>,
+    dim: i32,
+    packed_pos: u64,
+) -> Option<EioObeliskSlotsEntry> {
+    let .Some(idx) = eio_find_obelisk_slots(entries.view_of(), dim, packed_pos) else {
+        return .None
+    }
+    match try entries.swap_remove(idx) {
+        .Ok(e) => .Some(e),
+        .Err(_) => .None,
+    }
+}
+
+/// Finds the index of `EioPosSlotEntry` matching `(dim, packed_pos)`.
+pub fn eio_find_pos_slot(entries: [EioPosSlotEntry], dim: i32, packed_pos: u64) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < entries.len() {
+        if entries[i].dim == dim && entries[i].packed_pos == packed_pos {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Returns the stored `SlotStack` for `(dim, packed_pos)`, or `SlotStack.empty()`.
+pub fn eio_get_pos_slot(entries: [EioPosSlotEntry], dim: i32, packed_pos: u64) -> storage.SlotStack {
+    match eio_find_pos_slot(entries, dim, packed_pos) {
+        .Some(idx) => entries[idx].slot,
+        .None => storage.SlotStack.empty(),
+    }
+}
+
+/// Stores `stk` for `(dim, packed_pos)`, removing the entry when `stk` is empty.
+pub fn eio_set_pos_slot(mut entries: Vec<EioPosSlotEntry>, dim: i32, packed_pos: u64, stk: storage.SlotStack) {
+    let empty: bool = storage.SlotStack.is_empty(stk)
+    if eio_find_pos_slot(entries.view_of(), dim, packed_pos) is .Some(idx) {
+        if empty {
+            let _ = try entries.swap_remove(idx)
+        } else {
+            entries[idx].slot = stk
+        }
+    } else if !empty {
+        entries.push(EioPosSlotEntry { dim: dim, packed_pos: packed_pos, slot: stk })
+    }
+}
+
+/// Removes and returns the stored `SlotStack` at `(dim, packed_pos)`, or `SlotStack.empty()`.
+pub fn eio_take_pos_slot(mut entries: Vec<EioPosSlotEntry>, dim: i32, packed_pos: u64) -> storage.SlotStack {
+    let .Some(idx) = eio_find_pos_slot(entries.view_of(), dim, packed_pos) else {
+        return storage.SlotStack.empty()
+    }
+    match try entries.swap_remove(idx) {
+        .Ok(e) => e.slot,
+        .Err(_) => storage.SlotStack.empty(),
+    }
+}
+
+/// Returns `true` when conduit strand type `cond_type` accepts extract/insert filter items.
+pub fn eio_conduit_type_supports_filters(cond_type: u8) -> bool {
+    cond_type == COND_ITEM || cond_type == COND_FLUID || cond_type == COND_REDSTONE || cond_type == COND_CHEMICAL
+}
+
+/// Returns `true` when an alive conduit bundle at `(dim, packed_pos)` contains strand `cond_type`.
+pub fn eio_conduit_has_live_strand(st: EnderIoModState, dim: i32, packed_pos: u64, cond_type: u8) -> bool {
+    if cond_type >= COND_TYPE_COUNT {
+        return false
+    }
+    match ConduitWorld.bundle_at(st.conduits, dim, packed_pos) {
+        .Some(b) => bundle_is_alive(b) && bundle_has_type(b, cond_type),
+        .None => false,
+    }
+}
+
+/// Finds the index of `EioConduitFilterSlotEntry` matching `(dim, packed_pos, face, cond_type)`.
+pub fn eio_find_conduit_filter_slot(
+    entries: [EioConduitFilterSlotEntry],
+    dim: i32,
+    packed_pos: u64,
+    face: u8,
+    cond_type: u8,
+) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < entries.len() {
+        let e: EioConduitFilterSlotEntry = entries[i]
+        if e.dim == dim && e.packed_pos == packed_pos && e.face == face && e.cond_type == cond_type {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Returns `(extract_filter, insert_filter)` stored for `(dim, packed_pos, face, cond_type)`.
+pub fn eio_get_conduit_filter_slots(
+    entries: [EioConduitFilterSlotEntry],
+    dim: i32,
+    packed_pos: u64,
+    face: u8,
+    cond_type: u8,
+) -> (storage.SlotStack, storage.SlotStack) {
+    match eio_find_conduit_filter_slot(entries, dim, packed_pos, face, cond_type) {
+        .Some(idx) => (entries[idx].extract_filter, entries[idx].insert_filter),
+        .None => (storage.SlotStack.empty(), storage.SlotStack.empty()),
+    }
+}
+
+/// Stores `(extract_filter, insert_filter)` for `(dim, packed_pos, face, cond_type)`,
+/// removing the entry when both stacks are empty.
+pub fn eio_set_conduit_filter_slots(
+    mut entries: Vec<EioConduitFilterSlotEntry>,
+    dim: i32,
+    packed_pos: u64,
+    face: u8,
+    cond_type: u8,
+    extract_filter: storage.SlotStack,
+    insert_filter: storage.SlotStack,
+) {
+    let ext_s: storage.SlotStack = if storage.SlotStack.is_empty(extract_filter) { storage.SlotStack.empty() } else { extract_filter }
+    let ins_s: storage.SlotStack = if storage.SlotStack.is_empty(insert_filter) { storage.SlotStack.empty() } else { insert_filter }
+    let both_empty: bool = storage.SlotStack.is_empty(ext_s) && storage.SlotStack.is_empty(ins_s)
+    if eio_find_conduit_filter_slot(entries.view_of(), dim, packed_pos, face, cond_type) is .Some(idx) {
+        if both_empty {
+            let _ = try entries.swap_remove(idx)
+        } else {
+            entries[idx].extract_filter = ext_s
+            entries[idx].insert_filter = ins_s
+        }
+    } else if !both_empty && face < FACE_COUNT && cond_type < COND_TYPE_COUNT {
+        entries.push(EioConduitFilterSlotEntry {
+            dim: dim,
+            packed_pos: packed_pos,
+            face: face,
+            cond_type: cond_type,
+            extract_filter: ext_s,
+            insert_filter: ins_s,
+        })
+    }
+}
+
+/// Removes installed conduit filter items at `(dim, packed_pos)` (all strands when `cond_type_opt`
+/// is `.None`, or only the matching strand when `.Some(ct)`) and appends `(drop_key, count)` pairs to `out`.
+pub fn eio_drain_conduit_filter_drops(
+    mut st: EnderIoModState,
+    dim: i32,
+    packed_pos: u64,
+    cond_type_opt: Option<u8>,
+    mut out: Vec<(u64, i32)>,
+) {
+    let i: u64 = 0u64
+    while i < st.conduit_filter_items.len() {
+        let e: EioConduitFilterSlotEntry = st.conduit_filter_items[i]
+        let matches_ct: bool = match cond_type_opt {
+            .Some(ct) => e.cond_type == ct,
+            .None => true,
+        }
+        if e.dim == dim && e.packed_pos == packed_pos && matches_ct {
+            if !storage.SlotStack.is_empty(e.extract_filter) {
+                let dk: u64 = eio_slot_stack_to_drop_key(st.raw_item_hashes, e.extract_filter)
+                if dk != 0u64 {
+                    out.push((dk, e.extract_filter.count))
+                }
+            }
+            if !storage.SlotStack.is_empty(e.insert_filter) {
+                let dk: u64 = eio_slot_stack_to_drop_key(st.raw_item_hashes, e.insert_filter)
+                if dk != 0u64 {
+                    out.push((dk, e.insert_filter.count))
+                }
+            }
+            let _ = try st.conduit_filter_items.swap_remove(i)
+        } else {
+            i += 1u64
+        }
+    }
+}
+
+/// Drains and returns any transient extra drops queued by `eio_try_wrench_at`.
+pub fn eio_drain_pending_wrench_drops(mut st: EnderIoModState) -> Vec<(u64, i32)> {
+    if st.pending_wrench_drops.len() == 0u64 {
+        return Vec.new<(u64, i32)>()
+    }
+    std.mem.replace<Vec<(u64, i32)>>(mut st.pending_wrench_drops, Vec.new<(u64, i32)>())
+}
+
 /// Companion 18-slot overflow inventory keyed by `(dim, packed_pos)` giving each `VacuumChest`
-/// a full `27` lossless storage slots (`0..9` in `MachinePool.in_inv`, `9..27` in `overflow`).
+/// a full `27` lossless storage slots (`0..9` in `MachinePool.in_inv`, `9..27` in `overflow`)
+/// plus its installed filter upgrade slot (`VACUUM_CHEST_FILTER_SLOT`).
 pub struct EioVacuumStorageEntry {
     /// Dimension identifier of the `VacuumChest`.
     pub dim: i32
@@ -608,6 +894,8 @@ pub struct EioVacuumStorageEntry {
     pub packed_pos: u64
     /// Overflow slots `9..27` (`EIO_VACUUM_OVERFLOW_SLOTS` = `18`, stack limit `64`).
     pub overflow: resource.Inventory
+    /// Installed filter item in `VACUUM_CHEST_FILTER_SLOT` (slot `27`).
+    pub filter_slot: storage.SlotStack
 }
 
 /// Creates a new `EioVacuumStorageEntry` for `(dim, packed_pos)` with `18` empty overflow slots.
@@ -616,6 +904,7 @@ pub fn EioVacuumStorageEntry.new(dim: i32, packed_pos: u64) -> EioVacuumStorageE
         dim: dim,
         packed_pos: packed_pos,
         overflow: resource.Inventory.new(EIO_VACUUM_OVERFLOW_SLOTS, 64i64),
+        filter_slot: storage.SlotStack.empty(),
     }
 }
 
@@ -911,50 +1200,19 @@ priv fn emh_cap_item_key(kind: CapKind) -> u64 {
 
 /// Returns the canonical 64-bit `content.id_hash_full` item hash for an active grinding ball (`0` when absent).
 priv fn emh_ball_item_key(ball: GrindingBall) -> u64 {
-    if !GrindingBall.is_active(ball) {
+    let .Some(id) = eio_grinding_ball_item_id(ball) else {
         return 0u64
     }
-    if ball.max_durability == EMH_BALL_DUR_DARK_STEEL {
-        content.id_hash_full("enderio:dark_steel_grinding_ball")
-    } else if ball.max_durability == EMH_BALL_DUR_END_STEEL {
-        content.id_hash_full("enderio:end_steel_grinding_ball")
-    } else if ball.max_durability == EMH_BALL_DUR_SOULARIUM {
-        content.id_hash_full("enderio:soularium_grinding_ball")
-    } else {
-        content.id_hash_full("enderio:flint_grinding_ball")
+    match eio_item_canonical_from_id(id) {
+        .Some(ck) => ck.id_hash,
+        .None => 0u64,
     }
 }
 
 /// Resolves a `GrindingBall` from a canonical `id_hash_full`, folded canonical key, or legacy numeric key.
 /// Returns `GrindingBall.none()` for non-grinding-ball items so unknown items never transmute.
 priv fn emh_ball_from_key(key: u64) -> GrindingBall {
-    if key == 0u64 {
-        return GrindingBall.none()
-    }
-    let base: u64 = resource.key_base(resource.key_from_bits(key)).bits
-    if key == content.id_hash_full("enderio:dark_steel_grinding_ball")
-        || base == eio_item_key(ID_BALL_DARK_STEEL).bits
-        || base == resource.key_new(.Item, ID_BALL_DARK_STEEL, 0u32).bits
-    {
-        GrindingBall.dark_steel()
-    } else if key == content.id_hash_full("enderio:end_steel_grinding_ball")
-        || base == eio_item_key(ID_BALL_END_STEEL).bits
-        || base == resource.key_new(.Item, ID_BALL_END_STEEL, 0u32).bits
-    {
-        GrindingBall.end_steel()
-    } else if key == content.id_hash_full("enderio:soularium_grinding_ball")
-        || base == eio_item_key(ID_BALL_SOULARIUM).bits
-        || base == resource.key_new(.Item, ID_BALL_SOULARIUM, 0u32).bits
-    {
-        GrindingBall.soularium()
-    } else if key == content.id_hash_full("enderio:flint_grinding_ball")
-        || base == eio_item_key(ID_BALL_FLINT).bits
-        || base == resource.key_new(.Item, ID_BALL_FLINT, 0u32).bits
-    {
-        GrindingBall.flint()
-    } else {
-        GrindingBall.none()
-    }
+    eio_grinding_ball_from_key(key) ?? GrindingBall.none()
 }
 
 /// Maps `IoMode` to its `kit_vanilla.SIDE_*` display discriminant.
@@ -1009,6 +1267,8 @@ priv fn emh_gui_tab_to_cond_type(tab: u8) -> u8 {
         COND_ENERGY
     } else if tab == EIO_GUI_TAB_REDSTONE {
         COND_REDSTONE
+    } else if tab == EIO_SDK_TAB_CHEMICAL {
+        COND_CHEMICAL
     } else {
         COND_ITEM
     }
@@ -1130,25 +1390,23 @@ priv fn emh_cap_kind_from_key(key: u64) -> CapKind {
     if key == 0u64 {
         return .None
     }
-    let base: u64 = resource.key_base(resource.key_from_bits(key)).bits
-    if key == resource.key_new(.Item, ID_CAP_BASIC, 0u32).bits
-        || base == eio_item_key(ID_CAP_BASIC).bits
-        || key == content.id_hash("enderio", "basic_capacitor")
+    let rk: resource.ResourceKey = resource.key_from_bits(key)
+    let is_bare_packed: bool = resource.key_kind_raw(rk) == resource.kind_to_u8(.Item)
+        && resource.key_meta_hash(rk) == 0u32
+    if key == content.id_hash("enderio", "basic_capacitor")
+        || (is_bare_packed && (key == eio_item_key(ID_CAP_BASIC).bits || key == resource.key_new(.Item, ID_CAP_BASIC, 0u32).bits))
     {
         .Basic
-    } else if key == resource.key_new(.Item, ID_CAP_DOUBLE_LAYER, 0u32).bits
-        || base == eio_item_key(ID_CAP_DOUBLE_LAYER).bits
-        || key == content.id_hash("enderio", "double_layer_capacitor")
+    } else if key == content.id_hash("enderio", "double_layer_capacitor")
+        || (is_bare_packed && (key == eio_item_key(ID_CAP_DOUBLE_LAYER).bits || key == resource.key_new(.Item, ID_CAP_DOUBLE_LAYER, 0u32).bits))
     {
         .DoubleLayer
-    } else if key == resource.key_new(.Item, ID_CAP_OCTADIC, 0u32).bits
-        || base == eio_item_key(ID_CAP_OCTADIC).bits
-        || key == content.id_hash("enderio", "octadic_capacitor")
+    } else if key == content.id_hash("enderio", "octadic_capacitor")
+        || (is_bare_packed && (key == eio_item_key(ID_CAP_OCTADIC).bits || key == resource.key_new(.Item, ID_CAP_OCTADIC, 0u32).bits))
     {
         .Octadic
-    } else if key == resource.key_new(.Item, ID_CAP_LOOT, 0u32).bits
-        || base == eio_item_key(ID_CAP_LOOT).bits
-        || key == content.id_hash("enderio", "loot_capacitor")
+    } else if key == content.id_hash("enderio", "loot_capacitor")
+        || (is_bare_packed && (key == eio_item_key(ID_CAP_LOOT).bits || key == resource.key_new(.Item, ID_CAP_LOOT, 0u32).bits))
     {
         .Loot
     } else {
@@ -1315,6 +1573,8 @@ pub fn eio_pull_session_from_state(st: EnderIoModState, screen_id: u8, mut sessi
     } else if screen_id == EIO_SCREEN_SLICE_N_SPLICE {
         if emh_find_machine_exact(st.world.machines, .SliceNSplice, sdim, spos) is .Some(idx) {
             emh_pull_cap_slot(mut session, 0u16, st.world.machines.cap_slot[idx].kind)
+            emh_set_session_slot_quiet(mut session, 1u16, emh_rstack_to_slot(st.raw_item_hashes, MachinePool.get_input(st.world.machines, idx, EIO_SLICER_TOOL_AXE_IN_SLOT), 1i32))
+            emh_set_session_slot_quiet(mut session, 2u16, emh_rstack_to_slot(st.raw_item_hashes, MachinePool.get_input(st.world.machines, idx, EIO_SLICER_TOOL_SHEARS_IN_SLOT), 1i32))
             let s: u64 = 0u64
             while s < 6u64 {
                 emh_set_session_slot_quiet(mut session, (3u64 + s).to_u16(), emh_rstack_to_slot(st.raw_item_hashes, MachinePool.get_input(st.world.machines, idx, s), 64i32))
@@ -1343,9 +1603,19 @@ pub fn eio_pull_session_from_state(st: EnderIoModState, screen_id: u8, mut sessi
             emh_set_session_slot_quiet(mut session, 1u16, emh_rstack_to_slot(st.raw_item_hashes, MachinePool.get_input(st.world.machines, idx, 0u64), 64i32))
             emh_set_session_slot_quiet(mut session, 2u16, emh_rstack_to_slot(st.raw_item_hashes, MachinePool.get_output(st.world.machines, idx, 0u64), 64i32))
         }
+    } else if screen_id == EIO_SCREEN_CONDUIT && session.defs.len() >= 38u64 {
+        let cface: u8 = if st.conduit_view.selected_face < FACE_COUNT { st.conduit_view.selected_face } else { FACE_NORTH }
+        let cct: u8 = emh_gui_tab_to_cond_type(st.conduit_view.active_tab)
+        let (ext_s, ins_s): (storage.SlotStack, storage.SlotStack) = if eio_conduit_type_supports_filters(cct)
+            && eio_conduit_has_live_strand(st, sdim, spos, cct)
+        {
+            eio_get_conduit_filter_slots(st.conduit_filter_items.view_of(), sdim, spos, cface, cct)
+        } else {
+            (storage.SlotStack.empty(), storage.SlotStack.empty())
+        }
+        emh_set_session_slot_quiet(mut session, 0u16, ext_s)
+        emh_set_session_slot_quiet(mut session, 1u16, ins_s)
     }
-    // EIO_SCREEN_CONDUIT filter slots (0, 1) are session-only (not stored per-bundle or dropped on
-    // break); never pull from conduit_view, which lacks meta_id and would overwrite or respawn items.
 }
 
 /// Writes mutated machine/conduit slots from `session` back into `st` at `session`'s exact coordinates.
@@ -1389,6 +1659,10 @@ pub fn eio_push_session_to_state(mut st: EnderIoModState, screen_id: u8, session
         if emh_find_machine_exact(st.world.machines, .SliceNSplice, sdim, spos) is .Some(idx) {
             emh_push_cap_slot(mut st.world.machines, idx, storage.ContainerSession.get_slot(session, 0u16))
             let in_base: u64 = idx * MACHINE_IN_STRIDE
+            let r_axe: resource.ResourceStack = emh_slot_to_rstack(mut st.raw_item_hashes, storage.ContainerSession.get_slot(session, 1u16))
+            let r_shears: resource.ResourceStack = emh_slot_to_rstack(mut st.raw_item_hashes, storage.ContainerSession.get_slot(session, 2u16))
+            resource.Inventory.set(mut st.world.machines.in_inv, in_base + EIO_SLICER_TOOL_AXE_IN_SLOT, r_axe)
+            resource.Inventory.set(mut st.world.machines.in_inv, in_base + EIO_SLICER_TOOL_SHEARS_IN_SLOT, r_shears)
             let s: u64 = 0u64
             while s < 6u64 {
                 let rs: resource.ResourceStack = emh_slot_to_rstack(mut st.raw_item_hashes, storage.ContainerSession.get_slot(session, (3u64 + s).to_u16()))
@@ -1433,8 +1707,27 @@ pub fn eio_push_session_to_state(mut st: EnderIoModState, screen_id: u8, session
             resource.Inventory.set(mut st.world.machines.out_inv, idx * MACHINE_OUT_STRIDE, r2)
         }
     } else if screen_id == EIO_SCREEN_CONDUIT && session.defs.len() >= 38u64 {
-        st.conduit_view.extract_filter_key = storage.ContainerSession.get_slot(session, 0u16).item_hash
-        st.conduit_view.insert_filter_key = storage.ContainerSession.get_slot(session, 1u16).item_hash
+        let cface: u8 = if st.conduit_view.selected_face < FACE_COUNT { st.conduit_view.selected_face } else { FACE_NORTH }
+        let cct: u8 = emh_gui_tab_to_cond_type(st.conduit_view.active_tab)
+        if eio_conduit_type_supports_filters(cct) && eio_conduit_has_live_strand(st, sdim, spos, cct) {
+            let s0: storage.SlotStack = storage.ContainerSession.get_slot(session, 0u16)
+            let s1: storage.SlotStack = storage.ContainerSession.get_slot(session, 1u16)
+            let ext_ok: bool = storage.SlotStack.is_empty(s0)
+                || (s0.meta_id != storage.META_ID_INVALID && eio_is_valid_conduit_filter_key(s0.item_hash))
+            let ins_ok: bool = storage.SlotStack.is_empty(s1)
+                || (s1.meta_id != storage.META_ID_INVALID && eio_is_valid_conduit_filter_key(s1.item_hash))
+            let (prev_ext, prev_ins): (storage.SlotStack, storage.SlotStack) = eio_get_conduit_filter_slots(
+                st.conduit_filter_items.view_of(), sdim, spos, cface, cct,
+            )
+            let next_ext: storage.SlotStack = if ext_ok { s0 } else { prev_ext }
+            let next_ins: storage.SlotStack = if ins_ok { s1 } else { prev_ins }
+            eio_set_conduit_filter_slots(mut st.conduit_filter_items, sdim, spos, cface, cct, next_ext, next_ins)
+            st.conduit_view.extract_filter_key = if storage.SlotStack.is_empty(next_ext) { 0u64 } else { next_ext.item_hash }
+            st.conduit_view.insert_filter_key = if storage.SlotStack.is_empty(next_ins) { 0u64 } else { next_ins.item_hash }
+        } else {
+            st.conduit_view.extract_filter_key = 0u64
+            st.conduit_view.insert_filter_key = 0u64
+        }
     }
 }
 
@@ -1462,7 +1755,7 @@ priv fn emh_slot_is_backed_rkey(sid: u8, slot_id: u16) -> bool {
     if sid == EIO_SCREEN_ALLOY_SMELTER { return slot_id >= 1u16 && slot_id <= 4u16 }
     if sid == EIO_SCREEN_SAG_MILL { return slot_id >= 1u16 && slot_id <= 5u16 }
     if sid == EIO_SCREEN_STIRLING_GENERATOR { return slot_id == 1u16 }
-    if sid == EIO_SCREEN_SLICE_N_SPLICE { return slot_id >= 3u16 && slot_id <= 9u16 }
+    if sid == EIO_SCREEN_SLICE_N_SPLICE { return slot_id >= 1u16 && slot_id <= 9u16 }
     if sid == EIO_SCREEN_SOUL_BINDER { return slot_id >= 1u16 && slot_id <= 4u16 }
     if sid == EIO_SCREEN_ENCHANTER { return slot_id <= 3u16 }
     if sid == EIO_SCREEN_POWERED_SPAWNER { return slot_id == 1u16 || slot_id == 2u16 }
@@ -1507,8 +1800,30 @@ priv fn emh_backing_machine_kind(sid: u8) -> Option<MachineKind> {
 /// Returns how many items of `stk` in `session` slot `def` are actually backed by persistent
 /// block storage at `session`'s exact coordinates. Player and ghost slots report `stk.count`
 /// so close-time refund draining skips them; any remainder (`stk.count - backed`) is unbacked.
+priv fn emh_matching_backed_count(stored: storage.SlotStack, stk: storage.SlotStack) -> i32 {
+    if storage.SlotStack.is_empty(stored)
+        || stored.item_hash != stk.item_hash
+        || stored.meta_id != stk.meta_id
+    {
+        return 0i32
+    }
+    if stored.count < stk.count { stored.count } else { stk.count }
+}
+
+priv fn emh_is_obelisk_screen(sid: u8) -> bool {
+    match ext_screen_kind_from_u8(sid) {
+        .Some(.AttractorObelisk)
+        | .Some(.AversionObelisk)
+        | .Some(.InhibitorObelisk)
+        | .Some(.RelocatorObelisk)
+        | .Some(.WeatherObelisk) => true,
+        _ => false,
+    }
+}
+
 priv fn emh_session_slot_backed_count(
     st: EnderIoModState,
+    vacuum_storage: [EioVacuumStorageEntry],
     sid: u8,
     session: storage.ContainerSession,
     def: storage.SlotDef,
@@ -1520,10 +1835,41 @@ priv fn emh_session_slot_backed_count(
     if def.kind == .PlayerMain || def.kind == .PlayerHotbar || def.kind == .GhostFilter {
         return stk.count
     }
-    if ext_screen_kind_from_u8(sid) == .Some(.ImpulseHopper) {
-        if emh_slot_is_backed_rkey(sid, def.id)
-            && elh_find_impulse_hopper(st, session.dim, session.bx, session.by, session.bz).is_some()
+    let spos: u64 = graph.pack_pos(session.bx, session.by, session.bz)
+    if sid == EIO_SCREEN_CONDUIT {
+        if def.id != 0u16 && def.id != 1u16 {
+            return 0i32
+        }
+        let cface: u8 = if st.conduit_view.selected_face < FACE_COUNT { st.conduit_view.selected_face } else { FACE_NORTH }
+        let cct: u8 = emh_gui_tab_to_cond_type(st.conduit_view.active_tab)
+        if !eio_conduit_type_supports_filters(cct) || !eio_conduit_has_live_strand(st, session.dim, spos, cct) {
+            return 0i32
+        }
+        let (ext_s, ins_s): (storage.SlotStack, storage.SlotStack) = eio_get_conduit_filter_slots(
+            st.conduit_filter_items.view_of(), session.dim, spos, cface, cct,
+        )
+        let stored: storage.SlotStack = if def.id == 0u16 { ext_s } else { ins_s }
+        return emh_matching_backed_count(stored, stk)
+    }
+    if emh_is_obelisk_screen(sid) {
+        if def.id.to_u64() >= EIO_OBELISK_MAX_SLOTS
+            || elh_find_obelisk(st, session.dim, session.bx, session.by, session.bz).is_none()
         {
+            return 0i32
+        }
+        let .Some(oi) = eio_find_obelisk_slots(st.obelisk_slots.view_of(), session.dim, spos) else {
+            return 0i32
+        }
+        return emh_matching_backed_count(st.obelisk_slots[oi].slots[def.id.to_u64()], stk)
+    }
+    if ext_screen_kind_from_u8(sid) == .Some(.ImpulseHopper) {
+        if elh_find_impulse_hopper(st, session.dim, session.bx, session.by, session.bz).is_none() {
+            return 0i32
+        }
+        if def.id == IH_SLOT_CAPACITOR {
+            return emh_matching_backed_count(eio_get_pos_slot(st.hopper_caps.view_of(), session.dim, spos), stk)
+        }
+        if emh_slot_is_backed_rkey(sid, def.id) {
             return stk.count
         }
         return 0i32
@@ -1531,9 +1877,19 @@ priv fn emh_session_slot_backed_count(
     let .Some(mk) = emh_backing_machine_kind(sid) else {
         return 0i32
     }
-    let spos: u64 = graph.pack_pos(session.bx, session.by, session.bz)
     let .Some(idx) = emh_find_machine_exact(st.world.machines, mk, session.dim, spos) else {
         return 0i32
+    }
+    if mk == .VacuumChest && def.id == VACUUM_CHEST_FILTER_SLOT {
+        let .Some(vi) = eio_find_vacuum_storage(vacuum_storage, session.dim, spos) else {
+            return 0i32
+        }
+        return emh_matching_backed_count(vacuum_storage[vi].filter_slot, stk)
+    }
+    if sid == EIO_SCREEN_SLICE_N_SPLICE && (def.id == 1u16 || def.id == 2u16) {
+        let lane: u64 = if def.id == 1u16 { EIO_SLICER_TOOL_AXE_IN_SLOT } else { EIO_SLICER_TOOL_SHEARS_IN_SLOT }
+        let stored: storage.SlotStack = emh_rstack_to_slot(st.raw_item_hashes, MachinePool.get_input(st.world.machines, idx, lane), 1i32)
+        return emh_matching_backed_count(stored, stk)
     }
     if emh_slot_is_backed_cap(sid, def.id) {
         let ck: CapKind = emh_cap_kind_from_key(stk.item_hash)
@@ -1582,6 +1938,22 @@ priv fn emh_slot_accepts_stack(
     if sid == EIO_SCREEN_SAG_MILL && def.id == 6u16 {
         return stk.meta_id == 0u32 && stk.count == 1i32 && GrindingBall.is_active(emh_ball_from_key(stk.item_hash))
     }
+    if (sid == EIO_SCREEN_CONDUIT && (def.id == 0u16 || def.id == 1u16))
+        || (ext_screen_kind_from_u8(sid) == .Some(.VacuumChest) && def.id == VACUUM_CHEST_FILTER_SLOT)
+    {
+        return stk.count == 1i32
+            && eio_is_valid_conduit_filter_key(stk.item_hash)
+            && (stk.meta_id == 0u32 || eio_can_fold_raw_item_hash(raw_hashes, stk.item_hash, stk.meta_id))
+    }
+    if ext_screen_kind_from_u8(sid) == .Some(.ImpulseHopper) && def.id == IH_SLOT_CAPACITOR {
+        return stk.count == 1i32
+            && emh_cap_kind_from_key(stk.item_hash) != .None
+            && (stk.meta_id == 0u32 || eio_can_fold_raw_item_hash(raw_hashes, stk.item_hash, stk.meta_id))
+    }
+    if emh_is_obelisk_screen(sid) {
+        return def.id.to_u64() < EIO_OBELISK_MAX_SLOTS
+            && (stk.meta_id == 0u32 || eio_can_fold_raw_item_hash(raw_hashes, stk.item_hash, stk.meta_id))
+    }
     if emh_slot_is_backed_rkey(sid, def.id) {
         return eio_can_fold_raw_item_hash(raw_hashes, stk.item_hash, stk.meta_id)
     }
@@ -1625,12 +1997,38 @@ priv fn emh_changed_slots_valid(
     session: storage.ContainerSession,
     prev_slots: [storage.SlotStack],
 ) -> bool {
+    let seen: Vec<(u64, u64)> = Vec.new<(u64, u64)>()
     let n: u64 = session.slots.len()
     let i: u64 = 0u64
     while i < n && i < session.defs.len() && i < prev_slots.len() {
-        if session.slots[i] != prev_slots[i] {
-            if !emh_slot_accepts_stack(raw_hashes, sid, session.defs[i], session.slots[i]) {
+        let cur: storage.SlotStack = session.slots[i]
+        let def: storage.SlotDef = session.defs[i]
+        if cur != prev_slots[i] {
+            if !emh_slot_accepts_stack(raw_hashes, sid, def, cur) {
                 return false
+            }
+            if !storage.SlotStack.is_empty(cur)
+                && emh_slot_is_backed_rkey(sid, def.id)
+                && eio_is_raw_canonical_hash(raw_hashes, content.RES_KIND_ITEM, cur.item_hash, cur.meta_id)
+            {
+                let .Some(folded) = content.canonical_to_resource_key_bits(content.CanonicalKey.new(content.RES_KIND_ITEM, cur.item_hash), 0u32) else {
+                    return false
+                }
+                let si: u64 = 0u64
+                let found: bool = false
+                while si < seen.len() {
+                    if seen[si].0 == folded {
+                        if seen[si].1 != cur.item_hash {
+                            return false
+                        }
+                        found = true
+                        break
+                    }
+                    si += 1u64
+                }
+                if !found {
+                    seen.push((folded, cur.item_hash))
+                }
             }
         }
         i += 1u64
@@ -2231,9 +2629,44 @@ pub fn eio_host_apply_click(
     param: i32,
 ) -> storage.ClickResult {
     let rev: u32 = host.container.screen_rev
-    let res: storage.ClickResult = match host.active_screen_id {
-        .Some(sid) => emh_apply_guarded_click(st.raw_item_hashes, sid, mut host.container, rev, slot_id, action, param, host.is_creative, host.can_reach),
-        .None => storage.apply_click(mut host.container, rev, slot_id, action, param, host.is_creative, host.can_reach),
+    let guard_cond_strand: bool = match host.active_screen_id {
+        .Some(sid) => if sid == EIO_SCREEN_CONDUIT && host.container.defs.len() >= 38u64 {
+            let cpos: u64 = graph.pack_pos(host.container.bx, host.container.by, host.container.bz)
+            let cct: u8 = emh_gui_tab_to_cond_type(st.conduit_view.active_tab)
+            !eio_conduit_type_supports_filters(cct) || !eio_conduit_has_live_strand(st, host.container.dim, cpos, cct)
+        } else {
+            false
+        },
+        .None => false,
+    }
+    let res: storage.ClickResult = if guard_cond_strand {
+        let prev_slots: Vec<storage.SlotStack> = emh_copy_slots(host.container.slots.view_of())
+        let prev_carried: storage.SlotStack = host.container.carried
+        let prev_dirty: Vec<u16> = emh_copy_u16s(host.container.dirty_slots.view_of())
+        let prev_dropped_len: u64 = host.container.dropped_items.len()
+        let prev_drag_mode: storage.DragMode = host.container.drag_state.mode
+        let prev_drag_active: bool = host.container.drag_state.active
+        let prev_drag_slots: Vec<u16> = emh_copy_u16s(host.container.drag_state.slots.view_of())
+        let r: storage.ClickResult = emh_apply_guarded_click(st.raw_item_hashes, EIO_SCREEN_CONDUIT, mut host.container, rev, slot_id, action, param, host.is_creative, host.can_reach)
+        let s0_gained: bool = !storage.SlotStack.is_empty(host.container.slots[0u64])
+            && host.container.slots[0u64] != prev_slots[0u64]
+        let s1_gained: bool = !storage.SlotStack.is_empty(host.container.slots[1u64])
+            && host.container.slots[1u64] != prev_slots[1u64]
+        if r.changed && (s0_gained || s1_gained) {
+            emh_restore_session_click(
+                mut host.container, move prev_slots, prev_carried, rev,
+                move prev_dirty, prev_dropped_len, prev_drag_mode, prev_drag_active,
+                move prev_drag_slots, action == .QuickCraft,
+            )
+            emh_click_no_change(rev)
+        } else {
+            r
+        }
+    } else {
+        match host.active_screen_id {
+            .Some(sid) => emh_apply_guarded_click(st.raw_item_hashes, sid, mut host.container, rev, slot_id, action, param, host.is_creative, host.can_reach),
+            .None => storage.apply_click(mut host.container, rev, slot_id, action, param, host.is_creative, host.can_reach),
+        }
     }
     if res.changed {
         if host.active_screen_id is .Some(sid) {

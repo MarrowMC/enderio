@@ -13871,7 +13871,7 @@ priv fn ehk_on_client_tick_body(mut box_val: EhkLiveBox) -> bool needs { marrow.
         if screen_open && esc_rose {
             ehk_dismiss_open_screen(mut box_val, sess_opt)
             changed = true
-        } else if !screen_open {
+        } else if !screen_open && !marrow.Ui.gui_screen_open() {
             if yeta_rose {
                 let reverse: bool = (marrow.Input.mods_mask() & marrow.MOD_SHIFT) != 0u8
                 yeta_mask = eio_step_yeta_mask(yeta_mask, reverse)
@@ -13879,7 +13879,7 @@ priv fn ehk_on_client_tick_body(mut box_val: EhkLiveBox) -> bool needs { marrow.
                 marrow.Save.cfg_set(EIO_CFG_YETA_MASK, "${yeta_mask}")
                 changed = true
             }
-            if !marrow.Ui.gui_screen_open() {
+            if magnet_rose || travel_rose {
                 let ev_pid: u32 = marrow.Core.event_context().player_id
                 let pid: u32 = if ev_pid != 0u32 { ev_pid } else { 1u32 }
                 if magnet_rose {

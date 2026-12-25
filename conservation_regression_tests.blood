@@ -3839,3 +3839,481 @@ test "ecr_30_vacuum_filter_slot_mtlv_bounds_and_cap_meta_guard" {
 
     provide { marrow.SimHost(sim) } { on_shutdown() }
 }
+
+priv fn ecr_damage_patch(damage: i32) -> Vec<u8> {
+    let p: component.ComponentPatch = component.ComponentPatch.new()
+    component.ComponentPatch.set_key(mut p, component.KEY_DAMAGE, component.encode_i32_payload(damage).view_of())
+    component.encode_patch_checked(p) ?? Vec.new<u8>()
+}
+
+test "ecr_foreign_components_follow_their_item_across_a_reload" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = ecr_new_sim()
+    defer marrow.sim_close(move sim)
+    let h_box: u64 = hv2_read_box_handle(sim)
+    let k_pick: resource.ResourceKey = resource.key_from_bits(content.id_hash_full("minecraft:diamond_pickaxe"))
+    let raw_a: Vec<u8> = ecr_damage_patch(5i32)
+    let raw_b: Vec<u8> = ecr_damage_patch(9i32)
+    assert hv2_place(sim, 0i32, 64i32, 2i32, "enderio:alloy_smelter")
+
+    let mid_a: u32 = 0u32
+    let mid_b: u32 = 0u32
+    provide { marrow.SimHost(sim) } {
+        mid_a = marrow.WorldWrite.component_merge(0u32, raw_a.view_of())
+        mid_b = marrow.WorldWrite.component_merge(0u32, raw_b.view_of())
+    }
+    assert mid_a != 0u32 && mid_b != 0u32 && mid_a != mid_b
+    match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.live.state.world.machines.in_inv.keys.len() >= 2u64
+            bv.live.state.world.machines.in_inv.keys[0u64] = resource.key_with_meta(k_pick, mid_a).bits
+            bv.live.state.world.machines.in_inv.amounts[0u64] = 1i64
+            bv.live.state.world.machines.in_inv.keys[1u64] = resource.key_with_meta(k_pick, mid_b).bits
+            bv.live.state.world.machines.in_inv.amounts[1u64] = 1i64
+            bv.live.dirty = true
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    // Leaving the world: the host forgets every ID and hands them out again in another order.
+    provide { marrow.SimHost(sim) } {
+        assert on_world_save()
+        reset_eio_live_state()
+    }
+    marrow.sim_clear_interned_components(sim)
+    provide { marrow.SimHost(sim) } {
+        let _: u32 = marrow.WorldWrite.component_merge(0u32, raw_b.view_of())
+        assert on_world_load()
+    }
+
+    let got_a: u32 = 0u32
+    let got_b: u32 = 0u32
+    let h_box2: u64 = hv2_read_box_handle(sim)
+    match ehk_test_try_claim(h_box2) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            got_a = resource.key_meta_hash(resource.key_from_bits(bv.live.state.world.machines.in_inv.keys[0u64]))
+            got_b = resource.key_meta_hash(resource.key_from_bits(bv.live.state.world.machines.in_inv.keys[1u64]))
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box2, move bv)
+        },
+        _ => { assert false; return },
+    }
+    provide { marrow.SimHost(sim) } {
+        let out: [u8; 256] = [0u8; 256]
+        let na: i64 = marrow.WorldRead.component_export(got_a, mut out)
+        assert na == raw_a.len().to_i64()
+        assert std.bytes.eq(out[0u64..na.to_u64()], raw_a.view_of())
+        let nb: i64 = marrow.WorldRead.component_export(got_b, mut out)
+        assert nb == raw_b.len().to_i64()
+        assert std.bytes.eq(out[0u64..nb.to_u64()], raw_b.view_of())
+        on_shutdown()
+    }
+}
+
+priv fn ecr_assert_host_patch(
+    sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    meta_id: u32,
+    want: [u8],
+) needs { std.r#test.Asserts } {
+    assert meta_id != component.META_ID_EMPTY && meta_id != EHK_META_ID_INVALID
+    provide { marrow.SimHost(sim) } {
+        let out: [u8; 256] = [0u8; 256]
+        let n: i64 = marrow.WorldRead.component_export(meta_id, mut out)
+        assert n == want.len().to_i64()
+        assert std.bytes.eq(out[0u64..n.to_u64()], want)
+    }
+}
+
+test "ecr_foreign_components_shutdown_ext_transceiver_and_pending" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = ecr_new_sim()
+    defer marrow.sim_close(move sim)
+
+    let k_hoe: u64 = content.id_hash_full("minecraft:diamond_hoe")
+    let k_seed: u64 = content.id_hash_full("minecraft:wheat_seeds")
+    let k_wheat: u64 = content.id_hash_full("minecraft:wheat")
+    let k_pick: resource.ResourceKey = eio_canonical_item_key("minecraft", "diamond_pickaxe")
+    let k_sword: resource.ResourceKey = eio_canonical_item_key("minecraft", "diamond_sword")
+    let k_water: resource.ResourceKey = eio_fluid_key(ID_FLUID_WATER)
+    let k_raw_plain: u64 = content.id_hash_full("minecraft:cobblestone")
+
+    let raw_tool: Vec<u8> = ecr_damage_patch(11i32)
+    let raw_seed: Vec<u8> = ecr_damage_patch(22i32)
+    let raw_out: Vec<u8> = ecr_damage_patch(33i32)
+    let raw_vat: Vec<u8> = ecr_damage_patch(44i32)
+    let raw_tx_s: Vec<u8> = ecr_damage_patch(55i32)
+    let raw_tx_r: Vec<u8> = ecr_damage_patch(66i32)
+    let raw_fl: Vec<u8> = ecr_damage_patch(77i32)
+    let raw_pend: Vec<u8> = ecr_damage_patch(88i32)
+    let raw_decoy: Vec<u8> = ecr_damage_patch(999i32)
+
+    assert hv2_place(sim, 0i32, 64i32, 0i32, "enderio:farming_station")
+    assert hv2_place(sim, 2i32, 64i32, 0i32, "enderio:vat")
+    assert hv2_place(sim, 4i32, 64i32, 0i32, "enderio:dimensional_transceiver")
+    assert hv2_place(sim, 6i32, 64i32, 0i32, "enderio:fluid_conduit")
+
+    let m_tool: u32 = 0u32
+    let m_seed: u32 = 0u32
+    let m_out: u32 = 0u32
+    let m_vat: u32 = 0u32
+    let m_tx_s: u32 = 0u32
+    let m_tx_r: u32 = 0u32
+    let m_fl: u32 = 0u32
+    let m_pend: u32 = 0u32
+    provide { marrow.SimHost(sim) } {
+        m_tool = marrow.WorldWrite.component_merge(0u32, raw_tool.view_of())
+        m_seed = marrow.WorldWrite.component_merge(0u32, raw_seed.view_of())
+        m_out = marrow.WorldWrite.component_merge(0u32, raw_out.view_of())
+        m_vat = marrow.WorldWrite.component_merge(0u32, raw_vat.view_of())
+        m_tx_s = marrow.WorldWrite.component_merge(0u32, raw_tx_s.view_of())
+        m_tx_r = marrow.WorldWrite.component_merge(0u32, raw_tx_r.view_of())
+        m_fl = marrow.WorldWrite.component_merge(0u32, raw_fl.view_of())
+        m_pend = marrow.WorldWrite.component_merge(0u32, raw_pend.view_of())
+    }
+
+    let h1: u64 = hv2_read_box_handle(sim)
+    match ehk_test_try_claim(h1) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            bv.ext.farms[0u64].tools[0u64] = storage.SlotStack.new(k_hoe, 1i32, 1i32, m_tool)
+            bv.ext.farms[0u64].seeds[0u64] = storage.SlotStack.new(k_seed, 2i32, 64i32, m_seed)
+            bv.ext.farms[0u64].outputs[0u64] = storage.SlotStack.new(k_wheat, 3i32, 64i32, m_out)
+            bv.ext.farms[0u64].outputs[1u64] = storage.SlotStack.new(k_wheat, 1i32, 64i32, EHK_META_ID_INVALID)
+            assert VatPool.insert_reagent(mut bv.ext.vats, 0u64, 0u64, resource.key_with_meta(k_pick, m_vat), 1i64, false) == 1i64
+            assert resource.Inventory.insert(mut bv.live.state.transceivers.nodes[0u64].send_items, resource.key_with_meta(k_pick, m_tx_s), 1i64, false) == 1i64
+            assert resource.Inventory.insert(mut bv.live.state.transceivers.nodes[0u64].recv_items, resource.key_with_meta(k_sword, m_tx_r), 1i64, false) == 1i64
+            bv.live.state.transceivers.nodes[0u64].send_fluid = resource.stack_new(resource.key_with_meta(k_water, m_fl), 250i64)
+            let .Some(bidx) = ConduitWorld.bundle_index_at(bv.live.state.conduits, 0i32, graph.pack_pos(6i32, 64i32, 0i32)) else { assert false; return }
+            assert ConduitWorld.insert_bundle_fluid(mut bv.live.state.conduits, bidx, resource.key_with_meta(k_water, m_fl).bits, 81i64) == 81i64
+            // Pending reclaim at an unoccupied position stays in `pending_reclaim` so we can inspect it directly.
+            ehk_pending_add(mut bv.pending_reclaim, EhkPendingReclaim {
+                key: marrow.port_endpoint_key(0i32, 50i32, 64i32, 0i32, FACE_EAST, marrow.PORT_DOMAIN_ITEM),
+                resource_hash: k_hoe,
+                meta_id: m_pend,
+                is_own: 0u8,
+                pad0: 0u8,
+                pad1: 0u16,
+                amount: 1i64,
+            })
+            ehk_pending_add(mut bv.pending_reclaim, EhkPendingReclaim {
+                key: marrow.port_endpoint_key(0i32, 51i32, 64i32, 0i32, FACE_EAST, marrow.PORT_DOMAIN_ITEM),
+                resource_hash: k_raw_plain,
+                meta_id: 0u32,
+                is_own: 0u8,
+                pad0: 0u8,
+                pad1: 0u16,
+                amount: 4i64,
+            })
+            ehk_pending_add(mut bv.pending_reclaim, EhkPendingReclaim {
+                key: marrow.port_endpoint_key(0i32, 52i32, 64i32, 0i32, FACE_EAST, marrow.PORT_DOMAIN_ITEM),
+                resource_hash: k_hoe,
+                meta_id: EHK_META_ID_INVALID,
+                is_own: 0u8,
+                pad0: 0u8,
+                pad1: 0u16,
+                amount: 1i64,
+            })
+            bv.live.dirty = true
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h1, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    // Shut down directly WITHOUT calling on_world_save() first, then rotate host IDs in reverse.
+    provide { marrow.SimHost(sim) } {
+        on_shutdown()
+    }
+    marrow.sim_clear_interned_components(sim)
+    provide { marrow.SimHost(sim) } {
+        let _: u32 = marrow.WorldWrite.component_merge(0u32, raw_decoy.view_of())
+        let _: u32 = marrow.WorldWrite.component_merge(0u32, raw_pend.view_of())
+        let _: u32 = marrow.WorldWrite.component_merge(0u32, raw_fl.view_of())
+        on_init()
+        assert on_world_load()
+    }
+
+    let g_tool: u32 = 0u32
+    let g_seed: u32 = 0u32
+    let g_out: u32 = 0u32
+    let g_vat: u32 = 0u32
+    let g_tx_s: u32 = 0u32
+    let g_tx_r: u32 = 0u32
+    let g_tx_fl: u32 = 0u32
+    let g_c_fl: u32 = 0u32
+    let g_pend: u32 = 0u32
+    let h2: u64 = hv2_read_box_handle(sim)
+    match ehk_test_try_claim(h2) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            g_tool = bv.ext.farms[0u64].tools[0u64].meta_id
+            g_seed = bv.ext.farms[0u64].seeds[0u64].meta_id
+            g_out = bv.ext.farms[0u64].outputs[0u64].meta_id
+            assert bv.ext.farms[0u64].outputs[1u64].meta_id == EHK_META_ID_INVALID
+            g_vat = resource.key_meta_hash(VatPool.get_reagent(bv.ext.vats, 0u64, 0u64).key)
+            g_tx_s = resource.key_meta_hash(resource.Inventory.get(bv.live.state.transceivers.nodes[0u64].send_items, 0u64).key)
+            g_tx_r = resource.key_meta_hash(resource.Inventory.get(bv.live.state.transceivers.nodes[0u64].recv_items, 0u64).key)
+            g_tx_fl = resource.key_meta_hash(bv.live.state.transceivers.nodes[0u64].send_fluid.key)
+            let .Some(bidx2) = ConduitWorld.bundle_index_at(bv.live.state.conduits, 0i32, graph.pack_pos(6i32, 64i32, 0i32)) else { assert false; return }
+            g_c_fl = resource.key_meta_hash(resource.key_from_bits(bv.live.state.conduits.bundles[bidx2.to_u64()].fluid_key))
+            let pi: u64 = 0u64
+            let saw_plain: bool = false
+            let saw_inv: bool = false
+            while pi < bv.pending_reclaim.len() {
+                let p: EhkPendingReclaim = bv.pending_reclaim[pi]
+                if p.key.x == 50i32 {
+                    assert p.resource_hash == k_hoe
+                    g_pend = p.meta_id
+                } else if p.key.x == 51i32 {
+                    assert p.resource_hash == k_raw_plain && p.meta_id == 0u32
+                    saw_plain = true
+                } else if p.key.x == 52i32 {
+                    assert p.meta_id == EHK_META_ID_INVALID
+                    saw_inv = true
+                }
+                pi += 1u64
+            }
+            assert saw_plain && saw_inv
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h2, move bv)
+        },
+        _ => { assert false; return },
+    }
+    ecr_assert_host_patch(sim, g_tool, raw_tool.view_of())
+    ecr_assert_host_patch(sim, g_seed, raw_seed.view_of())
+    ecr_assert_host_patch(sim, g_out, raw_out.view_of())
+    ecr_assert_host_patch(sim, g_vat, raw_vat.view_of())
+    ecr_assert_host_patch(sim, g_tx_s, raw_tx_s.view_of())
+    ecr_assert_host_patch(sim, g_tx_r, raw_tx_r.view_of())
+    ecr_assert_host_patch(sim, g_tx_fl, raw_fl.view_of())
+    ecr_assert_host_patch(sim, g_c_fl, raw_fl.view_of())
+    ecr_assert_host_patch(sim, g_pend, raw_pend.view_of())
+
+    // Save cleanly, then clear host components (simulating shutdown after host-query teardown)
+    // and shut down with dirty == false: the saved world blob must remain intact on reload.
+    provide { marrow.SimHost(sim) } {
+        assert on_world_save()
+    }
+    marrow.sim_clear_interned_components(sim)
+    provide { marrow.SimHost(sim) } {
+        on_shutdown()
+        let _: u32 = marrow.WorldWrite.component_merge(0u32, raw_decoy.view_of())
+        on_init()
+        assert on_world_load()
+    }
+    let g_tool2: u32 = 0u32
+    let h3: u64 = hv2_read_box_handle(sim)
+    match ehk_test_try_claim(h3) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            g_tool2 = bv.ext.farms[0u64].tools[0u64].meta_id
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h3, move bv)
+        },
+        _ => { assert false; return },
+    }
+    ecr_assert_host_patch(sim, g_tool2, raw_tool.view_of())
+
+    provide { marrow.SimHost(sim) } { on_shutdown() }
+}
+
+test "ecr_foreign_components_adopt_dedup_and_malformed_guards" {
+    let sim: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = ecr_new_sim()
+    defer marrow.sim_close(move sim)
+
+    let k_hoe: u64 = content.id_hash_full("minecraft:diamond_hoe")
+    let k_pick: resource.ResourceKey = eio_canonical_item_key("minecraft", "diamond_pickaxe")
+    let raw_dup: Vec<u8> = ecr_damage_patch(123i32)
+    let raw_kept: Vec<u8> = ecr_damage_patch(456i32)
+    let raw_decoy: Vec<u8> = ecr_damage_patch(789i32)
+
+    // Build a canonical MCP1 patch carrying a malformed `marrow_eio_mcp1` NBT byte array.
+    let bad_nbt: std.bytes.Bytes = std.bytes.Bytes.new()
+    bad_nbt.push_bytes([10u8, 0u8, 0u8, 7u8, 0u8, 15u8])
+    bad_nbt.push_bytes("marrow_eio_mcp1")
+    bad_nbt.push_u32_be(2u32)
+    bad_nbt.push_bytes([0xDEu8, 0xADu8])
+    bad_nbt.push_byte(0u8)
+    let bad_patch: component.ComponentPatch = component.ComponentPatch.new()
+    component.ComponentPatch.set_key(mut bad_patch, component.KEY_CUSTOM_DATA, bad_nbt.view_of())
+    let .Some(bad_raw) = component.encode_patch_checked(bad_patch) else { assert false; return }
+    assert eio_is_owned_mcp1(bad_raw.view_of())
+    assert eio_decode_host_mcp1(bad_raw.view_of()).is_none()
+
+    assert hv2_place(sim, 0i32, 64i32, 0i32, "enderio:farming_station")
+    assert hv2_place(sim, 2i32, 64i32, 0i32, "enderio:vat")
+    assert hv2_place(sim, 4i32, 64i32, 0i32, "enderio:alloy_smelter")
+
+    let host_dup: u32 = 0u32
+    let host_bad: u32 = 0u32
+    provide { marrow.SimHost(sim) } {
+        host_dup = marrow.WorldWrite.component_merge(0u32, raw_dup.view_of())
+        host_bad = marrow.WorldWrite.component_merge(0u32, bad_raw.view_of())
+    }
+    assert host_dup != 0u32 && host_bad != 0u32 && host_bad != EHK_META_ID_INVALID
+
+    let own_dup: u32 = 0x9000_0041u32
+    let own_kept: u32 = 0x9000_0042u32
+    let h1: u64 = hv2_read_box_handle(sim)
+    match ehk_test_try_claim(h1) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            // 1. Duplicate bytes: `own_dup` is already in components while ext slots hold `host_dup`.
+            assert component.ComponentInternTable.insert_with_id(mut bv.live.host.components, own_dup, raw_dup.view_of())
+            bv.ext.farms[0u64].tools[0u64] = storage.SlotStack.new(k_hoe, 1i32, 1i32, host_dup)
+            assert VatPool.insert_reagent(mut bv.ext.vats, 0u64, 0u64, resource.key_with_meta(k_pick, host_dup), 1i64, false) == 1i64
+
+            // 2. Foreign patch already saved in EIO Blood range with high refcount (500,000),
+            //    referenced by ext.farms, ext.vats, and pending_reclaim.
+            assert component.ComponentInternTable.insert_with_id(mut bv.live.host.components, own_kept, raw_kept.view_of())
+            assert component.ComponentInternTable.retain_n(mut bv.live.host.components, own_kept, 499_999u32)
+            bv.ext.farms[0u64].tools[1u64] = storage.SlotStack.new(k_hoe, 1i32, 1i32, own_kept)
+            assert VatPool.insert_reagent(mut bv.ext.vats, 0u64, 1u64, resource.key_with_meta(k_pick, own_kept), 1i64, false) == 1i64
+            ehk_pending_add(mut bv.pending_reclaim, EhkPendingReclaim {
+                key: marrow.port_endpoint_key(0i32, 60i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ITEM),
+                resource_hash: k_hoe,
+                meta_id: own_kept,
+                is_own: 0u8,
+                pad0: 0u8,
+                pad1: 0u16,
+                amount: 1i64,
+            })
+
+            // 3. Malformed `marrow_eio_mcp1` item must not poison the world save.
+            bv.live.state.world.machines.in_inv.keys[0u64] = resource.key_with_meta(k_pick, host_bad).bits
+            bv.live.state.world.machines.in_inv.amounts[0u64] = 1i64
+            bv.live.dirty = true
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h1, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    provide { marrow.SimHost(sim) } {
+        assert on_world_save()
+        reset_eio_live_state()
+    }
+    marrow.sim_clear_interned_components(sim)
+    provide { marrow.SimHost(sim) } {
+        let _: u32 = marrow.WorldWrite.component_merge(0u32, raw_decoy.view_of())
+        assert on_world_load()
+    }
+
+    let g_f0: u32 = 0u32
+    let g_f1: u32 = 0u32
+    let g_v0: u32 = 0u32
+    let g_v1: u32 = 0u32
+    let g_p: u32 = 0u32
+    let h2: u64 = hv2_read_box_handle(sim)
+    match ehk_test_try_claim(h2) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert !component.ComponentInternTable.contains(bv.live.host.components, own_dup)
+            assert !component.ComponentInternTable.contains(bv.live.host.components, own_kept)
+            g_f0 = bv.ext.farms[0u64].tools[0u64].meta_id
+            g_f1 = bv.ext.farms[0u64].tools[1u64].meta_id
+            g_v0 = resource.key_meta_hash(VatPool.get_reagent(bv.ext.vats, 0u64, 0u64).key)
+            g_v1 = resource.key_meta_hash(VatPool.get_reagent(bv.ext.vats, 0u64, 1u64).key)
+            assert bv.pending_reclaim.len() == 1u64
+            g_p = bv.pending_reclaim[0u64].meta_id
+            assert g_f0 == g_v0 && !ehk_is_eio_blood_id(g_f0)
+            assert g_f1 == g_v1 && g_f1 == g_p && !ehk_is_eio_blood_id(g_f1)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h2, move bv)
+        },
+        _ => { assert false; return },
+    }
+    ecr_assert_host_patch(sim, g_f0, raw_dup.view_of())
+    ecr_assert_host_patch(sim, g_f1, raw_kept.view_of())
+
+    // 4. If `component_merge` returns a different ID inside Ender IO's own Blood partition
+    //    (same-session reload), `ehk_adopt_host_foreign_ids` must keep `mid` in `components`.
+    let raw_alias: Vec<u8> = ecr_damage_patch(321i32)
+    let pinned_eio: u32 = 0x9000_0099u32
+    let local_eio: u32 = 0x9000_0005u32
+    let live_a: EioLiveState = EioLiveState.new()
+    assert component.ComponentInternTable.insert_with_id(mut live_a.host.components, local_eio, raw_alias.view_of())
+    let rm_a: Map<u32, u32> = Map.new<u32, u32>()
+    provide { marrow.SimHost(sim) } {
+        assert marrow.WorldWrite.component_intern(pinned_eio, raw_alias.view_of())
+        ehk_adopt_host_foreign_ids(mut live_a, mut rm_a)
+        assert component.ComponentInternTable.contains(live_a.host.components, local_eio)
+        assert !rm_a.contains(local_eio)
+        assert ehk_mirror_component_to_host(live_a.host.components, local_eio) == .Ok
+    }
+
+    // 5. Raw registered xxh64 item hash in `pending_reclaim` is never rewritten even if its
+    //    low 32 bits match a key in `remap`.
+    let raw_map: Map<u64, u64> = Map.new<u64, u64>()
+    let fake_raw: u64 = 0x0123_4567_0000_0007u64
+    let .Some(folded) = content.canonical_to_resource_key_bits(content.CanonicalKey.new(content.RES_KIND_ITEM, fake_raw), 0u32) else { assert false; return }
+    raw_map.insert(folded, fake_raw)
+    let rm_r: Map<u32, u32> = Map.new<u32, u32>()
+    rm_r.insert(7u32, 99u32)
+    let plist: Vec<EhkPendingReclaim> = Vec.new<EhkPendingReclaim>()
+    plist.push(EhkPendingReclaim {
+        key: marrow.port_endpoint_key(0i32, 0i32, 64i32, 0i32, FACE_EAST, marrow.PORT_DOMAIN_ITEM),
+        resource_hash: fake_raw,
+        meta_id: 7u32,
+        is_own: 0u8,
+        pad0: 0u8,
+        pad1: 0u16,
+        amount: 1i64,
+    })
+    plist.push(EhkPendingReclaim {
+        key: marrow.port_endpoint_key(0i32, 1i32, 64i32, 0i32, FACE_EAST, marrow.PORT_DOMAIN_ITEM),
+        resource_hash: fake_raw,
+        meta_id: 0u32,
+        is_own: 0u8,
+        pad0: 0u8,
+        pad1: 0u16,
+        amount: 1i64,
+    })
+    let seen_r: Set<u32> = Set.new<u32>()
+    assert ehk_remap_pending_reclaim_list(mut plist, raw_map, rm_r, mut seen_r)
+    assert plist[0u64].meta_id == 99u32 && plist[0u64].resource_hash == fake_raw
+    assert plist[1u64].meta_id == 0u32 && plist[1u64].resource_hash == fake_raw
+
+    // 6. Lazy hydration (without `on_world_load`) remaps FarmingStation tool into EIO Blood range
+    //    and a subsequent save + `on_world_load` adopts the host ID cleanly.
+    provide { marrow.SimHost(sim) } {
+        assert on_world_save()
+        reset_eio_live_state()
+    }
+    marrow.sim_clear_interned_components(sim)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        let _: u64 = on_server_tick()
+    }
+    let h3: u64 = hv2_read_box_handle(sim)
+    match ehk_test_try_claim(h3) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let lazy_m: u32 = bv.ext.farms[0u64].tools[0u64].meta_id
+            assert ehk_is_eio_blood_id(lazy_m)
+            provide { marrow.SimHost(sim) } {
+                assert ehk_mirror_component_to_host(bv.live.host.components, lazy_m) == .Ok
+            }
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h3, move bv)
+        },
+        _ => { assert false; return },
+    }
+    provide { marrow.SimHost(sim) } {
+        assert on_world_save()
+        reset_eio_live_state()
+    }
+    marrow.sim_clear_interned_components(sim)
+    provide { marrow.SimHost(sim) } {
+        let _: u32 = marrow.WorldWrite.component_merge(0u32, raw_decoy.view_of())
+        assert on_world_load()
+    }
+    let g_lazy: u32 = 0u32
+    let h4: u64 = hv2_read_box_handle(sim)
+    match ehk_test_try_claim(h4) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            g_lazy = bv.ext.farms[0u64].tools[0u64].meta_id
+            assert !ehk_is_eio_blood_id(g_lazy)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h4, move bv)
+        },
+        _ => { assert false; return },
+    }
+    ecr_assert_host_patch(sim, g_lazy, raw_dup.view_of())
+
+    provide { marrow.SimHost(sim) } { on_shutdown() }
+}

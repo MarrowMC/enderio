@@ -1,0 +1,388 @@
+namespace enderio
+
+// Live `marrow.SimHost` tests for Vacuum Chest, XP Vacuum, and Electromagnet
+// world-entity collection and attraction during `on_server_tick` (issue #33).
+
+priv const VML_SLOT_EIO: u16 = 3u16
+priv const VML_HOOK_PLACE: u16 = 20u16
+priv const VML_HOOK_ITEM: u16 = 35u16
+priv const VML_PID: u32 = 11u32
+
+priv fn vml_ev(
+    hook_id: u16,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    pid: u32,
+    block_hash: u64,
+    item_hash: u64,
+) -> marrow.EventContext {
+    marrow.EventContext {
+        hook_id: hook_id,
+        face: FACE_UP,
+        hand: 0u8,
+        flags: 0u32,
+        dim: dim,
+        x: x,
+        y: y,
+        z: z,
+        cx: x >> 4i32,
+        cz: z >> 4i32,
+        player_id: pid,
+        block_state_id: 0u32,
+        meta_id: 0u32,
+        damage: 0.0f32,
+        block_hash: block_hash,
+        item_hash: item_hash,
+    }
+}
+
+priv fn vml_place(
+    s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    x: i32,
+    y: i32,
+    z: i32,
+    id: str,
+) -> bool {
+    marrow.sim_set_event_context(s, vml_ev(VML_HOOK_PLACE, 0i32, x, y, z, VML_PID, content.id_hash_full(id), 0u64))
+    let ok: bool = provide { marrow.SimHost(s) } { on_block_place() }
+    marrow.sim_set_event_context(s, marrow.event_context_empty())
+    ok
+}
+
+priv fn vml_spawn_item(
+    s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    dim: i32,
+    x: f64,
+    y: f64,
+    z: f64,
+    item_id: str,
+    amount: i64,
+    meta_id: u32,
+) -> ai.EntityId {
+    let eid: ai.EntityId = marrow.sim_add_entity(
+        s,
+        "minecraft:item",
+        dim,
+        marrow.Vec3d { x: x, y: y, z: z },
+        0.125f32,
+        0.25f32,
+        0.0f32,
+    )
+    assert !ai.EntityId.is_null(eid)
+    marrow.sim_set_entity_item(s, eid, marrow.ENTITY_HAND_MAIN, marrow.StackHandle {
+        key: resource.key_from_bits(content.id_hash_full(item_id)),
+        amount: amount,
+        aux_val: meta_id.to_u64(),
+    })
+    eid
+}
+
+priv fn vml_spawn_xp_orb(
+    s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    dim: i32,
+    x: f64,
+    y: f64,
+    z: f64,
+    value: i32,
+    count: i32,
+) -> ai.EntityId {
+    let eid: ai.EntityId = marrow.sim_add_entity(
+        s,
+        "minecraft:experience_orb",
+        dim,
+        marrow.Vec3d { x: x, y: y, z: z },
+        0.25f32,
+        0.5f32,
+        0.0f32,
+    )
+    assert !ai.EntityId.is_null(eid)
+    marrow.sim_set_xp_orb_info(s, eid, .Some(marrow.XpOrbInfo {
+        value: value,
+        count: count,
+        age: 5i32,
+        health: 5i32,
+    }))
+    eid
+}
+
+test "vml_vacuum_chest_collects_filters_range_redstone_and_partial_fit" {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    marrow.sim_set_active_mod_slot(s, VML_SLOT_EIO)
+    let _peid: ai.EntityId = marrow.sim_add_player(s, VML_PID, 0i32, marrow.Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 })
+    provide { marrow.SimHost(s) } { on_init() }
+
+    assert vml_place(s, 0i32, 64i32, 0i32, "enderio:vacuum_chest")
+    let h0: u64 = provide { marrow.SimHost(s) } { ehk_load_handle() }
+
+    // Configure range = 2, whitelist filter = minecraft:iron_ingot, redstone = ActiveHigh.
+    let iron_hash: u64 = content.id_hash_full("minecraft:iron_ingot")
+    let iron_rk: resource.ResourceKey = resource.key_from_bits(0u64)
+    match ehk_test_try_claim(h0) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let .Some(idx) = eio_machine_index_at(bv.live.state, 0i32, 0i32, 64i32, 0i32) else {
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h0, move bv)
+                assert false
+                return
+            }
+            iron_rk = eio_raw_item_hash_to_rkey(mut bv.live.state.raw_item_hashes, iron_hash, 0u32)
+            let flt: resource.ResourceFilter = resource.ResourceFilter.new(.Whitelist)
+            resource.ResourceFilter.add_key(mut flt, iron_rk)
+            MachinePool.set_filter(mut bv.live.state.world.machines, idx, move flt)
+            bv.live.state.world.machines.range[idx] = 2u8
+            MachinePool.set_redstone_mode(mut bv.live.state.world.machines, idx, .ActiveHigh)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h0, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    let e_iron_in: ai.EntityId = vml_spawn_item(s, 0i32, 1.5f64, 64.5f64, 0.5f64, "minecraft:iron_ingot", 12i64, 0u32)
+    let e_dirt_in: ai.EntityId = vml_spawn_item(s, 0i32, 1.5f64, 64.5f64, 0.5f64, "minecraft:dirt", 5i64, 0u32)
+    let e_iron_far: ai.EntityId = vml_spawn_item(s, 0i32, 5.5f64, 64.5f64, 0.5f64, "minecraft:iron_ingot", 3i64, 0u32)
+    // Living zombie holding iron ingot must never be stripped.
+    let e_zombie: ai.EntityId = marrow.sim_add_entity(s, "minecraft:zombie", 0i32, marrow.Vec3d { x: 1.0f64, y: 64.0f64, z: 0.5f64 }, 0.3f32, 1.95f32, 20.0f32)
+    marrow.sim_set_entity_item(s, e_zombie, marrow.ENTITY_HAND_MAIN, marrow.StackHandle {
+        key: resource.key_from_bits(iron_hash),
+        amount: 1i64,
+        aux_val: 0u64,
+    })
+
+    // Unpowered ActiveHigh: nothing collected.
+    provide { marrow.SimHost(s) } {
+        let _ = on_server_tick()
+        assert marrow.WorldRead.entity_item(e_iron_in, marrow.ENTITY_HAND_MAIN).amount == 12i64
+    }
+
+    // Power the Vacuum Chest: only in-range matching dropped item is collected and despawned.
+    provide { marrow.SimHost(s) } {
+        marrow.WorldWrite.redstone_set(0i32, 0i32, 64i32, 0i32, 15u8)
+        let _ = on_server_tick()
+        assert marrow.WorldRead.entity_get(e_iron_in) is .None
+        assert marrow.WorldRead.entity_item(e_dirt_in, marrow.ENTITY_HAND_MAIN).amount == 5i64
+        assert marrow.WorldRead.entity_item(e_iron_far, marrow.ENTITY_HAND_MAIN).amount == 3i64
+        assert marrow.WorldRead.entity_item(e_zombie, marrow.ENTITY_HAND_MAIN).amount == 1i64
+    }
+
+    // Fill 26 of 27 slots with 64 iron and leave 60 in the last slot (4 free), then drop 10 iron:
+    // exactly 4 are taken, 6 remain in the world (zero duping, zero voiding).
+    match ehk_test_try_claim(h0) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let .Some(idx) = eio_machine_index_at(bv.live.state, 0i32, 0i32, 64i32, 0i32) else {
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h0, move bv)
+                assert false
+                return
+            }
+            assert eio_vacuum_count_27(bv.live.state.world.machines, idx, bv.live.host.vacuum_storage.view_of(), iron_rk) == 12i64
+            let pos_p: u64 = graph.pack_pos(0i32, 64i32, 0i32)
+            let ei: u64 = eio_get_or_create_vacuum_storage(mut bv.live.host.vacuum_storage, 0i32, pos_p)
+            let fill_amt: i64 = (27i64 * 64i64 - 4i64) - 12i64
+            let added: i64 = ehk_vacuum_insert_27(
+                mut bv.live.state.world.machines,
+                idx,
+                mut bv.live.host.vacuum_storage[ei].overflow,
+                iron_rk,
+                fill_amt,
+                64i64,
+            )
+            assert added == fill_amt
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h0, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    let e_iron_part: ai.EntityId = vml_spawn_item(s, 0i32, 0.5f64, 65.2f64, 0.5f64, "minecraft:iron_ingot", 10i64, 0u32)
+    provide { marrow.SimHost(s) } {
+        let _ = on_server_tick()
+        assert marrow.WorldRead.entity_item(e_iron_part, marrow.ENTITY_HAND_MAIN).amount == 6i64
+    }
+    match ehk_test_try_claim(h0) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let .Some(idx) = eio_machine_index_at(bv.live.state, 0i32, 0i32, 64i32, 0i32) else {
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h0, move bv)
+                assert false
+                return
+            }
+            assert eio_vacuum_count_27(bv.live.state.world.machines, idx, bv.live.host.vacuum_storage.view_of(), iron_rk) == 27i64 * 64i64
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h0, move bv)
+        },
+        _ => { assert false; return },
+    }
+}
+
+test "vml_xp_vacuum_collects_orbs_respects_cap_and_no_overlap_dupe" {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    marrow.sim_set_active_mod_slot(s, VML_SLOT_EIO)
+    let _peid: ai.EntityId = marrow.sim_add_player(s, VML_PID, 0i32, marrow.Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 })
+    provide { marrow.SimHost(s) } { on_init() }
+
+    // Two overlapping XP Vacuums at (0,64,0) and (2,64,0).
+    assert vml_place(s, 0i32, 64i32, 0i32, "enderio:xp_vacuum")
+    assert vml_place(s, 2i32, 64i32, 0i32, "enderio:xp_vacuum")
+    let h0: u64 = provide { marrow.SimHost(s) } { ehk_load_handle() }
+
+    // Stacked orb: 3 * 10 = 30 XP (600 mB). Plus one out-of-range orb.
+    let orb_small: ai.EntityId = vml_spawn_xp_orb(s, 0i32, 1.0f64, 64.5f64, 0.5f64, 10i32, 3i32)
+    let orb_far: ai.EntityId = vml_spawn_xp_orb(s, 0i32, 25.0f64, 64.5f64, 0.5f64, 50i32, 1i32)
+
+    provide { marrow.SimHost(s) } {
+        let _ = on_server_tick()
+        assert marrow.WorldRead.entity_get(orb_small) is .None
+        assert marrow.WorldRead.entity_get(orb_far) is .Some(_)
+    }
+
+    let max_pts: i64 = XP_VACUUM_TANK_CAP_MB / XP_MB_PER_POINT
+    match ehk_test_try_claim(h0) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let .Some(i0) = eio_machine_index_at(bv.live.state, 0i32, 0i32, 64i32, 0i32) else {
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h0, move bv)
+                assert false
+                return
+            }
+            let .Some(i1) = eio_machine_index_at(bv.live.state, 0i32, 2i32, 64i32, 0i32) else {
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h0, move bv)
+                assert false
+                return
+            }
+            // Exactly 30 XP total across both overlapping vacuums (no dupe).
+            assert bv.live.state.world.machines.xp_points[i0] + bv.live.state.world.machines.xp_points[i1] == 30i64
+            // Disable second vacuum via ActiveHigh and pre-fill first to max_pts - 25.
+            MachinePool.set_redstone_mode(mut bv.live.state.world.machines, i1, .ActiveHigh)
+            bv.live.state.world.machines.xp_points[i0] = max_pts - 25i64
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h0, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    // Stacked orb of 4 * 10 = 40 XP with 25 XP free: takes 2 orbs (20 XP), leaves count = 2.
+    let orb_stack: ai.EntityId = vml_spawn_xp_orb(s, 0i32, 0.5f64, 65.0f64, 0.5f64, 10i32, 4i32)
+    provide { marrow.SimHost(s) } {
+        let _ = on_server_tick()
+        let .Some(rem) = marrow.WorldRead.xp_orb_get(orb_stack) else {
+            assert false
+            return
+        }
+        assert rem.value == 10i32 && rem.count == 2i32
+    }
+
+    // Single orb of 12 XP with 5 XP free: takes 5 XP, leaves value = 7, tank hits exact cap.
+    let orb_single: ai.EntityId = vml_spawn_xp_orb(s, 0i32, 0.5f64, 65.0f64, 0.5f64, 12i32, 1i32)
+    provide { marrow.SimHost(s) } {
+        let _ = on_server_tick()
+        let .Some(rem) = marrow.WorldRead.xp_orb_get(orb_single) else {
+            assert false
+            return
+        }
+        assert rem.value == 7i32 && rem.count == 1i32
+    }
+    match ehk_test_try_claim(h0) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let .Some(i0) = eio_machine_index_at(bv.live.state, 0i32, 0i32, 64i32, 0i32) else {
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h0, move bv)
+                assert false
+                return
+            }
+            assert bv.live.state.world.machines.xp_points[i0] == max_pts
+            assert xp_points_to_juice_mb(bv.live.state.world.machines.xp_points[i0]) == XP_VACUUM_TANK_CAP_MB
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h0, move bv)
+        },
+        _ => { assert false; return },
+    }
+}
+
+priv fn vml_vel_is_zero(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, eid: ai.EntityId) -> bool {
+    match marrow.sim_entity_velocity(s, eid) {
+        .Some((vx, vy, vz)) => vx == 0.0f32 && vy == 0.0f32 && vz == 0.0f32,
+        .None => false,
+    }
+}
+
+test "vml_electromagnet_pulls_items_and_xp_drains_fe_and_respects_toggle_and_sneak" {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    marrow.sim_set_active_mod_slot(s, VML_SLOT_EIO)
+    let _peid: ai.EntityId = marrow.sim_add_player(s, VML_PID, 0i32, marrow.Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+    provide { marrow.SimHost(s) } { on_init() }
+
+    let h0: u64 = provide { marrow.SimHost(s) } { ehk_load_handle() }
+    let mag_hash: u64 = content.id_hash_full("enderio:electromagnet")
+    let fe2_meta: u32 = 0u32
+    match ehk_test_try_claim(h0) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let .Some(m) = eio_intern_energy_meta(mut bv.live.host.components, 2i64) else {
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h0, move bv)
+                assert false
+                return
+            }
+            fe2_meta = m
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h0, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    // Give player a 2 FE Electromagnet in a fresh world (no placed Ender IO blocks).
+    provide { marrow.SimHost(s) } {
+        assert marrow.WorldWrite.set_player_slot(VML_PID, 0u16, marrow.StackHandle {
+            key: resource.key_from_bits(mag_hash),
+            amount: 1i64,
+            aux_val: fe2_meta.to_u64(),
+        })
+    }
+
+    let e_item: ai.EntityId = vml_spawn_item(s, 0i32, 3.0f64, 64.0f64, 0.0f64, "minecraft:diamond", 1i64, 0u32)
+    let e_xp: ai.EntityId = vml_spawn_xp_orb(s, 0i32, 0.0f64, 64.0f64, -3.0f64, 5i32, 1i32)
+    let e_far: ai.EntityId = vml_spawn_item(s, 0i32, 10.0f64, 64.0f64, 0.0f64, "minecraft:diamond", 1i64, 0u32)
+
+    // Toggled off by default: no pull, no FE drain.
+    provide { marrow.SimHost(s) } { let _ = on_server_tick() }
+    assert vml_vel_is_zero(s, e_item)
+
+    // Toggle on via item action.
+    marrow.sim_set_event_context(s, vml_ev(VML_HOOK_ITEM, 0i32, 0i32, 64i32, 0i32, VML_PID, 0u64, mag_hash))
+    provide { marrow.SimHost(s) } { let _ = on_item_action() }
+    marrow.sim_set_event_context(s, marrow.event_context_empty())
+
+    // Sneaking suppresses pull and FE drain.
+    let sv: marrow.PlayerVitals = marrow.player_vitals_empty()
+    sv.flags = marrow.PLAYER_FLAG_SNEAKING
+    marrow.sim_set_player_vitals(s, VML_PID, .Some(sv))
+    provide { marrow.SimHost(s) } { let _ = on_server_tick() }
+    assert vml_vel_is_zero(s, e_item)
+
+    // Stop sneaking: pulls nearby item (-X) and XP orb (+Z), ignores far item, drains 1 FE (2 -> 1).
+    marrow.sim_set_player_vitals(s, VML_PID, .None)
+    provide { marrow.SimHost(s) } { let _ = on_server_tick() }
+    let .Some((ivx, _, _)) = marrow.sim_entity_velocity(s, e_item) else { assert false; return }
+    assert ivx < 0.0f32
+    let .Some((_, _, xvz)) = marrow.sim_entity_velocity(s, e_xp) else { assert false; return }
+    assert xvz > 0.0f32
+    assert vml_vel_is_zero(s, e_far)
+
+    let after1: marrow.StackHandle = provide { marrow.SimHost(s) } { marrow.WorldRead.player_slot_get(VML_PID, 0u16) }
+    match ehk_test_try_claim(h0) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert ehk_decode_energy_meta(bv.live.host.components, ehk_stack_handle_aux_meta(after1)) == 1i64
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h0, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    // Second tick drains final 1 FE (1 -> 0).
+    provide { marrow.SimHost(s) } { let _ = on_server_tick() }
+    let after2: marrow.StackHandle = provide { marrow.SimHost(s) } { marrow.WorldRead.player_slot_get(VML_PID, 0u16) }
+    assert ehk_stack_handle_aux_meta(after2) == component.META_ID_EMPTY
+
+    // Third tick with 0 FE does not pull a newly dropped item.
+    let e_new: ai.EntityId = vml_spawn_item(s, 0i32, 2.0f64, 64.0f64, 0.0f64, "minecraft:gold_ingot", 1i64, 0u32)
+    provide { marrow.SimHost(s) } { let _ = on_server_tick() }
+    assert vml_vel_is_zero(s, e_new)
+}

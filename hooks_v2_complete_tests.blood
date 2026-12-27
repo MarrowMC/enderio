@@ -640,13 +640,8 @@ test "hv2_all_items_combat_and_clot_mrc2_hydration" {
 
     // ExperienceRod deposit & withdraw against XpObelisk.
     assert hv2_place(s, 12i32, 64i32, 0i32, "enderio:xp_obelisk")
-    match ehk_test_try_claim(hv2_read_box_handle(s)) {
-        .Claimed { value } => {
-            let bv: EhkLiveBox = move value
-            bv.live.state.player_xp_points = 500i64
-            let _: Option<EhkLiveBox> = ehk_test_try_put(hv2_read_box_handle(s), move bv)
-        },
-        _ => { assert false; return },
+    provide { marrow.SimHost(s) } {
+        let _: i32 = marrow.WorldWrite.player_add_xp(HV2_PID, 500i32)
     }
     marrow.sim_set_event_context(
         s,

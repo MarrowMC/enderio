@@ -1848,6 +1848,27 @@ priv fn ehk_ext_machines_count(ext: EhkExtMachines) -> u64 {
         + ext.farms.len()
 }
 
+priv const EHK_MAX_PENDING_XP_OPS: u64 = 32u64
+
+@derive(Copy, Eq)
+priv struct EhkAnchorTravelEntry {
+    pub player_id: u32
+    pub cd: AnchorTravelCooldown
+    pub prev_jump: bool
+    pub prev_sneak: bool
+}
+
+@derive(Copy, Eq)
+priv struct EhkPendingXpOp {
+    pub player_id: u32
+    pub dim: i32
+    pub x: i32
+    pub y: i32
+    pub z: i32
+    pub deposit: bool
+    pub levels: u8
+}
+
 priv struct EhkLiveBox {
     /// Static type-integrity tag (`EHK_LIVE_BOX_TAG`).
     pub tag: u64
@@ -1960,6 +1981,10 @@ priv struct EhkLiveBox {
     pub coord_last: Vec<(u32, LocationPrintout)>
     /// Per-player `StaffOfTravelling` last teleport/blink target `(pid, dim, x, y, z)`.
     pub last_staff_pos: Vec<(u32, i32, f64, f64, f64)>
+    /// Per-player standing `TravelAnchor` cooldown and previous-tick jump/sneak edge state.
+    pub anchor_travel: Vec<EhkAnchorTravelEntry>
+    /// GUI XP transfer requests queued from `on_hud_2d` for server-side execution via `player_add_xp_ex`.
+    pub pending_srv_xp_ops: Vec<EhkPendingXpOp>
     /// Cached 36-slot player inventory used while `StoneworksFactory` GUI is open.
     pub stoneworks_inv: Vec<storage.SlotStack>
     /// Most recent `MCP1` `meta_id` interned by an item or combat action (`0` if none).
@@ -2093,6 +2118,8 @@ priv fn ehk_fresh_box(gen: u64) -> EhkLiveBox {
         probe_clip: Vec.new<(u32, FaceConduitEndpoint)>()
         coord_last: Vec.new<(u32, LocationPrintout)>()
         last_staff_pos: Vec.new<(u32, i32, f64, f64, f64)>()
+        anchor_travel: Vec.new<EhkAnchorTravelEntry>()
+        pending_srv_xp_ops: Vec.new<EhkPendingXpOp>()
         stoneworks_inv: Vec.filled<storage.SlotStack>(36u64, storage.SlotStack.empty())
         last_item_meta: 0u32
         mirrored_meta_ids: Vec.new<u32>()
@@ -2859,6 +2886,61 @@ priv fn ehk_read_sender_ctx(sender_id: u32, fallback_rev: u32) -> (EioSenderCont
         return (ctx, rev)
     }
     (EioSenderContext.at(0i32, 0.0f64, 0.0f64, 0.0f64, 0u64, sender_id.to_u64()), fallback_rev)
+}
+
+priv fn ehk_slot_is_staff(sh: marrow.StackHandle) -> (bool, bool) {
+    if marrow.stack_handle_is_empty(sh) || sh.amount != 1i64 {
+        return (false, false)
+    }
+    let h_staff: u64 = content.id_hash_full("enderio:staff_of_travelling")
+    if sh.key.bits == h_staff {
+        return (true, false)
+    }
+    let drop_staff: u64 = ehk_drop_hash(h_staff)
+    if resource.key_base(sh.key).bits == drop_staff {
+        return (true, true)
+    }
+    (false, false)
+}
+
+priv fn ehk_player_staff_hand(pid: u32) -> Option<u8> needs { marrow.WorldRead } {
+    let main_sh: marrow.StackHandle = marrow.WorldRead.player_slot_get(pid, ehk_hand_slot(pid, 0u8))
+    if ehk_slot_is_staff(main_sh).0 {
+        return .Some(0u8)
+    }
+    let off_sh: marrow.StackHandle = marrow.WorldRead.player_slot_get(pid, ehk_hand_slot(pid, 1u8))
+    if ehk_slot_is_staff(off_sh).0 {
+        return .Some(1u8)
+    }
+    .None
+}
+
+priv fn ehk_read_sender_ctx_live(
+    sender_id: u32,
+    fallback_rev: u32,
+) -> (EioSenderContext, u32) needs { marrow.WorldRead, marrow.Save } {
+    let raw: [u8; 48] = [0u8; 48]
+    if marrow.Save.load_blob(EIO_SAVE_KEY_SENDER_CTX, mut raw) >= 48i64
+        && wire.get_u32_le(raw, 0u64) == EHK_MAGIC_SENDER
+    {
+        return ehk_read_sender_ctx(sender_id, fallback_rev)
+    }
+    if marrow.WorldRead.player_pose(sender_id) is .Some((ppos, _, _)) {
+        let dim: i32 = marrow.WorldRead.player_dim(sender_id)
+        let (p_hi, p_lo): (u64, u64) = marrow.WorldRead.player_uuid(sender_id) ?? (0u64, sender_id.to_u64())
+        let ctx: EioSenderContext = EioSenderContext.at(dim, ppos.x, ppos.y, ppos.z, p_hi, p_lo)
+        ctx.has_staff = ehk_player_staff_hand(sender_id).is_some()
+        let rev: u32 = if ehk_read_active_session() is .Some(sess)
+            && (sess.player_id == 0u64 || sess.player_id == sender_id.to_u64())
+            && sess.screen_rev != 0u32
+        {
+            sess.screen_rev
+        } else {
+            fallback_rev
+        }
+        return (ctx, rev)
+    }
+    ehk_read_sender_ctx(sender_id, fallback_rev)
 }
 
 priv fn ehk_read_ds_toggle(player_id: u32) -> DarkSteelToggleState needs { marrow.Save } {
@@ -10547,24 +10629,44 @@ priv fn ehk_read_staff_slot_energy(
     (0i64, 0u32, false)
 }
 
-priv fn ehk_trigger_staff_of_travelling(
+priv fn ehk_floor_i32(v: f64) -> Option<i32> {
+    if !std.f64.is_finite(v) {
+        return .None
+    }
+    let f: f64 = std.f64.floor(v)
+    if f < -2147483648.0f64 || f > 2147483647.0f64 {
+        return .None
+    }
+    .Some(f.to_i32())
+}
+
+priv fn ehk_play_teleport_sound(dim: i32, dest: marrow.Vec3d) needs { marrow.WorldWrite } {
+    let tp_sound: u64 = content.id_hash_full("minecraft:entity.enderman.teleport")
+    marrow.WorldWrite.play_sound(tp_sound, 0u64, dim, dest, 1.0f32, 1.0f32, 0u16)
+}
+
+/// Mirrors the reduced-FE staff metadata, writes the updated slot, and calls
+/// `marrow.WorldWrite.player_teleport`. If `component_intern` or `set_player_slot` fails,
+/// no teleport runs. If `player_teleport` fails, the original staff stack is restored so
+/// FE is only consumed on a successful teleport.
+priv fn ehk_debit_staff_and_teleport(
     mut box_val: EhkLiveBox,
     pid: u32,
     hand: u8,
-    sneaking: bool,
-) -> u16 needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    dim: i32,
+    dest: marrow.Vec3d,
+    yaw: f32,
+    pitch: f32,
+    eff_cost: i64,
+    was_blink: bool,
+    anchor_id: u32,
+    now_tick: u64,
+) -> bool needs { marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
     let slot_idx: u16 = ehk_hand_slot(pid, hand)
     let sh: marrow.StackHandle = marrow.WorldRead.player_slot_get(pid, slot_idx)
-    let h_staff: u64 = content.id_hash_full("enderio:staff_of_travelling")
-    let drop_staff: u64 = ehk_drop_hash(h_staff)
-    let is_packed_key: bool = !marrow.stack_handle_is_empty(sh)
-        && sh.key.bits != h_staff
-        && resource.key_base(sh.key).bits == drop_staff
-    if marrow.stack_handle_is_empty(sh)
-        || sh.amount != 1i64
-        || !(sh.key.bits == h_staff || is_packed_key)
-    {
-        return STAFF_ACTION_FAIL
+    let (is_staff, is_packed_key): (bool, bool) = ehk_slot_is_staff(sh)
+    if !is_staff {
+        return false
     }
     let staff: StaffState = eio_live_get_staff_state(box_val.live.host, pid)
     let (raw_fe, old_meta, old_meta_interned): (i64, u32, bool) = ehk_read_staff_slot_energy(
@@ -10579,66 +10681,13 @@ priv fn ehk_trigger_staff_of_travelling(
     } else {
         raw_fe
     }
-    let now_tick: u64 = box_val.live.state.tick
-    if staff_cooldown_remaining(staff, now_tick) > 0u64 {
-        return STAFF_ACTION_FAIL
-    }
-    let (ppos, pyaw, ppitch): (marrow.Vec3d, f32, f32) =
-        marrow.WorldRead.player_pose(pid) ?? (marrow.WorldRead.player_pos(pid), 0.0f32, 0.0f32)
-    let cam: EioRenderCamera = EioRenderCamera { dim: marrow.WorldRead.player_dim(pid), x: ppos.x, y: ppos.y, z: ppos.z }
-    let dir: marrow.Vec3d = staff_look_dir(pyaw.to_f64(), ppitch.to_f64())
-        ?? marrow.Vec3d { x: 0.0f64, y: 0.0f64, z: 1.0f64 }
-    let eye: marrow.Vec3d = marrow.Vec3d { x: cam.x, y: cam.y + STAFF_PLAYER_EYE_HEIGHT, z: cam.z }
-    let dest_opt: Option<(f64, f64, f64, bool, u32)> = .None
-    if !sneaking {
-        if find_aimed_anchor_for_player(
-            box_val.live.state.travel_anchors.view_of(),
-            cam.dim,
-            eye.x, eye.y, eye.z,
-            dir.x, dir.y, dir.z,
-            staff.anchor_range,
-            staff.cone_cos,
-            0u64,
-            pid.to_u64(),
-            false,
-        ) is .Some(aid) {
-            let ai_i: u64 = 0u64
-            while ai_i < box_val.live.state.travel_anchors.len() {
-                let a: TravelAnchor = box_val.live.state.travel_anchors[ai_i]
-                if a.id == aid {
-                    dest_opt = .Some((a.x.to_f64() + 0.5f64, a.y.to_f64() + 1.0f64, a.z.to_f64() + 0.5f64, false, aid))
-                    break
-                }
-                ai_i += 1u64
-            }
-        }
-    } else {
-        let hit_dist: f64 = match marrow.WorldRead.raycast(cam.dim, eye, dir, staff.blink_range.to_f32()) {
-            .Some(hit) => hit.dist.to_f64(),
-            .None => staff.blink_range,
-        }
-        let (bx, by, bz): (f64, f64, f64) = compute_blink_target(eye.x, eye.y, eye.z, dir.x, dir.y, dir.z, staff.blink_range, hit_dist)
-        dest_opt = .Some((bx, by, bz, true, 0u32))
-    }
-    let .Some((tx, ty, tz, was_blink, aid)) = dest_opt else {
-        return STAFF_ACTION_FAIL
-    }
-    let dx: f64 = tx - eye.x
-    let dy: f64 = ty - eye.y
-    let dz: f64 = tz - eye.z
-    let dist: f64 = std.f64.sqrt(dx * dx + dy * dy + dz * dz)
-    if was_blink && dist < STAFF_MIN_BLINK_DIST {
-        return STAFF_ACTION_FAIL
-    }
-    let cost: i64 = travel_energy_cost(dist, staff.cost_per_block)
-    let eff_cost: i64 = if cost > 0i64 { cost } else { STAFF_V8_ENERGY_USE }
-    if staff.energy < eff_cost {
+    if eff_cost < 0i64 || staff.energy < eff_cost {
         eio_live_set_staff_state(mut box_val.live.host, pid, staff)
-        return STAFF_ACTION_FAIL
+        return false
     }
     let next_fe: i64 = staff.energy - eff_cost
     let .Some(new_meta) = eio_intern_energy_meta(mut box_val.live.host.components, next_fe) else {
-        return STAFF_ACTION_FAIL
+        return false
     }
     let next_key: resource.ResourceKey = if is_packed_key {
         resource.key_with_meta(sh.key, new_meta)
@@ -10654,7 +10703,12 @@ priv fn ehk_trigger_staff_of_travelling(
         || !marrow.WorldWrite.set_player_slot(pid, slot_idx, next_sh)
     {
         ehk_release_if_unmirrored(mut box_val.live.host.components, box_val.mirrored_meta_ids.view_of(), new_meta)
-        return STAFF_ACTION_FAIL
+        return false
+    }
+    if !marrow.WorldWrite.player_teleport(pid, dim, dest, yaw, pitch) {
+        let _: bool = marrow.WorldWrite.set_player_slot(pid, slot_idx, sh)
+        ehk_release_if_unmirrored(mut box_val.live.host.components, box_val.mirrored_meta_ids.view_of(), new_meta)
+        return false
     }
     if old_meta_interned {
         ehk_release_if_unmirrored(mut box_val.live.host.components, box_val.mirrored_meta_ids.view_of(), old_meta)
@@ -10663,19 +10717,390 @@ priv fn ehk_trigger_staff_of_travelling(
     staff.last_use_tick = now_tick
     staff.has_used = true
     staff.last_was_blink = was_blink
-    staff.highlighted_anchor_id = aid
+    staff.highlighted_anchor_id = anchor_id
     eio_live_set_staff_state(mut box_val.live.host, pid, staff)
     box_val.last_item_meta = new_meta
-    ehk_record_staff_pos(mut box_val, pid, cam.dim, tx, ty, tz)
-    ehk_write_staff_teleport(pid, cam.dim, tx, ty, tz)
-    let tp_sound: u64 = content.id_hash_full("minecraft:entity.enderman.teleport")
-    marrow.WorldWrite.play_sound(tp_sound, 0u64, cam.dim, marrow.Vec3d { x: tx, y: ty, z: tz }, 1.0f32, 1.0f32, 0u16)
+    ehk_record_staff_pos(mut box_val, pid, dim, dest.x, dest.y, dest.z)
+    ehk_write_staff_teleport(pid, dim, dest.x, dest.y, dest.z)
+    ehk_play_teleport_sound(dim, dest)
     box_val.has_world = true
     box_val.world_checked = true
     box_val.world_status = EhkWorldStatus.Loaded
     box_val.live.dirty = true
     marrow.Save.mark_dirty()
-    STAFF_ACTION_SUCCESS
+    true
+}
+
+priv fn ehk_trigger_staff_of_travelling(
+    mut box_val: EhkLiveBox,
+    pid: u32,
+    hand: u8,
+    sneaking: bool,
+) -> u16 needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    let slot_idx: u16 = ehk_hand_slot(pid, hand)
+    let sh: marrow.StackHandle = marrow.WorldRead.player_slot_get(pid, slot_idx)
+    let (is_staff, is_packed_key): (bool, bool) = ehk_slot_is_staff(sh)
+    if !is_staff {
+        return STAFF_ACTION_FAIL
+    }
+    let staff: StaffState = eio_live_get_staff_state(box_val.live.host, pid)
+    let (raw_fe, _, _): (i64, u32, bool) = ehk_read_staff_slot_energy(
+        box_val.live.host.components,
+        sh,
+        is_packed_key,
+    )
+    staff.energy = if raw_fe <= 0i64 {
+        0i64
+    } else if staff.energy_cap > 0i64 && raw_fe > staff.energy_cap {
+        staff.energy_cap
+    } else {
+        raw_fe
+    }
+    let now_tick: u64 = box_val.live.state.tick
+    if staff_cooldown_remaining(staff, now_tick) > 0u64 {
+        return STAFF_ACTION_FAIL
+    }
+    let .Some((ppos, pyaw, ppitch)) = marrow.WorldRead.player_pose(pid) else {
+        return STAFF_ACTION_FAIL
+    }
+    if !std.f32.is_finite(pyaw) || !std.f32.is_finite(ppitch) {
+        return STAFF_ACTION_FAIL
+    }
+    let .Some(sx) = ehk_floor_i32(ppos.x) else { return STAFF_ACTION_FAIL }
+    let .Some(sy) = ehk_floor_i32(ppos.y) else { return STAFF_ACTION_FAIL }
+    let .Some(sz) = ehk_floor_i32(ppos.z) else { return STAFF_ACTION_FAIL }
+    let dim: i32 = marrow.WorldRead.player_dim(pid)
+    let obelisks: [Obelisk] = box_val.live.state.obelisks.obelisks.view_of()
+    if is_teleport_blocked(obelisks, dim, sx, sy, sz) {
+        return STAFF_ACTION_FAIL
+    }
+    let .Some(dir) = staff_look_dir(pyaw.to_f64(), ppitch.to_f64()) else {
+        return STAFF_ACTION_FAIL
+    }
+    let eye: marrow.Vec3d = marrow.Vec3d { x: ppos.x, y: ppos.y + STAFF_PLAYER_EYE_HEIGHT, z: ppos.z }
+    let dest_opt: Option<(marrow.Vec3d, f64, bool, u32)> = .None
+    if !sneaking {
+        let (p_hi, p_lo): (u64, u64) = marrow.WorldRead.player_uuid(pid) ?? (0u64, pid.to_u64())
+        if find_aimed_anchor_for_player(
+            box_val.live.state.travel_anchors.view_of(),
+            dim,
+            eye.x, eye.y, eye.z,
+            dir.x, dir.y, dir.z,
+            staff.anchor_range,
+            staff.cone_cos,
+            p_hi,
+            p_lo,
+            false,
+        ) is .Some(aid) {
+            let ai_i: u64 = 0u64
+            while ai_i < box_val.live.state.travel_anchors.len() {
+                let a: TravelAnchor = box_val.live.state.travel_anchors[ai_i]
+                if a.id == aid {
+                    if a.y >= std.i32.MAX - 1i32 {
+                        return STAFF_ACTION_FAIL
+                    }
+                    if staff.require_line_of_sight && !has_anchor_line_of_sight(dim, eye, a) {
+                        return STAFF_ACTION_FAIL
+                    }
+                    if is_teleport_blocked(obelisks, dim, a.x, a.y + 1i32, a.z) {
+                        return STAFF_ACTION_FAIL
+                    }
+                    let d: marrow.Vec3d = marrow.Vec3d {
+                        x: a.x.to_f64() + 0.5f64,
+                        y: a.y.to_f64() + 1.0f64,
+                        z: a.z.to_f64() + 0.5f64,
+                    }
+                    if !is_safe_stand_pos(dim, d.x, d.y, d.z) {
+                        return STAFF_ACTION_FAIL
+                    }
+                    let vx: f64 = d.x - eye.x
+                    let vy: f64 = (a.y.to_f64() + 0.5f64) - eye.y
+                    let vz: f64 = d.z - eye.z
+                    let dist: f64 = std.f64.sqrt(vx * vx + vy * vy + vz * vz)
+                    dest_opt = .Some((d, dist, false, aid))
+                    break
+                }
+                ai_i += 1u64
+            }
+        }
+    } else {
+        if !std.f64.is_finite(staff.blink_range) || staff.blink_range < STAFF_MIN_BLINK_DIST || staff.blink_range > 1024.0f64 {
+            return STAFF_ACTION_FAIL
+        }
+        let hit_dist: f64 = match marrow.WorldRead.raycast(dim, eye, dir, staff.blink_range.to_f32()) {
+            .Some(hit) => hit.dist.to_f64(),
+            .None => staff.blink_range + 1.0f64,
+        }
+        let (bx, by, bz): (f64, f64, f64) = compute_blink_target(eye.x, eye.y, eye.z, dir.x, dir.y, dir.z, staff.blink_range, hit_dist)
+        let rdx: f64 = bx - eye.x
+        let rdy: f64 = by - eye.y
+        let rdz: f64 = bz - eye.z
+        let max_d: f64 = std.f64.sqrt(rdx * rdx + rdy * rdy + rdz * rdz)
+        if max_d < STAFF_MIN_BLINK_DIST {
+            return STAFF_ACTION_FAIL
+        }
+        let safe_d: f64 = max_d
+        while safe_d >= STAFF_MIN_BLINK_DIST {
+            let cx: f64 = eye.x + dir.x * safe_d
+            let cy_feet: f64 = (eye.y + dir.y * safe_d) - STAFF_PLAYER_EYE_HEIGHT
+            let cz: f64 = eye.z + dir.z * safe_d
+            if is_safe_stand_pos(dim, cx, cy_feet, cz) {
+                let .Some(dx_b) = ehk_floor_i32(cx) else { return STAFF_ACTION_FAIL }
+                let .Some(dy_b) = ehk_floor_i32(cy_feet) else { return STAFF_ACTION_FAIL }
+                let .Some(dz_b) = ehk_floor_i32(cz) else { return STAFF_ACTION_FAIL }
+                if is_teleport_blocked(obelisks, dim, dx_b, dy_b, dz_b) {
+                    return STAFF_ACTION_FAIL
+                }
+                dest_opt = .Some((marrow.Vec3d { x: cx, y: cy_feet, z: cz }, safe_d, true, 0u32))
+                break
+            }
+            safe_d -= 0.5f64
+        }
+    }
+    let .Some((dest, dist, was_blink, aid)) = dest_opt else {
+        return STAFF_ACTION_FAIL
+    }
+    if was_blink && dist < STAFF_MIN_BLINK_DIST {
+        return STAFF_ACTION_FAIL
+    }
+    let cost: i64 = travel_energy_cost(dist, staff.cost_per_block)
+    let eff_cost: i64 = if cost > 0i64 { cost } else { STAFF_V8_ENERGY_USE }
+    if ehk_debit_staff_and_teleport(mut box_val, pid, hand, dim, dest, pyaw, ppitch, eff_cost, was_blink, aid, now_tick) {
+        STAFF_ACTION_SUCCESS
+    } else {
+        STAFF_ACTION_FAIL
+    }
+}
+
+priv fn ehk_tick_standing_travel_anchors(mut box_val: EhkLiveBox) needs { marrow.WorldRead, marrow.WorldWrite } {
+    if box_val.live.state.travel_anchors.len() < 2u64 {
+        return
+    }
+    let pids: [u32; 256] = [0u32; 256]
+    let pn: u32 = marrow.WorldRead.player_list(mut pids)
+    let lim: u64 = if pn.to_u64() < pids.len() { pn.to_u64() } else { pids.len() }
+    if lim == 0u64 {
+        return
+    }
+    let now_tick: u64 = box_val.live.state.tick
+    let pi: u64 = 0u64
+    while pi < lim {
+        let pid: u32 = pids[pi]
+        if marrow.WorldRead.player_vitals(pid) is .Some(v) {
+            let inactive: bool = (v.flags & (marrow.PLAYER_FLAG_DEAD | marrow.PLAYER_FLAG_SLEEPING)) != 0u32
+            let jump_now: bool = !inactive && (v.flags & marrow.PLAYER_FLAG_JUMPING) != 0u32
+            let sneak_now: bool = !inactive && (v.flags & marrow.PLAYER_FLAG_SNEAKING) != 0u32
+            let found_idx: Option<u64> = .None
+            let ei: u64 = 0u64
+            while ei < box_val.anchor_travel.len() {
+                if box_val.anchor_travel[ei].player_id == pid {
+                    found_idx = .Some(ei)
+                    break
+                }
+                ei += 1u64
+            }
+            let entry: EhkAnchorTravelEntry = match found_idx {
+                .Some(idx) => box_val.anchor_travel[idx],
+                .None => EhkAnchorTravelEntry {
+                    player_id: pid,
+                    cd: AnchorTravelCooldown.new(),
+                    prev_jump: false,
+                    prev_sneak: false,
+                },
+            }
+            let jump_edge: bool = jump_now && !entry.prev_jump
+            let sneak_edge: bool = sneak_now && !entry.prev_sneak
+            if jump_edge || sneak_edge {
+                let cd: AnchorTravelCooldown = entry.cd
+                let res: StaffActionResult = anchor_standing_travel_action(
+                    mut cd,
+                    pid,
+                    box_val.live.state.travel_anchors.view_of(),
+                    box_val.live.state.obelisks.obelisks.view_of(),
+                    jump_edge,
+                    sneak_edge,
+                    false,
+                    now_tick,
+                )
+                entry.cd = cd
+                if res.status == .TeleportedAnchor {
+                    let dim: i32 = marrow.WorldRead.player_dim(pid)
+                    ehk_play_teleport_sound(dim, res.dest)
+                }
+            }
+            entry.prev_jump = jump_now
+            entry.prev_sneak = sneak_now
+            match found_idx {
+                .Some(idx) => { box_val.anchor_travel[idx] = entry },
+                .None => {
+                    if jump_now || sneak_now || entry.cd.has_used {
+                        box_val.anchor_travel.push(entry)
+                    }
+                },
+            }
+        }
+        pi += 1u64
+    }
+}
+
+priv fn ehk_player_within_block_reach(pid: u32, dim: i32, x: i32, y: i32, z: i32) -> bool needs { marrow.WorldRead } {
+    if marrow.WorldRead.player_dim(pid) != dim {
+        return false
+    }
+    let .Some((ppos, _, _)) = marrow.WorldRead.player_pose(pid) else {
+        return false
+    }
+    if !std.f64.is_finite(ppos.x) || !std.f64.is_finite(ppos.y) || !std.f64.is_finite(ppos.z) {
+        return false
+    }
+    let dx: f64 = (x.to_f64() + 0.5f64) - ppos.x
+    let dy: f64 = (y.to_f64() + 0.5f64) - ppos.y
+    let dz: f64 = (z.to_f64() + 0.5f64) - ppos.z
+    let dsq: f64 = dx * dx + dy * dy + dz * dz
+    std.f64.is_finite(dsq) && dsq <= EIO_DEFAULT_REACH_DIST * EIO_DEFAULT_REACH_DIST
+}
+
+priv fn ehk_flush_pending_xp_ops(mut box_val: EhkLiveBox) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    if box_val.pending_srv_xp_ops.len() == 0u64 {
+        return false
+    }
+    let ops: Vec<EhkPendingXpOp> = std.mem.replace<Vec<EhkPendingXpOp>>(
+        mut box_val.pending_srv_xp_ops,
+        Vec.new<EhkPendingXpOp>(),
+    )
+    let any_changed: bool = false
+    let i: u64 = 0u64
+    while i < ops.len() {
+        let op: EhkPendingXpOp = ops[i]
+        i += 1u64
+        if !ehk_player_is_online(op.player_id) || !ehk_player_within_block_reach(op.player_id, op.dim, op.x, op.y, op.z) {
+            continue
+        }
+        let .Some(idx) = eio_machine_index_at(box_val.live.state, op.dim, op.x, op.y, op.z) else {
+            continue
+        }
+        let kind: MachineKind = box_val.live.state.world.machines.kind[idx]
+        let allowed: bool = kind == .XpObelisk || (op.deposit && (kind == .SoulBinder || kind == .Enchanter))
+        if !allowed {
+            continue
+        }
+        let (_, _, world_xp): (i32, f32, i32) = marrow.WorldRead.player_xp(op.player_id)
+        if world_xp < 0i32 {
+            continue
+        }
+        let prev_pxp: i64 = world_xp.to_i64()
+        let prev_mxp: i64 = box_val.live.state.world.machines.xp_points[idx]
+        let moved: i64 = if op.deposit {
+            if op.levels == 0u8 {
+                MachinePool.xp_store_points(mut box_val.live.state.world.machines, idx, prev_pxp)
+            } else {
+                MachinePool.xp_store_levels(mut box_val.live.state.world.machines, idx, prev_pxp, op.levels.to_i32())
+            }
+        } else {
+            if op.levels == 0u8 {
+                MachinePool.xp_withdraw_all(mut box_val.live.state.world.machines, idx, prev_pxp)
+            } else {
+                MachinePool.xp_retrieve_levels(mut box_val.live.state.world.machines, idx, prev_pxp, op.levels.to_i32())
+            }
+        }
+        if moved <= 0i64 {
+            box_val.live.state.player_xp_points = prev_pxp
+            continue
+        }
+        let signed: i64 = if op.deposit { -moved } else { moved }
+        match eio_live_apply_player_xp_delta(op.player_id, prev_pxp, signed) {
+            .Some((actual_delta, after)) => {
+                if actual_delta > 0i64 {
+                    box_val.live.state.world.machines.xp_points[idx] = if prev_mxp > actual_delta { prev_mxp - actual_delta } else { 0i64 }
+                } else {
+                    box_val.live.state.world.machines.xp_points[idx] = resource.sat_add_i64(prev_mxp, -actual_delta)
+                }
+                box_val.live.state.player_xp_points = after.to_i64()
+                any_changed = true
+            },
+            .None => {
+                box_val.live.state.world.machines.xp_points[idx] = prev_mxp
+                box_val.live.state.player_xp_points = prev_pxp
+            },
+        }
+    }
+    if any_changed {
+        box_val.live.dirty = true
+    }
+    any_changed
+}
+
+priv fn ehk_fund_open_enchanter_xp(mut box_val: EhkLiveBox) -> bool needs { marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    let .Some(sess) = ehk_read_active_session() else {
+        return false
+    }
+    if sess.screen_id != EIO_SCREEN_ENCHANTER {
+        return false
+    }
+    let pid: u32 = if sess.player_id != 0u64 && sess.player_id <= std.u32.MAX.to_u64() {
+        sess.player_id.to_u32()
+    } else {
+        1u32
+    }
+    if !ehk_player_is_online(pid) || !ehk_player_within_block_reach(pid, sess.dim, sess.x, sess.y, sess.z) {
+        return false
+    }
+    let .Some(idx) = eio_machine_index_at(box_val.live.state, sess.dim, sess.x, sess.y, sess.z) else {
+        return false
+    }
+    if box_val.live.state.world.machines.kind[idx] != .Enchanter {
+        return false
+    }
+    if !resource.stack_is_empty(MachinePool.get_output(box_val.live.state.world.machines, idx, 0u64)) {
+        return false
+    }
+    let r_idx: i32 = box_val.live.state.world.machines.active_recipe[idx]
+    if r_idx < 0i32 || r_idx.to_u64() >= box_val.live.state.recipes.recipes.len() {
+        return false
+    }
+    let rid: u32 = box_val.live.state.recipes.recipes[r_idx.to_u64()].id
+    let req_levels: i32 = 0i32
+    let ri: u64 = 0u64
+    let rn: u64 = box_val.live.state.world.machines.recipe_xp_ids.len()
+    while ri < rn && ri < box_val.live.state.world.machines.recipe_xp_levels.len() {
+        if box_val.live.state.world.machines.recipe_xp_ids[ri] == rid {
+            req_levels = box_val.live.state.world.machines.recipe_xp_levels[ri]
+            break
+        }
+        ri += 1u64
+    }
+    if req_levels <= 0i32 {
+        return false
+    }
+    let cur_mxp: i64 = box_val.live.state.world.machines.xp_points[idx]
+    let safe_mxp: i64 = if cur_mxp < 0i64 { 0i64 } else { cur_mxp }
+    if xp_level_from_points(safe_mxp) >= req_levels {
+        return false
+    }
+    let target_pts: i64 = xp_points_for_level(req_levels)
+    let need: i64 = if target_pts > safe_mxp { target_pts - safe_mxp } else { 0i64 }
+    if need <= 0i64 {
+        return false
+    }
+    let (_, _, world_xp): (i32, f32, i32) = marrow.WorldRead.player_xp(pid)
+    if world_xp < 0i32 || world_xp.to_i64() < need {
+        return false
+    }
+    let prev_pxp: i64 = world_xp.to_i64()
+    match eio_live_apply_player_xp_delta(pid, prev_pxp, -need) {
+        .Some((actual_delta, after)) => {
+            let taken: i64 = -actual_delta
+            if taken > 0i64 {
+                box_val.live.state.world.machines.xp_points[idx] = resource.sat_add_i64(safe_mxp, taken)
+                box_val.live.state.player_xp_points = after.to_i64()
+                box_val.live.dirty = true
+                marrow.Save.mark_dirty()
+                return true
+            }
+            false
+        },
+        .None => false,
+    }
 }
 
 priv fn ehk_machine_drop_id(kind: MachineKind, sub_mode: u8) -> u32 {
@@ -14378,6 +14803,22 @@ priv fn ehk_finalize_player_leave(
     if box_val.pending_srv_clear_carried_pid == depart_pid {
         box_val.pending_srv_clear_carried_pid = 0u32
     }
+    let ai_rm: u64 = 0u64
+    while ai_rm < box_val.anchor_travel.len() {
+        if box_val.anchor_travel[ai_rm].player_id == depart_pid {
+            let _ = try box_val.anchor_travel.swap_remove(ai_rm)
+        } else {
+            ai_rm += 1u64
+        }
+    }
+    let xi_rm: u64 = 0u64
+    while xi_rm < box_val.pending_srv_xp_ops.len() {
+        if box_val.pending_srv_xp_ops[xi_rm].player_id == depart_pid {
+            let _ = try box_val.pending_srv_xp_ops.swap_remove(xi_rm)
+        } else {
+            xi_rm += 1u64
+        }
+    }
     let use_legacy_cursor_skip: bool = false
     if cur_c_valid_nonempty && (has_cursor_refund || had_pending_cursor_op) {
         // The JVM drops the stack still held on the departing player's cursor; count it as an
@@ -14920,9 +15361,13 @@ priv fn ehk_on_server_tick_body(mut box_val: EhkLiveBox, host_tick: u64) -> u64 
         ehk_step_live_electromagnets(mut box_val)
         return host_tick
     }
+    if ehk_flush_pending_xp_ops(mut box_val) {
+        marrow.Save.mark_dirty()
+    }
     if std.mem.take<Option<(u32, bool)>>(mut box_val.pending_srv_staff) is .Some((tpid, tsneak)) {
         let _: u16 = ehk_trigger_staff_of_travelling(mut box_val, tpid, 0u8, tsneak)
     }
+    ehk_tick_standing_travel_anchors(mut box_val)
     if std.mem.take<Option<(u64, i32, i32, i32, i32)>>(mut box_val.pending_srv_remote_open) is .Some((rpid, rdim, rx, ry, rz)) {
         let _: bool = ehk_try_open_remote_target(mut box_val, rpid, rdim, rx, ry, rz)
     }
@@ -14947,6 +15392,7 @@ priv fn ehk_on_server_tick_body(mut box_val: EhkLiveBox, host_tick: u64) -> u64 
         mut box_val.live.host.vacuum_storage,
     )
     ehk_step_live_vacuums(mut box_val)
+    let _: bool = ehk_fund_open_enchanter_xp(mut box_val)
     box_val.live.dirty = true
 
     ehk_portbus_sync_endpoints(mut box_val)
@@ -15872,6 +16318,13 @@ priv fn ehk_on_hud_2d_body(mut box_val: EhkLiveBox, sess: EioActiveSessionRecord
     box_val.prev_keys = next_keys
 
     ehk_refresh_container_effective_inv(mut box_val, sync_pid)
+    let sync_online: bool = ehk_player_is_online(sync_pid)
+    if sync_online && box_val.pending_srv_xp_ops.len() == 0u64 {
+        let (_, _, live_xp): (i32, f32, i32) = marrow.WorldRead.player_xp(sync_pid)
+        if live_xp >= 0i32 {
+            box_val.live.state.player_xp_points = live_xp.to_i64()
+        }
+    }
     let (rendered, action): (bool, EioGuiSdkAction) = eio_gui_sdk_render_live(
         mut box_val.live.host,
         mut box_val.live.state,
@@ -15886,9 +16339,41 @@ priv fn ehk_on_hud_2d_body(mut box_val: EhkLiveBox, sess: EioActiveSessionRecord
         } else {
             (false, [storage.SlotStack.empty(); 36])
         }
-        let block_click: bool = action is .SlotClick { .. }
-            && (!ehk_player_is_online(sync_pid)
-                || ehk_slot_click_touches_invalid_meta(box_val.live.host.components, box_val.live.host.base.container, action))
+        let queued_xp: bool = match action {
+            .XpTransfer { deposit, levels } => {
+                if sync_online && box_val.pending_srv_xp_ops.len() < EHK_MAX_PENDING_XP_OPS {
+                    box_val.pending_srv_xp_ops.push(EhkPendingXpOp {
+                        player_id: sync_pid,
+                        dim: sess.dim,
+                        x: sess.x,
+                        y: sess.y,
+                        z: sess.z,
+                        deposit: deposit,
+                        levels: levels,
+                    })
+                }
+                true
+            },
+            .SoulBinderTransferXp => {
+                if sync_online && box_val.pending_srv_xp_ops.len() < EHK_MAX_PENDING_XP_OPS {
+                    box_val.pending_srv_xp_ops.push(EhkPendingXpOp {
+                        player_id: sync_pid,
+                        dim: sess.dim,
+                        x: sess.x,
+                        y: sess.y,
+                        z: sess.z,
+                        deposit: true,
+                        levels: 1u8,
+                    })
+                }
+                true
+            },
+            _ => false,
+        }
+        let block_click: bool = queued_xp
+            || (action is .SlotClick { .. }
+                && (!sync_online
+                    || ehk_slot_click_touches_invalid_meta(box_val.live.host.components, box_val.live.host.base.container, action)))
         let changed: bool = if block_click {
             false
         } else {
@@ -16078,6 +16563,79 @@ pub fn on_net_c2s() -> u32 needs { marrow.Core, marrow.Net, marrow.WorldRead, ma
     }
 }
 
+priv fn ehk_apply_c2s_travel_teleport(
+    mut box_val: EhkLiveBox,
+    sender_id: u32,
+    pkt: EioC2sPacket,
+    using_staff: bool,
+    sender_ctx: EioSenderContext,
+    rev_in: u32,
+) -> Option<(bool, u32)> needs { marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    if !ehk_player_is_online(sender_id) {
+        return .None
+    }
+    let .Some((ppos, pyaw, ppitch)) = marrow.WorldRead.player_pose(sender_id) else {
+        return .None
+    }
+    if !std.f32.is_finite(pyaw) || !std.f32.is_finite(ppitch) {
+        return .None
+    }
+    let dim: i32 = marrow.WorldRead.player_dim(sender_id)
+    if !using_staff
+        && find_standing_anchor(box_val.live.state.travel_anchors.view_of(), dim, ppos.x, ppos.y, ppos.z).is_none()
+    {
+        return .None
+    }
+    let rev: u32 = rev_in
+    let app: Result<EioC2sOutcome, EioNetError> = try apply_eio_c2s(
+        mut box_val.live.state,
+        pkt,
+        sender_ctx,
+        mut rev,
+    )
+    let .Ok(outcome) = app else {
+        return .None
+    }
+    let .Some(tp) = outcome.teleport else {
+        return .None
+    }
+    let .Some(sx) = ehk_floor_i32(ppos.x) else { return .None }
+    let .Some(sy) = ehk_floor_i32(ppos.y) else { return .None }
+    let .Some(sz) = ehk_floor_i32(ppos.z) else { return .None }
+    let .Some(dx) = ehk_floor_i32(tp.dest_x) else { return .None }
+    let .Some(dy) = ehk_floor_i32(tp.dest_y) else { return .None }
+    let .Some(dz) = ehk_floor_i32(tp.dest_z) else { return .None }
+    let obelisks: [Obelisk] = box_val.live.state.obelisks.obelisks.view_of()
+    if is_teleport_blocked(obelisks, dim, sx, sy, sz) || is_teleport_blocked(obelisks, tp.dim, dx, dy, dz) {
+        return .None
+    }
+    if !is_safe_stand_pos(tp.dim, tp.dest_x, tp.dest_y, tp.dest_z) {
+        return .None
+    }
+    let dest: marrow.Vec3d = marrow.Vec3d { x: tp.dest_x, y: tp.dest_y, z: tp.dest_z }
+    if using_staff {
+        let .Some(hand) = ehk_player_staff_hand(sender_id) else {
+            return .None
+        }
+        let now_tick: u64 = box_val.live.state.tick
+        let staff: StaffState = eio_live_get_staff_state(box_val.live.host, sender_id)
+        if staff_cooldown_remaining(staff, now_tick) > 0u64 {
+            return .None
+        }
+        let eff_cost: i64 = if tp.energy_cost > 0i64 { tp.energy_cost } else { STAFF_V8_ENERGY_USE }
+        if !ehk_debit_staff_and_teleport(mut box_val, sender_id, hand, tp.dim, dest, pyaw, ppitch, eff_cost, false, tp.anchor_id, now_tick) {
+            return .None
+        }
+        return .Some((true, outcome.new_screen_rev))
+    }
+    let fwd: EioForwardedC2sOutcome = eio_live_forward_c2s_outcome(sender_id, pkt, move outcome)
+    if !fwd.teleport_applied {
+        return .None
+    }
+    ehk_play_teleport_sound(tp.dim, dest)
+    .Some((true, fwd.outcome.new_screen_rev))
+}
+
 priv fn ehk_on_net_c2s_body(mut box_val: EhkLiveBox, ch: u64, mut buf: [u8; 152], first_eio: Option<(u32, u32)>) -> u32 needs { marrow.Core, marrow.Net, marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
     if !ehk_ensure_world_hydrated(mut box_val) {
         return 0u32
@@ -16087,7 +16645,7 @@ priv fn ehk_on_net_c2s_body(mut box_val: EhkLiveBox, ch: u64, mut buf: [u8; 152]
         return 0u32
     }
     let accepted: u32 = 0u32
-    let any_changed: bool = false
+    let any_changed: bool = ehk_flush_pending_xp_ops(mut box_val)
     if first_eio is .Some((first_sender, first_len)) {
         let cur_sender: u32 = first_sender
         let cur_len: u32 = first_len
@@ -16095,21 +16653,51 @@ priv fn ehk_on_net_c2s_body(mut box_val: EhkLiveBox, ch: u64, mut buf: [u8; 152]
             if cur_len > 0u32 && cur_len.to_u64() <= EIO_C2S_MAX_BYTES {
                 let dec: Result<EioC2sPacket, EioNetError> = try decode_eio_c2s(buf[0u64..cur_len.to_u64()])
                 if dec is .Ok(pkt) {
-                    let (sender_ctx, rev): (EioSenderContext, u32) = ehk_read_sender_ctx(cur_sender, 1u32)
-                    let app: Result<EioC2sOutcome, EioNetError> = try apply_eio_c2s(
-                        mut box_val.live.state,
-                        pkt,
-                        sender_ctx,
-                        mut rev,
-                    )
-                    if app is .Ok(outcome) {
+                    let (sender_ctx, rev): (EioSenderContext, u32) = ehk_read_sender_ctx_live(cur_sender, 1u32)
+                    let applied_opt: Option<(bool, u32)> = match pkt {
+                        .XpObeliskTransfer { .. } => {
+                            if !ehk_player_is_online(cur_sender) {
+                                .None
+                            } else {
+                                let app: Result<EioForwardedC2sOutcome, EioNetError> = try eio_live_apply_c2s_world(
+                                    mut box_val.live.state,
+                                    cur_sender,
+                                    pkt,
+                                    sender_ctx,
+                                    mut rev,
+                                )
+                                match app {
+                                    .Ok(fwd) => .Some((fwd.outcome.changed, fwd.outcome.new_screen_rev)),
+                                    .Err(_) => .None,
+                                }
+                            }
+                        },
+                        .TravelAnchorTeleport { using_staff, .. } => {
+                            ehk_apply_c2s_travel_teleport(mut box_val, cur_sender, pkt, using_staff, sender_ctx, rev)
+                        },
+                        _ => {
+                            let app: Result<EioC2sOutcome, EioNetError> = try apply_eio_c2s(
+                                mut box_val.live.state,
+                                pkt,
+                                sender_ctx,
+                                mut rev,
+                            )
+                            match app {
+                                .Ok(outcome) => .Some((outcome.changed, outcome.new_screen_rev)),
+                                .Err(_) => .None,
+                            }
+                        },
+                    }
+                    if applied_opt is .Some((pkt_changed, new_rev)) {
                         accepted += 1u32
-                        if outcome.changed {
+                        if pkt_changed {
                             any_changed = true
                         }
-                        if ehk_read_active_session() is .Some(sess) {
+                        if ehk_read_active_session() is .Some(sess)
+                            && (sess.player_id == 0u64 || sess.player_id == cur_sender.to_u64())
+                        {
                             let updated: EioActiveSessionRecord = sess
-                            updated.screen_rev = outcome.new_screen_rev
+                            updated.screen_rev = new_rev
                             ehk_write_active_session(updated)
                         }
                     }
@@ -18066,17 +18654,19 @@ priv fn ehk_handle_live_item_action_body(mut box_val: EhkLiveBox, ev: marrow.Eve
     }
 
     if ih == content.id_hash_full("enderio:experience_rod") {
-        if eio_machine_index_at(box_val.live.state, ev.dim, ev.x, ev.y, ev.z) is .Some(midx) {
+        if ehk_player_is_online(pid) {
             let dir: XpRodDirection = if sneaking { .PlayerToBlock } else { .BlockToPlayer }
-            let res: XpRodResult = experience_rod_transfer_machine(
-                mut box_val.live.state.world.machines,
-                midx,
-                box_val.live.state.player_xp_points,
+            let res: XpRodResult = eio_live_use_experience_rod(
+                mut box_val.live.state,
+                pid,
+                ev.dim,
+                ev.x,
+                ev.y,
+                ev.z,
                 dir,
                 .OneLevel,
             )
             if res.changed {
-                box_val.live.state.player_xp_points = res.player_xp_after
                 box_val.live.dirty = true
                 marrow.Save.mark_dirty()
                 return DS_ACTION_SUCCESS

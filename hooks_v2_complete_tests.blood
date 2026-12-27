@@ -1757,6 +1757,8 @@ test "hv2_promoted_11_extended_machines_lifecycle_and_save" {
         st.viewport_h = 720i32
         st.dim = 0i32
     })
+    marrow.sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    marrow.sim_set_chunk_loaded(s, 0i32, 0i32, -1i32, true)
     marrow.sim_set_chunk_loaded(s, 0i32, 1i32, 0i32, true)
     provide { marrow.SimHost(s) } { on_init() }
 

@@ -1,0 +1,389 @@
+namespace enderio
+
+// Live `marrow.SimHost` tests for Drain, Niard, Block Detector, Mind Killer,
+// and Farming Station world effects (#36).
+
+priv fn ewe_tick_n(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, n: u32) {
+    let i: u32 = 0u32
+    while i < n {
+        provide { marrow.SimHost(s) } { let _: u64 = on_server_tick() }
+        i += 1u32
+    }
+}
+
+priv fn ewe_tool_details(damage: u32, max_damage: u32, flags: u32) -> marrow.SimItemDetails {
+    let no_ench: [marrow.ItemEnchantment; 0] = []
+    let no_str: [str; 0] = []
+    marrow.sim_item_details_new(1u32, damage, max_damage, 0u64, flags, "", "", no_ench, no_str, "", "", no_str)
+}
+
+test "ewe_drain_and_niard_pickup_place_and_conservation" {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    marrow.sim_set_active_mod_slot(s, HV2_SLOT_EIO)
+    let _ = marrow.sim_add_player(s, HV2_PID, 0i32, marrow.Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 })
+    let h_water: u64 = content.id_hash_full("minecraft:water")
+    let h_lava: u64 = content.id_hash_full("minecraft:lava")
+    let st_water: u32 = 101u32
+    let st_lava: u32 = 102u32
+    let st_stone: u32 = 103u32
+    marrow.sim_set_fluid_block(s, h_water, st_water, content.id_hash_full("minecraft:water_bucket"))
+    marrow.sim_set_fluid_block(s, h_lava, st_lava, content.id_hash_full("minecraft:lava_bucket"))
+    provide { marrow.SimHost(s) } { on_init() }
+
+    assert hv2_place(s, 2i32, 64i32, 2i32, "enderio:drain")
+    assert hv2_place(s, 10i32, 64i32, 2i32, "enderio:niard")
+    let h: u64 = hv2_read_box_handle(s)
+    match ehk_test_try_claim(h) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            bv.ext.drains[0u64].cap = CapacitorSlot.from_kind(.Basic)
+            bv.ext.drains[0u64].range = 0u8
+            bv.ext.drains[0u64].energy = 1_000i64
+            bv.ext.niards[0u64].cap = CapacitorSlot.from_kind(.Basic)
+            bv.ext.niards[0u64].range = 0u8
+            bv.ext.niards[0u64].energy = 1_000i64
+            bv.ext.niards[0u64].fluid_key = eio_fluid_key(ID_FLUID_WATER).bits
+            bv.ext.niards[0u64].fluid_amt = 1_000i64
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h, move bv)
+        },
+        _ => { assert false; return },
+    }
+    provide { marrow.SimHost(s) } {
+        // Water 2 blocks below Drain (air at y=63, water at y=62).
+        marrow.WorldWrite.set_block(0i32, 2i32, 62i32, 2i32, st_water)
+        // Solid stone below Niard initially to verify no loss on FLUID_PLACE_FAILED.
+        marrow.WorldWrite.set_block(0i32, 10i32, 63i32, 2i32, st_stone)
+    }
+
+    // 1. Unloaded chunk: neither machine acts.
+    ewe_tick_n(s, 2u32)
+    provide { marrow.SimHost(s) } {
+        assert marrow.WorldRead.get_block(0i32, 2i32, 62i32, 2i32) == st_water
+    }
+
+    // 2. Load chunk (0, 0): Drain picks up water; Niard blocked by stone keeps fluid and FE.
+    marrow.sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    ewe_tick_n(s, 1u32)
+    provide { marrow.SimHost(s) } {
+        assert marrow.WorldRead.get_block(0i32, 2i32, 62i32, 2i32) == 0u32
+        assert marrow.WorldRead.get_block(0i32, 10i32, 63i32, 2i32) == st_stone
+    }
+    match ehk_test_try_claim(h) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.ext.drains[0u64].fluid_key == eio_fluid_key(ID_FLUID_WATER).bits
+            assert bv.ext.drains[0u64].fluid_amt == 1_000i64
+            assert bv.ext.drains[0u64].energy == 900i64
+            assert bv.ext.niards[0u64].fluid_amt == 1_000i64
+            assert bv.ext.niards[0u64].energy == 1_000i64
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    // 3. Drain refuses mismatched lava; Niard places water once stone is cleared.
+    provide { marrow.SimHost(s) } {
+        marrow.WorldWrite.set_block(0i32, 2i32, 63i32, 2i32, st_lava)
+        marrow.WorldWrite.set_block(0i32, 10i32, 63i32, 2i32, 0u32)
+    }
+    ewe_tick_n(s, 1u32)
+    provide { marrow.SimHost(s) } {
+        assert marrow.WorldRead.get_block(0i32, 2i32, 63i32, 2i32) == st_lava
+        assert marrow.WorldRead.get_block(0i32, 10i32, 63i32, 2i32) == st_water
+    }
+    match ehk_test_try_claim(h) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.ext.drains[0u64].fluid_amt == 1_000i64
+            assert bv.ext.drains[0u64].energy == 900i64
+            assert bv.ext.niards[0u64].fluid_amt == 0i64
+            assert bv.ext.niards[0u64].fluid_key == 0u64
+            assert bv.ext.niards[0u64].energy == 900i64
+            // Fill Drain tank leaving only 500 mB free: must not void a 1000 mB water source.
+            bv.ext.drains[0u64].fluid_amt = bv.ext.drains[0u64].fluid_cap - 500i64
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h, move bv)
+        },
+        _ => { assert false; return },
+    }
+    provide { marrow.SimHost(s) } {
+        marrow.WorldWrite.set_block(0i32, 2i32, 63i32, 2i32, st_water)
+    }
+    ewe_tick_n(s, 1u32)
+    provide { marrow.SimHost(s) } {
+        assert marrow.WorldRead.get_block(0i32, 2i32, 63i32, 2i32) == st_water
+    }
+    provide { marrow.SimHost(s) } { on_shutdown() }
+}
+
+test "ewe_block_detector_emits_and_clears_redstone" {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    marrow.sim_set_active_mod_slot(s, HV2_SLOT_EIO)
+    let _ = marrow.sim_add_player(s, HV2_PID, 0i32, marrow.Vec3d { x: 4.5f64, y: 64.0f64, z: 4.5f64 })
+    provide { marrow.SimHost(s) } { on_init() }
+
+    // Place at chunk edge (4, 64, 0) facing north into chunk (0, -1) at (4, 64, -1).
+    assert hv2_place(s, 4i32, 64i32, 0i32, "enderio:block_detector")
+    marrow.sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    provide { marrow.SimHost(s) } {
+        marrow.WorldWrite.set_block(0i32, 4i32, 64i32, -1i32, 55u32)
+    }
+
+    // 1. Target chunk (0, -1) unloaded: stays unpowered.
+    ewe_tick_n(s, 1u32)
+    let (w0, s0): ([u8; 6], [u8; 6]) = marrow.sim_get_redstone_sided(s, 0i32, 4i32, 64i32, 0i32)
+    assert w0[0u64] == 0u8 && s0[FACE_SOUTH.to_u64()] == 0u8
+
+    // 2. Load target chunk: emits weak 15 on all faces and strong 15 on opposite (south) face.
+    marrow.sim_set_chunk_loaded(s, 0i32, 0i32, -1i32, true)
+    ewe_tick_n(s, 1u32)
+    let (w1, s1): ([u8; 6], [u8; 6]) = marrow.sim_get_redstone_sided(s, 0i32, 4i32, 64i32, 0i32)
+    assert w1[0u64] == 15u8 && w1[FACE_EAST.to_u64()] == 15u8
+    assert s1[FACE_SOUTH.to_u64()] == 15u8 && s1[FACE_NORTH.to_u64()] == 0u8
+
+    // 3. Clearing the faced block drops redstone back to 0.
+    provide { marrow.SimHost(s) } {
+        marrow.WorldWrite.set_block(0i32, 4i32, 64i32, -1i32, 0u32)
+    }
+    ewe_tick_n(s, 1u32)
+    let (w2, s2): ([u8; 6], [u8; 6]) = marrow.sim_get_redstone_sided(s, 0i32, 4i32, 64i32, 0i32)
+    assert w2[FACE_EAST.to_u64()] == 0u8 && s2[FACE_SOUTH.to_u64()] == 0u8
+
+    // 4. Re-power and break the Block Detector: redstone output is cleared on break.
+    provide { marrow.SimHost(s) } {
+        marrow.WorldWrite.set_block(0i32, 4i32, 64i32, -1i32, 55u32)
+    }
+    ewe_tick_n(s, 1u32)
+    assert marrow.sim_get_redstone_sided(s, 0i32, 4i32, 64i32, 0i32).0[FACE_EAST.to_u64()] == 15u8
+    assert hv2_break(s, 4i32, 64i32, 0i32)
+    let (w3, s3): ([u8; 6], [u8; 6]) = marrow.sim_get_redstone_sided(s, 0i32, 4i32, 64i32, 0i32)
+    let fi: u64 = 0u64
+    while fi < 6u64 {
+        assert w3[fi] == 0u8 && s3[fi] == 0u8
+        fi += 1u64
+    }
+    provide { marrow.SimHost(s) } { on_shutdown() }
+}
+
+test "ewe_mind_killer_damages_hostiles_only_and_spends_fe" {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    marrow.sim_set_active_mod_slot(s, HV2_SLOT_EIO)
+    let _peid: ai.EntityId = marrow.sim_add_player(s, HV2_PID, 0i32, marrow.Vec3d { x: 5.5f64, y: 64.0f64, z: 5.5f64 })
+    provide { marrow.SimHost(s) } { on_init() }
+
+    assert hv2_place(s, 5i32, 64i32, 5i32, "enderio:mind_killer")
+    let h: u64 = hv2_read_box_handle(s)
+    match ehk_test_try_claim(h) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            bv.ext.mind_killers[0u64].energy = 2_000i64
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    let cow: ai.EntityId = marrow.sim_add_entity(s, "minecraft:cow", 0i32, marrow.Vec3d { x: 6.5f64, y: 64.0f64, z: 5.5f64 }, 0.45f32, 1.4f32, 10.0f32)
+    let dead_z: ai.EntityId = marrow.sim_add_entity(s, "minecraft:zombie", 0i32, marrow.Vec3d { x: 4.5f64, y: 64.0f64, z: 5.5f64 }, 0.3f32, 1.95f32, 20.0f32)
+    let tamed_z: ai.EntityId = marrow.sim_add_entity(s, "minecraft:zombie", 0i32, marrow.Vec3d { x: 5.5f64, y: 64.0f64, z: 4.5f64 }, 0.3f32, 1.95f32, 20.0f32)
+    let live_z: ai.EntityId = marrow.sim_add_entity(s, "minecraft:zombie", 0i32, marrow.Vec3d { x: 5.5f64, y: 64.0f64, z: 6.5f64 }, 0.3f32, 1.95f32, 20.0f32)
+    marrow.sim_set_entity_flags(s, cow, marrow.ENTITY_FLAG_LIVING)
+    marrow.sim_set_entity_flags(s, dead_z, marrow.ENTITY_FLAG_LIVING | marrow.ENTITY_FLAG_HOSTILE | marrow.ENTITY_FLAG_DEAD)
+    marrow.sim_set_entity_flags(s, tamed_z, marrow.ENTITY_FLAG_LIVING | marrow.ENTITY_FLAG_HOSTILE | marrow.ENTITY_FLAG_TAMED)
+    marrow.sim_set_entity_flags(s, live_z, marrow.ENTITY_FLAG_LIVING | marrow.ENTITY_FLAG_HOSTILE)
+
+    // 1. Unloaded chunk: no damage dealt.
+    ewe_tick_n(s, 1u32)
+    let n0: u64 = std.sync.Shared.with_mutex<marrow.SimState, u64>(s, |mut st: marrow.SimState| -> u64 { st.automation.damage_ex_calls.len() })
+    assert n0 == 0u64
+
+    // 2. Loaded chunk: only live_z is hit, 500 FE spent, cooldown prevents immediate re-hit.
+    marrow.sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    ewe_tick_n(s, 2u32)
+    let (n1, hit_id, hit_amt, hit_flags): (u64, u64, f32, u32) = std.sync.Shared.with_mutex<marrow.SimState, (u64, u64, f32, u32)>(s, |mut st: marrow.SimState| -> (u64, u64, f32, u32) {
+        let len: u64 = st.automation.damage_ex_calls.len()
+        if len == 0u64 { return (0u64, 0u64, 0.0f32, 0u32) }
+        let c: marrow.SimDamageExCall = st.automation.damage_ex_calls[0u64]
+        (len, c.target.bits, c.amount, c.flags)
+    })
+    assert n1 == 1u64
+    assert hit_id == live_z.bits
+    assert hit_amt == EHK_MK_DAMAGE
+    assert hit_flags == marrow.DMG_EX_AS_PLAYER
+    match ehk_test_try_claim(h) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.ext.mind_killers[0u64].energy == 1_500i64
+            assert bv.ext.mind_killers[0u64].targets_in_range == 1u32
+            assert bv.ext.mind_killers[0u64].active
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h, move bv)
+        },
+        _ => { assert false; return },
+    }
+    provide { marrow.SimHost(s) } { on_shutdown() }
+}
+
+test "ewe_farming_station_till_plant_harvest_tree_and_no_void" {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    marrow.sim_set_active_mod_slot(s, HV2_SLOT_EIO)
+    let _ = marrow.sim_add_player(s, HV2_PID, 0i32, marrow.Vec3d { x: 8.5f64, y: 64.0f64, z: 8.5f64 })
+
+    let no_box: [f32; 0] = []
+    let st_dirt: u32 = 201u32
+    let st_farm: u32 = 202u32
+    let st_w0: u32 = 203u32
+    let st_w7: u32 = 204u32
+    let st_log: u32 = 205u32
+    marrow.sim_register_block_state(s, st_dirt, "minecraft:dirt", true, 0u32, 0.5f32, no_box)
+    marrow.sim_register_block_state(s, st_farm, "minecraft:farmland[moisture=0]", true, 0u32, 0.6f32, no_box)
+    marrow.sim_register_block_state(s, st_w0, "minecraft:wheat[age=0]", true, 0u32, 0.0f32, no_box)
+    marrow.sim_register_block_state(s, st_w7, "minecraft:wheat[age=7]", false, 0u32, 0.0f32, no_box)
+    marrow.sim_register_block_state(s, st_log, "minecraft:oak_log[axis=y]", true, 0u32, 2.0f32, no_box)
+
+    let h_seeds: u64 = content.id_hash_full("minecraft:wheat_seeds")
+    let h_wheat: u64 = content.id_hash_full("minecraft:wheat")
+    let h_log: u64 = content.id_hash_full("minecraft:oak_log")
+    let h_hoe: u64 = content.id_hash_full("minecraft:iron_hoe")
+    let h_axe: u64 = content.id_hash_full("minecraft:iron_axe")
+    let h_cobble: u64 = content.id_hash_full("minecraft:cobblestone")
+
+    let wheat_drops: [marrow.LootStack; 2] = [
+        marrow.LootStack { item_hash: h_wheat, count: 1u32, meta_id: 0u32 },
+        marrow.LootStack { item_hash: h_seeds, count: 2u32, meta_id: 0u32 },
+    ]
+    let log_drops: [marrow.LootStack; 1] = [
+        marrow.LootStack { item_hash: h_log, count: 1u32, meta_id: 0u32 },
+    ]
+    marrow.sim_set_roll_block_loot(s, st_w7, false, wheat_drops)
+    marrow.sim_set_roll_block_loot(s, st_log, false, log_drops)
+    marrow.sim_set_item_details_for(s, h_hoe, 0u32, ewe_tool_details(0u32, 10u32, marrow.ITEM_FLAG_TRANSFORMER_HOE))
+    marrow.sim_set_item_details_for(s, h_axe, 0u32, ewe_tool_details(1u32, 2u32, marrow.ITEM_FLAG_TRANSFORMER_AXE))
+
+    provide { marrow.SimHost(s) } { on_init() }
+    assert hv2_place(s, 8i32, 64i32, 8i32, "enderio:farming_station")
+    let h: u64 = hv2_read_box_handle(s)
+    match ehk_test_try_claim(h) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            bv.ext.farms[0u64].cap = CapacitorSlot.from_kind(.Basic)
+            bv.ext.farms[0u64].range = 1u8
+            bv.ext.farms[0u64].energy = 10_000i64
+            bv.ext.farms[0u64].tools[0u64] = storage.SlotStack.new(h_hoe, 1i32, 1i32, 0u32)
+            bv.ext.farms[0u64].tools[1u64] = storage.SlotStack.new(h_axe, 1i32, 1i32, 0u32)
+            bv.ext.farms[0u64].seeds[0u64] = storage.SlotStack.new(h_seeds, 4i32, 64i32, 0u32)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h, move bv)
+        },
+        _ => { assert false; return },
+    }
+    provide { marrow.SimHost(s) } {
+        marrow.WorldWrite.set_block(0i32, 7i32, 63i32, 7i32, st_dirt)
+    }
+
+    // 1. Unloaded chunk: dirt stays untilled.
+    ewe_tick_n(s, 2u32)
+    provide { marrow.SimHost(s) } {
+        assert marrow.WorldRead.get_block(0i32, 7i32, 63i32, 7i32) == st_dirt
+    }
+
+    // 2. Load chunk: tick 1 tills (7, 63, 7) (cursor 0 is (-1, -1)) and damages hoe.
+    marrow.sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    ewe_tick_n(s, 1u32)
+    provide { marrow.SimHost(s) } {
+        assert marrow.WorldRead.get_block(0i32, 7i32, 63i32, 7i32) == st_farm
+        assert marrow.WorldRead.get_block(0i32, 7i32, 64i32, 7i32) == 0u32
+    }
+    match ehk_test_try_claim(h) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.ext.farms[0u64].energy == 9_960i64
+            assert bv.ext.farms[0u64].tools[0u64].meta_id != 0u32
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    // 3. Next sweep plants wheat[age=0] at (7, 64, 7) and leaves immature crop alone.
+    ewe_tick_n(s, 6u32)
+    provide { marrow.SimHost(s) } {
+        assert marrow.WorldRead.get_block(0i32, 7i32, 64i32, 7i32) == st_w0
+    }
+    match ehk_test_try_claim(h) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.ext.farms[0u64].seeds[0u64].count == 3i32
+            assert bv.ext.farms[0u64].energy == 9_920i64
+            // Fill all 6 output slots with cobblestone to test zero-void gating.
+            let oi: u64 = 0u64
+            while oi < EHK_FARM_OUTPUTS {
+                bv.ext.farms[0u64].outputs[oi] = storage.SlotStack.new(h_cobble, 64i32, 64i32, 0u32)
+                oi += 1u64
+            }
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    // 4. Mature wheat is NOT broken while outputs are full.
+    provide { marrow.SimHost(s) } {
+        marrow.WorldWrite.set_block(0i32, 7i32, 64i32, 7i32, st_w7)
+    }
+    ewe_tick_n(s, 4u32)
+    provide { marrow.SimHost(s) } {
+        assert marrow.WorldRead.get_block(0i32, 7i32, 64i32, 7i32) == st_w7
+    }
+
+    // 5. Clear outputs: mature wheat is harvested, wheat goes to outputs, seeds replenish.
+    match ehk_test_try_claim(h) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let oi: u64 = 0u64
+            while oi < EHK_FARM_OUTPUTS {
+                bv.ext.farms[0u64].outputs[oi] = storage.SlotStack.empty()
+                oi += 1u64
+            }
+            bv.ext.farms[0u64].scan_cursor = 0u32
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h, move bv)
+        },
+        _ => { assert false; return },
+    }
+    ewe_tick_n(s, 1u32)
+    provide { marrow.SimHost(s) } {
+        assert marrow.WorldRead.get_block(0i32, 7i32, 64i32, 7i32) == 0u32
+    }
+    match ehk_test_try_claim(h) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.ext.farms[0u64].outputs[0u64].item_hash == h_wheat
+            assert bv.ext.farms[0u64].outputs[0u64].count == 1i32
+            assert bv.ext.farms[0u64].seeds[0u64].count == 5i32
+            // Point cursor at (9, 64, 9) -> dx=+1, dz=+1 -> index 8 in 3x3.
+            bv.ext.farms[0u64].scan_cursor = 8u32
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    // 6. 2-tall oak log trunk: harvests top log first, stores drop, and breaks the 1/2-durability axe.
+    provide { marrow.SimHost(s) } {
+        marrow.WorldWrite.set_block(0i32, 9i32, 64i32, 9i32, st_log)
+        marrow.WorldWrite.set_block(0i32, 9i32, 65i32, 9i32, st_log)
+    }
+    ewe_tick_n(s, 1u32)
+    provide { marrow.SimHost(s) } {
+        assert marrow.WorldRead.get_block(0i32, 9i32, 65i32, 9i32) == 0u32
+        assert marrow.WorldRead.get_block(0i32, 9i32, 64i32, 9i32) == st_log
+    }
+    match ehk_test_try_claim(h) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.ext.farms[0u64].outputs[1u64].item_hash == h_log
+            assert bv.ext.farms[0u64].outputs[1u64].count == 1i32
+            assert storage.SlotStack.is_empty(bv.ext.farms[0u64].tools[1u64])
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h, move bv)
+        },
+        _ => { assert false; return },
+    }
+    provide { marrow.SimHost(s) } { on_shutdown() }
+}

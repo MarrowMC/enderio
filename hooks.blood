@@ -260,8 +260,17 @@ priv const EHK_WCHARGER_RANGE_ANT_ADV: u8 = 64u8
 priv const EHK_MK_ENERGY_CAP: i64 = 50_000i64
 priv const EHK_MK_DEFAULT_RANGE: u8 = 4u8
 priv const EHK_MK_COOLDOWN_TICKS: u16 = 20u16
+priv const EHK_MK_FE_PER_HIT: i64 = 500i64
+priv const EHK_MK_DAMAGE: f32 = 4.0f32
+priv const EHK_MK_MAX_TARGETS_PER_PULSE: u32 = 8u32
+priv const EHK_FLUID_MACH_FE_COST: i64 = 100i64
+priv const EHK_FLUID_SCAN_STEPS: u32 = 4u32
+priv const EHK_DRAIN_MAX_DEPTH: i32 = 4i32
 priv const EHK_EFACE_DEFAULT_RANGE: u8 = 8u8
 priv const EHK_FARM_BASE_ENERGY_CAP: i64 = 100_000i64
+priv const EHK_FARM_FE_PER_ACTION: i64 = 40i64
+priv const EHK_FARM_SCAN_STEPS: u32 = 4u32
+priv const EHK_FARM_MAX_TREE_HEIGHT: i32 = 16i32
 priv const EHK_FARM_TOOLS: u64 = 2u64
 priv const EHK_FARM_SEEDS: u64 = 4u64
 priv const EHK_FARM_OUTPUTS: u64 = 6u64
@@ -8346,6 +8355,15 @@ priv fn ehk_ext_register_all_ports(ext: EhkExtMachines) needs { marrow.WorldWrit
         ehk_reg_unsided_ports(dp.dim, dp.x, dp.y, dp.z, marrow.PORT_ACCESS_INSERT, ext.farms[i].energy_cap, 0u8, 0i64, marrow.PORT_ACCESS_BOTH, 640i64)
         i += 1u64
     }
+    i = 0u64
+    while i < ext.detectors.len() {
+        let bd: EhkBlockDetector = ext.detectors[i]
+        if bd.power > 0u8 {
+            let dp: world_pool.DimPos = ext.detectors_pos.dense_pos[i]
+            ehk_emit_detector_redstone(dp.dim, dp.x, dp.y, dp.z, bd.facing, bd.power)
+        }
+        i += 1u64
+    }
 }
 
 priv fn ehk_ext_unregister_all_ports(ext: EhkExtMachines) needs { marrow.WorldWrite } {
@@ -8363,6 +8381,14 @@ priv fn ehk_ext_unregister_all_ports(ext: EhkExtMachines) needs { marrow.WorldWr
     while i < ext.mind_killers.len() { let dp: world_pool.DimPos = ext.mind_killers_pos.dense_pos[i]; ehk_unreg_unsided_ports(dp.dim, dp.x, dp.y, dp.z, true, false, false); i += 1u64 }
     i = 0u64
     while i < ext.farms.len() { let dp: world_pool.DimPos = ext.farms_pos.dense_pos[i]; ehk_unreg_unsided_ports(dp.dim, dp.x, dp.y, dp.z, true, false, true); i += 1u64 }
+    i = 0u64
+    while i < ext.detectors.len() {
+        if ext.detectors[i].power > 0u8 {
+            let dp: world_pool.DimPos = ext.detectors_pos.dense_pos[i]
+            marrow.WorldWrite.redstone_set_sided(dp.dim, dp.x, dp.y, dp.z, [0u8; 6], [0u8; 6])
+        }
+        i += 1u64
+    }
 }
 
 priv fn ehk_ext_reclaim_unsided_item(
@@ -8653,6 +8679,635 @@ priv fn ehk_ext_pull_neighbor_energy(mut box_val: EhkLiveBox) needs { marrow.Wor
     }
 }
 
+priv fn ehk_emit_detector_redstone(dim: i32, x: i32, y: i32, z: i32, facing: u8, power: u8) needs { marrow.WorldWrite } {
+    let p: u8 = if power > 15u8 { 15u8 } else { power }
+    let weak: [u8; 6] = [p; 6]
+    let strong: [u8; 6] = [0u8; 6]
+    if p > 0u8 && facing < FACE_COUNT {
+        let opp: u64 = (facing ^ 1u8).to_u64()
+        strong[opp] = p
+    }
+    marrow.WorldWrite.redstone_set_sided(dim, x, y, z, weak, strong)
+}
+
+priv fn ehk_known_fluid_ids() -> [u32; 13] {
+    [
+        ID_FLUID_WATER,
+        ID_FLUID_LAVA,
+        ID_FLUID_XP_JUICE,
+        ID_FLUID_NUTRIENT_DISTILLATION,
+        ID_FLUID_DEW_OF_THE_VOID,
+        ID_FLUID_VAPOR_OF_LEVITY,
+        ID_FLUID_HOOTCH,
+        ID_FLUID_ROCKET_FUEL,
+        ID_FLUID_FIRE_WATER,
+        ID_FLUID_LIQUID_SUNSHINE,
+        ID_FLUID_LIQUID_DARKNESS,
+        ID_FLUID_CLOUD_SEED,
+        ID_FLUID_CLOUD_SEED_CONCENTRATED,
+    ]
+}
+
+priv fn ehk_fluid_hash_to_store_key(fluid_hash: u64) -> u64 {
+    if fluid_hash == 0u64 {
+        return 0u64
+    }
+    let ids: [u32; 13] = ehk_known_fluid_ids()
+    let i: u64 = 0u64
+    while i < ids.len() {
+        if eio_fluid_canonical_from_id(ids[i]) is .Some(ck) {
+            if ck.id_hash == fluid_hash {
+                return eio_fluid_key(ids[i]).bits
+            }
+        }
+        i += 1u64
+    }
+    // Keep unknown third-party fluids as their full 64-bit hash so Niard can place them back.
+    fluid_hash
+}
+
+priv fn ehk_fluid_key_to_world_hash(fluid_key: u64) -> u64 {
+    if fluid_key == 0u64 {
+        return 0u64
+    }
+    let base: u64 = resource.key_base(resource.key_from_bits(fluid_key)).bits
+    let ids: [u32; 13] = ehk_known_fluid_ids()
+    let i: u64 = 0u64
+    while i < ids.len() {
+        let id: u32 = ids[i]
+        if eio_fluid_canonical_from_id(id) is .Some(ck) {
+            let ek: u64 = eio_fluid_key(id).bits
+            let rk: u64 = resource.key_new(.Fluid, id, 0u32).bits
+            if fluid_key == ck.id_hash || fluid_key == ek || base == ek || fluid_key == rk || base == rk {
+                return ck.id_hash
+            }
+        }
+        i += 1u64
+    }
+    fluid_key
+}
+
+priv fn ehk_bytes_eq_str(a: [u8], b: str) -> bool {
+    std.bytes.eq(a, b)
+}
+
+priv fn ehk_bytes_ends_with(a: [u8], suffix: str) -> bool {
+    let slen: u64 = suffix.len()
+    if a.len() < slen {
+        return false
+    }
+    std.bytes.eq(a[(a.len() - slen)..a.len()], suffix)
+}
+
+priv fn ehk_bytes_contains(a: [u8], needle: str) -> bool {
+    let nlen: u64 = needle.len()
+    if nlen == 0u64 {
+        return true
+    }
+    if a.len() < nlen {
+        return false
+    }
+    let lim: u64 = a.len() - nlen
+    let i: u64 = 0u64
+    while i <= lim {
+        if std.bytes.eq(a[i..(i + nlen)], needle) {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn ehk_parse_u32_ascii(b: [u8]) -> Option<u32> {
+    if b.len() == 0u64 || b.len() > 9u64 {
+        return .None
+    }
+    let acc: u32 = 0u32
+    let i: u64 = 0u64
+    while i < b.len() {
+        let c: u8 = b[i]
+        if c < 48u8 || c > 57u8 {
+            return .None
+        }
+        acc = acc * 10u32 + (c - 48u8).to_u32()
+        i += 1u64
+    }
+    .Some(acc)
+}
+
+priv fn ehk_state_base_len(name: [u8]) -> u64 {
+    let i: u64 = 0u64
+    while i < name.len() {
+        if name[i] == 91u8 {
+            return i
+        }
+        i += 1u64
+    }
+    name.len()
+}
+
+priv fn ehk_state_age(state_id: u32, full_name: [u8], base_len: u64) -> Option<u32> needs { marrow.WorldRead } {
+    if base_len + 2u64 < full_name.len() && full_name[base_len] == 91u8 {
+        let end: u64 = if full_name[full_name.len() - 1u64] == 93u8 { full_name.len() - 1u64 } else { full_name.len() }
+        let i: u64 = base_len + 1u64
+        while i < end {
+            let j: u64 = i
+            while j < end && full_name[j] != 44u8 {
+                j += 1u64
+            }
+            if j >= i + 5u64
+                && full_name[i] == 97u8
+                && full_name[i + 1u64] == 103u8
+                && full_name[i + 2u64] == 101u8
+                && full_name[i + 3u64] == 61u8
+            {
+                return ehk_parse_u32_ascii(full_name[(i + 4u64)..j])
+            }
+            i = j + 1u64
+        }
+    }
+    let abuf: [u8; 16] = [0u8; 16]
+    let an: i32 = marrow.WorldRead.block_state_prop(state_id, "age", mut abuf)
+    if an > 0i32 && an.to_u64() <= abuf.len() {
+        return ehk_parse_u32_ascii(abuf[0u64..an.to_u64()])
+    }
+    .None
+}
+
+priv fn ehk_crop_max_age(base: [u8]) -> Option<u32> {
+    if ehk_bytes_eq_str(base, "minecraft:wheat")
+        || ehk_bytes_eq_str(base, "minecraft:carrots")
+        || ehk_bytes_eq_str(base, "minecraft:potatoes")
+    {
+        return .Some(7u32)
+    }
+    if ehk_bytes_eq_str(base, "minecraft:beetroots")
+        || ehk_bytes_eq_str(base, "minecraft:nether_wart")
+        || ehk_bytes_eq_str(base, "minecraft:sweet_berry_bush")
+    {
+        return .Some(3u32)
+    }
+    if ehk_bytes_eq_str(base, "minecraft:cocoa")
+        || ehk_bytes_eq_str(base, "minecraft:torchflower_crop")
+    {
+        return .Some(2u32)
+    }
+    if ehk_bytes_eq_str(base, "minecraft:pitcher_crop") {
+        return .Some(4u32)
+    }
+    if ehk_bytes_eq_str(base, "minecraft:pumpkin")
+        || ehk_bytes_eq_str(base, "minecraft:melon")
+        || ehk_bytes_eq_str(base, "minecraft:torchflower")
+    {
+        return .Some(0u32)
+    }
+    .None
+}
+
+priv fn ehk_is_tall_crop(base: [u8]) -> bool {
+    ehk_bytes_eq_str(base, "minecraft:sugar_cane")
+        || ehk_bytes_eq_str(base, "minecraft:cactus")
+        || ehk_bytes_eq_str(base, "minecraft:bamboo")
+}
+
+priv fn ehk_is_log_block(base: [u8]) -> bool {
+    if ehk_bytes_contains(base, "stripped_") {
+        return false
+    }
+    ehk_bytes_ends_with(base, "_log") || ehk_bytes_ends_with(base, "_stem")
+}
+
+priv fn ehk_is_tillable_soil(base: [u8]) -> Option<str> {
+    if ehk_bytes_eq_str(base, "minecraft:dirt")
+        || ehk_bytes_eq_str(base, "minecraft:grass_block")
+        || ehk_bytes_eq_str(base, "minecraft:dirt_path")
+    {
+        return .Some("minecraft:farmland")
+    }
+    if ehk_bytes_eq_str(base, "minecraft:coarse_dirt") {
+        return .Some("minecraft:dirt")
+    }
+    .None
+}
+
+priv fn ehk_is_sapling_soil(base: [u8]) -> bool {
+    ehk_bytes_eq_str(base, "minecraft:dirt")
+        || ehk_bytes_eq_str(base, "minecraft:grass_block")
+        || ehk_bytes_eq_str(base, "minecraft:podzol")
+        || ehk_bytes_eq_str(base, "minecraft:coarse_dirt")
+        || ehk_bytes_eq_str(base, "minecraft:rooted_dirt")
+        || ehk_bytes_eq_str(base, "minecraft:moss_block")
+        || ehk_bytes_eq_str(base, "minecraft:mud")
+        || ehk_bytes_eq_str(base, "minecraft:farmland")
+}
+
+priv fn ehk_item_matches_id(item_hash: u64, id: str) -> bool {
+    let raw: u64 = content.id_hash_full(id)
+    if item_hash == raw {
+        return true
+    }
+    let packed: u64 = ehk_drop_hash(raw)
+    item_hash == packed || resource.key_base(resource.key_from_bits(item_hash)).bits == packed
+}
+
+/// Returns `(primary_state_name, fallback_state_name, soil_kind)` where
+/// `soil_kind`: `0` = farmland, `1` = soul sand, `2` = sapling soil.
+priv fn ehk_seed_plant_spec(item_hash: u64) -> Option<(str, str, u8)> {
+    if item_hash == 0u64 { return .None }
+    if ehk_item_matches_id(item_hash, "minecraft:wheat_seeds") { return .Some(("minecraft:wheat[age=0]", "minecraft:wheat", 0u8)) }
+    if ehk_item_matches_id(item_hash, "minecraft:carrot") { return .Some(("minecraft:carrots[age=0]", "minecraft:carrots", 0u8)) }
+    if ehk_item_matches_id(item_hash, "minecraft:potato") { return .Some(("minecraft:potatoes[age=0]", "minecraft:potatoes", 0u8)) }
+    if ehk_item_matches_id(item_hash, "minecraft:beetroot_seeds") { return .Some(("minecraft:beetroots[age=0]", "minecraft:beetroots", 0u8)) }
+    if ehk_item_matches_id(item_hash, "minecraft:melon_seeds") { return .Some(("minecraft:melon_stem[age=0]", "minecraft:melon_stem", 0u8)) }
+    if ehk_item_matches_id(item_hash, "minecraft:pumpkin_seeds") { return .Some(("minecraft:pumpkin_stem[age=0]", "minecraft:pumpkin_stem", 0u8)) }
+    if ehk_item_matches_id(item_hash, "minecraft:torchflower_seeds") { return .Some(("minecraft:torchflower_crop[age=0]", "minecraft:torchflower_crop", 0u8)) }
+    if ehk_item_matches_id(item_hash, "minecraft:nether_wart") { return .Some(("minecraft:nether_wart[age=0]", "minecraft:nether_wart", 1u8)) }
+    if ehk_item_matches_id(item_hash, "minecraft:oak_sapling") { return .Some(("minecraft:oak_sapling", "minecraft:oak_sapling", 2u8)) }
+    if ehk_item_matches_id(item_hash, "minecraft:spruce_sapling") { return .Some(("minecraft:spruce_sapling", "minecraft:spruce_sapling", 2u8)) }
+    if ehk_item_matches_id(item_hash, "minecraft:birch_sapling") { return .Some(("minecraft:birch_sapling", "minecraft:birch_sapling", 2u8)) }
+    if ehk_item_matches_id(item_hash, "minecraft:jungle_sapling") { return .Some(("minecraft:jungle_sapling", "minecraft:jungle_sapling", 2u8)) }
+    if ehk_item_matches_id(item_hash, "minecraft:acacia_sapling") { return .Some(("minecraft:acacia_sapling", "minecraft:acacia_sapling", 2u8)) }
+    if ehk_item_matches_id(item_hash, "minecraft:dark_oak_sapling") { return .Some(("minecraft:dark_oak_sapling", "minecraft:dark_oak_sapling", 2u8)) }
+    if ehk_item_matches_id(item_hash, "minecraft:cherry_sapling") { return .Some(("minecraft:cherry_sapling", "minecraft:cherry_sapling", 2u8)) }
+    if ehk_item_matches_id(item_hash, "minecraft:pale_oak_sapling") { return .Some(("minecraft:pale_oak_sapling", "minecraft:pale_oak_sapling", 2u8)) }
+    if ehk_item_matches_id(item_hash, "minecraft:mangrove_propagule") { return .Some(("minecraft:mangrove_propagule", "minecraft:mangrove_propagule", 2u8)) }
+    .None
+}
+
+priv fn ehk_farm_tool_known_raw(item_hash: u64, want_axe: bool) -> Option<u64> {
+    if want_axe {
+        let axes: [str; 8] = [
+            "minecraft:wooden_axe", "minecraft:stone_axe", "minecraft:copper_axe", "minecraft:iron_axe",
+            "minecraft:golden_axe", "minecraft:diamond_axe", "minecraft:netherite_axe", "enderio:dark_steel_axe",
+        ]
+        let i: u64 = 0u64
+        while i < axes.len() {
+            if ehk_item_matches_id(item_hash, axes[i]) { return .Some(content.id_hash_full(axes[i])) }
+            i += 1u64
+        }
+        return .None
+    }
+    let hoes: [str; 7] = [
+        "minecraft:wooden_hoe", "minecraft:stone_hoe", "minecraft:copper_hoe", "minecraft:iron_hoe",
+        "minecraft:golden_hoe", "minecraft:diamond_hoe", "minecraft:netherite_hoe",
+    ]
+    let i: u64 = 0u64
+    while i < hoes.len() {
+        if ehk_item_matches_id(item_hash, hoes[i]) { return .Some(content.id_hash_full(hoes[i])) }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn ehk_farm_find_tool(fm: EhkFarmingStation, want_axe: bool) -> Option<(u64, u64)> needs { marrow.WorldRead } {
+    let flag: u32 = if want_axe { marrow.ITEM_FLAG_TRANSFORMER_AXE } else { marrow.ITEM_FLAG_TRANSFORMER_HOE }
+    let ti: u64 = 0u64
+    while ti < EHK_FARM_TOOLS {
+        let stk: storage.SlotStack = fm.tools[ti]
+        if !storage.SlotStack.is_empty(stk) {
+            if ehk_farm_tool_known_raw(stk.item_hash, want_axe) is .Some(raw_h) {
+                return .Some((ti, raw_h))
+            }
+            if marrow.WorldRead.item_details_for(stk.item_hash, stk.meta_id) is .Some(det) {
+                if (det.flags & flag) != 0u32 {
+                    return .Some((ti, stk.item_hash))
+                }
+            }
+        }
+        ti += 1u64
+    }
+    .None
+}
+
+priv fn ehk_farm_damage_tool(
+    mut box_val: EhkLiveBox,
+    farm_idx: u64,
+    tool_slot: u64,
+    tool_raw_hash: u64,
+) needs { marrow.WorldRead, marrow.WorldWrite } {
+    let stk: storage.SlotStack = box_val.ext.farms[farm_idx].tools[tool_slot]
+    if storage.SlotStack.is_empty(stk) {
+        return
+    }
+    let det_opt: Option<marrow.ItemDetails> = marrow.WorldRead.item_details_for(tool_raw_hash, stk.meta_id)
+    let .Some(det) = det_opt else {
+        return
+    }
+    if det.max_damage == 0u32 || (det.flags & marrow.ITEM_FLAG_UNBREAKABLE) != 0u32 {
+        return
+    }
+    if det.damage >= det.max_damage || det.damage + 1u32 >= det.max_damage {
+        box_val.ext.farms[farm_idx].tools[tool_slot] = storage.SlotStack.empty()
+        return
+    }
+    let next_dmg: u32 = det.damage + 1u32
+    if next_dmg > std.i32.MAX.to_u32() {
+        return
+    }
+    let patch: component.ComponentPatch = component.ComponentPatch.new()
+    let payload: Vec<u8> = component.encode_i32_payload(next_dmg.to_i32())
+    component.ComponentPatch.set(mut patch, .Damage, payload.view_of())
+    let overlay: Vec<u8> = component.encode_patch(patch)
+    let merged: u32 = marrow.WorldWrite.component_merge(stk.meta_id, overlay.view_of())
+    if merged == EHK_META_ID_INVALID || merged == component.META_ID_EMPTY {
+        return
+    }
+    let final_meta: u32 = merged
+    if ehk_export_host_mcp1(merged) is .Some(raw_mcp1) {
+        if eio_intern_mcp1_patch(mut box_val.live.host.components, raw_mcp1.view_of()) is .Some(pinned) {
+            if ehk_mirror_component_tracked(box_val.live.host.components, mut box_val.mirrored_meta_ids, pinned) {
+                final_meta = pinned
+            } else {
+                ehk_release_if_unmirrored(mut box_val.live.host.components, box_val.mirrored_meta_ids.view_of(), pinned)
+            }
+        }
+    }
+    box_val.ext.farms[farm_idx].tools[tool_slot] = storage.SlotStack.new(stk.item_hash, stk.count, stk.max_stack, final_meta)
+}
+
+priv fn ehk_farm_try_fit_loot(
+    seeds_in: [storage.SlotStack; 4],
+    outs_in: [storage.SlotStack; 6],
+    loot: [marrow.LootStack],
+    loot_n: u64,
+) -> Option<([storage.SlotStack; 4], [storage.SlotStack; 6])> needs { marrow.WorldRead } {
+    let seeds: [storage.SlotStack; 4] = seeds_in
+    let outs: [storage.SlotStack; 6] = outs_in
+    let li: u64 = 0u64
+    while li < loot_n {
+        let ls: marrow.LootStack = loot[li]
+        li += 1u64
+        if ls.item_hash == 0u64 || ls.count == 0u32 {
+            continue
+        }
+        let max_s: i32 = match marrow.WorldRead.item_details_for(ls.item_hash, ls.meta_id) {
+            .Some(det) => if det.max_stack >= 1u32 && det.max_stack <= 99u32 { det.max_stack.to_i32() } else { 64i32 },
+            .None => 64i32,
+        }
+        let rem: i64 = ls.count.to_i64()
+        let packed_h: u64 = ehk_drop_hash(ls.item_hash)
+        // Top up existing matching seed slots first so the farm stays stocked.
+        let si: u64 = 0u64
+        while si < EHK_FARM_SEEDS && rem > 0i64 {
+            let cur: storage.SlotStack = seeds[si]
+            if !storage.SlotStack.is_empty(cur)
+                && cur.meta_id == ls.meta_id
+                && (cur.item_hash == ls.item_hash || cur.item_hash == packed_h)
+            {
+                let eff: i64 = storage.SlotStack.effective_max(cur).to_i64()
+                let cc: i64 = cur.count.to_i64()
+                if eff > cc {
+                    let add: i64 = ehk_min_i64(rem, eff - cc)
+                    seeds[si] = storage.SlotStack.new(cur.item_hash, (cc + add).to_i32(), eff.to_i32(), cur.meta_id)
+                    rem -= add
+                }
+            }
+            si += 1u64
+        }
+        // Merge into existing matching output slots.
+        let oi: u64 = 0u64
+        while oi < EHK_FARM_OUTPUTS && rem > 0i64 {
+            let cur: storage.SlotStack = outs[oi]
+            if !storage.SlotStack.is_empty(cur)
+                && cur.meta_id == ls.meta_id
+                && (cur.item_hash == ls.item_hash || cur.item_hash == packed_h)
+            {
+                let eff: i64 = storage.SlotStack.effective_max(cur).to_i64()
+                let cc: i64 = cur.count.to_i64()
+                if eff > cc {
+                    let add: i64 = ehk_min_i64(rem, eff - cc)
+                    outs[oi] = storage.SlotStack.new(cur.item_hash, (cc + add).to_i32(), eff.to_i32(), cur.meta_id)
+                    rem -= add
+                }
+            }
+            oi += 1u64
+        }
+        // Fill empty output slots.
+        oi = 0u64
+        while oi < EHK_FARM_OUTPUTS && rem > 0i64 {
+            if storage.SlotStack.is_empty(outs[oi]) {
+                let add: i64 = ehk_min_i64(rem, max_s.to_i64())
+                outs[oi] = storage.SlotStack.new(ls.item_hash, add.to_i32(), max_s, ls.meta_id)
+                rem -= add
+            }
+            oi += 1u64
+        }
+        if rem > 0i64 {
+            return .None
+        }
+    }
+    .Some((seeds, outs))
+}
+
+priv fn ehk_farm_harvest_block(
+    mut box_val: EhkLiveBox,
+    farm_idx: u64,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    state_id: u32,
+    tool_slot: u64,
+    tool_raw_hash: u64,
+) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    let tool_meta: u32 = box_val.ext.farms[farm_idx].tools[tool_slot].meta_id
+    let loot: [marrow.LootStack; 16] = [marrow.loot_stack_empty(); 16]
+    let ln_u32: u32 = marrow.WorldWrite.roll_block_loot(dim, x, y, z, state_id, 0u32, tool_raw_hash, tool_meta, 0u32, mut loot)
+    let ln: u64 = if ln_u32.to_u64() < loot.len() { ln_u32.to_u64() } else { loot.len() }
+    let .Some((next_seeds, next_outs)) = ehk_farm_try_fit_loot(
+        box_val.ext.farms[farm_idx].seeds,
+        box_val.ext.farms[farm_idx].outputs,
+        loot,
+        ln,
+    ) else {
+        return false
+    }
+    let flags: u32 = marrow.SET_BLOCK_UPDATE_NEIGHBORS | marrow.SET_BLOCK_UPDATE_CLIENTS | marrow.SET_BLOCK_SUPPRESS_DROPS
+    if !marrow.WorldWrite.set_block_flags(dim, x, y, z, 0u32, flags) {
+        return false
+    }
+    box_val.ext.farms[farm_idx].seeds = next_seeds
+    box_val.ext.farms[farm_idx].outputs = next_outs
+    box_val.ext.farms[farm_idx].energy -= EHK_FARM_FE_PER_ACTION
+    ehk_farm_damage_tool(mut box_val, farm_idx, tool_slot, tool_raw_hash)
+    true
+}
+
+priv fn ehk_farm_pick_seed_slot(fm: EhkFarmingStation, dx: i32, dz: i32) -> Option<(u64, str, str, u8)> {
+    let q: u64 = (if dx >= 0i32 { 1u64 } else { 0u64 }) + (if dz >= 0i32 { 2u64 } else { 0u64 })
+    let k: u64 = 0u64
+    while k < EHK_FARM_SEEDS {
+        let si: u64 = (q + k) % EHK_FARM_SEEDS
+        let stk: storage.SlotStack = fm.seeds[si]
+        if !storage.SlotStack.is_empty(stk) {
+            if ehk_seed_plant_spec(stk.item_hash) is .Some((p0, p1, sk)) {
+                return .Some((si, p0, p1, sk))
+            }
+        }
+        k += 1u64
+    }
+    .None
+}
+
+priv fn ehk_farm_step_cell(
+    mut box_val: EhkLiveBox,
+    farm_idx: u64,
+    dim: i32,
+    tx: i32,
+    ty: i32,
+    tz: i32,
+    dx: i32,
+    dz: i32,
+) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    if dx == 0i32 && dz == 0i32 {
+        return false
+    }
+    if !marrow.WorldRead.is_loaded(dim, tx >> 4i32, tz >> 4i32) {
+        return false
+    }
+    let st_id: u32 = marrow.WorldRead.get_block(dim, tx, ty, tz)
+    let nbuf: [u8; 256] = [0u8; 256]
+    if st_id != 0u32 {
+        let nl: i64 = marrow.WorldRead.block_state_name(st_id, mut nbuf)
+        if nl <= 0i64 || nl.to_u64() > nbuf.len() {
+            return false
+        }
+        let full: [u8] = nbuf[0u64..nl.to_u64()]
+        let blen: u64 = ehk_state_base_len(full)
+        let base: [u8] = full[0u64..blen]
+        if ehk_crop_max_age(base) is .Some(max_age) {
+            let mature: bool = if max_age == 0u32 {
+                true
+            } else {
+                match ehk_state_age(st_id, full, blen) {
+                    .Some(age) => age >= max_age,
+                    .None => false,
+                }
+            }
+            if mature {
+                if ehk_farm_find_tool(box_val.ext.farms[farm_idx], false) is .Some((ts, th)) {
+                    return ehk_farm_harvest_block(mut box_val, farm_idx, dim, tx, ty, tz, st_id, ts, th)
+                }
+            }
+            return false
+        }
+        if ehk_is_tall_crop(base) {
+            let .Some((ts, th)) = ehk_farm_find_tool(box_val.ext.farms[farm_idx], false) else {
+                return false
+            }
+            let top_y: i32 = ty
+            let top_st: u32 = 0u32
+            let step: i32 = 1i32
+            while step < EHK_FARM_MAX_TREE_HEIGHT && ty <= std.i32.MAX - step {
+                let cy: i32 = ty + step
+                let cs: u32 = marrow.WorldRead.get_block(dim, tx, cy, tz)
+                if cs == 0u32 { break }
+                let cbuf: [u8; 256] = [0u8; 256]
+                let cl: i64 = marrow.WorldRead.block_state_name(cs, mut cbuf)
+                if cl <= 0i64 || cl.to_u64() > cbuf.len() { break }
+                let cfull: [u8] = cbuf[0u64..cl.to_u64()]
+                let cbase: [u8] = cfull[0u64..ehk_state_base_len(cfull)]
+                if !std.bytes.eq(cbase, base) { break }
+                top_y = cy
+                top_st = cs
+                step += 1i32
+            }
+            if top_y > ty && top_st != 0u32 {
+                return ehk_farm_harvest_block(mut box_val, farm_idx, dim, tx, top_y, tz, top_st, ts, th)
+            }
+            return false
+        }
+        if ehk_is_log_block(base) {
+            let .Some((ts, th)) = ehk_farm_find_tool(box_val.ext.farms[farm_idx], true) else {
+                return false
+            }
+            let top_y: i32 = ty
+            let top_st: u32 = st_id
+            let step: i32 = 1i32
+            while step < EHK_FARM_MAX_TREE_HEIGHT && ty <= std.i32.MAX - step {
+                let cy: i32 = ty + step
+                let cs: u32 = marrow.WorldRead.get_block(dim, tx, cy, tz)
+                if cs == 0u32 { break }
+                let cbuf: [u8; 256] = [0u8; 256]
+                let cl: i64 = marrow.WorldRead.block_state_name(cs, mut cbuf)
+                if cl <= 0i64 || cl.to_u64() > cbuf.len() { break }
+                let cfull: [u8] = cbuf[0u64..cl.to_u64()]
+                let cbase: [u8] = cfull[0u64..ehk_state_base_len(cfull)]
+                if !ehk_is_log_block(cbase) { break }
+                top_y = cy
+                top_st = cs
+                step += 1i32
+            }
+            return ehk_farm_harvest_block(mut box_val, farm_idx, dim, tx, top_y, tz, top_st, ts, th)
+        }
+        return false
+    }
+
+    // Air at (tx, ty, tz): till soil or plant a seed/sapling when soil below matches.
+    if ty == std.i32.MIN {
+        return false
+    }
+    let .Some((seed_slot, plant_primary, plant_fallback, soil_kind)) =
+        ehk_farm_pick_seed_slot(box_val.ext.farms[farm_idx], dx, dz)
+    else {
+        return false
+    }
+    let soil_id: u32 = marrow.WorldRead.get_block(dim, tx, ty - 1i32, tz)
+    if soil_id == 0u32 {
+        return false
+    }
+    let sl: i64 = marrow.WorldRead.block_state_name(soil_id, mut nbuf)
+    if sl <= 0i64 || sl.to_u64() > nbuf.len() {
+        return false
+    }
+    let sfull: [u8] = nbuf[0u64..sl.to_u64()]
+    let sbase: [u8] = sfull[0u64..ehk_state_base_len(sfull)]
+    let soil_ok: bool = if soil_kind == 0u8 {
+        ehk_bytes_eq_str(sbase, "minecraft:farmland")
+    } else if soil_kind == 1u8 {
+        ehk_bytes_eq_str(sbase, "minecraft:soul_sand")
+    } else {
+        ehk_is_sapling_soil(sbase)
+    }
+    if !soil_ok {
+        if soil_kind == 0u8 {
+            if ehk_is_tillable_soil(sbase) is .Some(tilled_name) {
+                if ehk_farm_find_tool(box_val.ext.farms[farm_idx], false) is .Some((ts, th)) {
+                    if marrow.WorldRead.block_state_id(tilled_name) is .Some(tilled_id) {
+                        let flags: u32 = marrow.SET_BLOCK_UPDATE_NEIGHBORS | marrow.SET_BLOCK_UPDATE_CLIENTS
+                        if marrow.WorldWrite.set_block_flags(dim, tx, ty - 1i32, tz, tilled_id, flags) {
+                            box_val.ext.farms[farm_idx].energy -= EHK_FARM_FE_PER_ACTION
+                            ehk_farm_damage_tool(mut box_val, farm_idx, ts, th)
+                            return true
+                        }
+                    }
+                }
+            }
+        }
+        return false
+    }
+    let plant_id_opt: Option<u32> = match marrow.WorldRead.block_state_id(plant_primary) {
+        .Some(id) => .Some(id),
+        .None => marrow.WorldRead.block_state_id(plant_fallback),
+    }
+    let .Some(plant_id) = plant_id_opt else {
+        return false
+    }
+    let flags: u32 = marrow.SET_BLOCK_UPDATE_NEIGHBORS | marrow.SET_BLOCK_UPDATE_CLIENTS
+    if !marrow.WorldWrite.set_block_flags(dim, tx, ty, tz, plant_id, flags) {
+        return false
+    }
+    let cur_s: storage.SlotStack = box_val.ext.farms[farm_idx].seeds[seed_slot]
+    let next_c: i32 = cur_s.count - 1i32
+    box_val.ext.farms[farm_idx].seeds[seed_slot] = if next_c > 0i32 {
+        storage.SlotStack.new(cur_s.item_hash, next_c, cur_s.max_stack, cur_s.meta_id)
+    } else {
+        storage.SlotStack.empty()
+    }
+    box_val.ext.farms[farm_idx].energy -= EHK_FARM_FE_PER_ACTION
+    true
+}
+
 priv fn ehk_ext_tick_all(mut box_val: EhkLiveBox) needs { marrow.WorldRead, marrow.WorldWrite } {
     if ehk_ext_machines_count(box_val.ext) == 0u64 {
         return
@@ -8746,20 +9401,69 @@ priv fn ehk_ext_tick_all(mut box_val: EhkLiveBox) needs { marrow.WorldRead, marr
         i += 1u64
     }
 
-    // 3. Drains: advance scan cursor when powered and push stored fluid to neighbors.
+    // 3. Drains: pick up fluid source blocks beneath the machine in loaded chunks and push to neighbors.
     i = 0u64
     while i < box_val.ext.drains.len() {
         let dp: world_pool.DimPos = box_val.ext.drains_pos.dense_pos[i]
         let d: EhkFluidMachine = box_val.ext.drains[i]
         let pwr: bool = marrow.WorldRead.redstone_get(dp.dim, dp.x, dp.y, dp.z) > 0u8
-        if ehk_rs4_allows(d.rs_mode, pwr) && d.cap.kind != .None && d.energy >= 100i64 {
+        let free_mb: i64 = resource.sat_sub_i64(d.fluid_cap, d.fluid_amt)
+        if ehk_rs4_allows(d.rs_mode, pwr)
+            && d.cap.kind != .None
+            && d.energy >= EHK_FLUID_MACH_FE_COST
+            && free_mb > 0i64
+            && dp.y > std.i32.MIN
+            && marrow.WorldRead.is_loaded(dp.dim, dp.x >> 4i32, dp.z >> 4i32)
+        {
             let span: i32 = (d.range.to_i32() * 2i32) + 1i32
             let area: u32 = (span * span).to_u32()
+            let steps: u32 = if area < EHK_FLUID_SCAN_STEPS { area } else { EHK_FLUID_SCAN_STEPS }
             let cur: u32 = d.scan_cursor % area
-            let dx: i32 = (cur % span.to_u32()).to_i32() - d.range.to_i32()
-            let dz: i32 = (cur / span.to_u32()).to_i32() - d.range.to_i32()
-            let _: u32 = marrow.WorldRead.get_block(dp.dim, dp.x + dx, dp.y - 1i32, dp.z + dz)
-            box_val.ext.drains[i].scan_cursor = (cur + 1u32) % area
+            let s_i: u32 = 0u32
+            let picked: bool = false
+            while s_i < steps && !picked {
+                let dx: i32 = (cur % span.to_u32()).to_i32() - d.range.to_i32()
+                let dz: i32 = (cur / span.to_u32()).to_i32() - d.range.to_i32()
+                let tx: i32 = dp.x + dx
+                let tz: i32 = dp.z + dz
+                cur = (cur + 1u32) % area
+                s_i += 1u32
+                if !marrow.WorldRead.is_loaded(dp.dim, tx >> 4i32, tz >> 4i32) {
+                    continue
+                }
+                let depth: i32 = 1i32
+                while depth <= EHK_DRAIN_MAX_DEPTH && dp.y >= std.i32.MIN + depth {
+                    let ty: i32 = dp.y - depth
+                    let bst: u32 = marrow.WorldRead.get_block(dp.dim, tx, ty, tz)
+                    if bst == 0u32 {
+                        depth += 1i32
+                        continue
+                    }
+                    if marrow.WorldWrite.fluid_pickup_block(dp.dim, tx, ty, tz, true) is .Some(sim) {
+                        if sim.fluid_hash != 0u64 && sim.amount_mb > 0u32 && sim.amount_mb.to_i64() <= free_mb {
+                            let store_key: u64 = ehk_fluid_hash_to_store_key(sim.fluid_hash)
+                            let compat: bool = d.fluid_amt <= 0i64
+                                || d.fluid_key == 0u64
+                                || d.fluid_key == store_key
+                                || d.fluid_key == sim.fluid_hash
+                            if compat {
+                                if marrow.WorldWrite.fluid_pickup_block(dp.dim, tx, ty, tz, false) is .Some(got) {
+                                    if got.fluid_hash != 0u64 && got.amount_mb > 0u32 {
+                                        let next_k: u64 = if d.fluid_amt > 0i64 && d.fluid_key != 0u64 { d.fluid_key } else { ehk_fluid_hash_to_store_key(got.fluid_hash) }
+                                        let add_mb: i64 = ehk_min_i64(got.amount_mb.to_i64(), free_mb)
+                                        box_val.ext.drains[i].fluid_key = next_k
+                                        box_val.ext.drains[i].fluid_amt = d.fluid_amt + add_mb
+                                        box_val.ext.drains[i].energy = d.energy - EHK_FLUID_MACH_FE_COST
+                                        picked = true
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    break
+                }
+            }
+            box_val.ext.drains[i].scan_cursor = cur
         }
         if box_val.ext.drains[i].fluid_key != 0u64 && box_val.ext.drains[i].fluid_amt > 0i64 {
             let rem_f: i64 = box_val.ext.drains[i].fluid_amt
@@ -8772,21 +9476,52 @@ priv fn ehk_ext_tick_all(mut box_val: EhkLiveBox) needs { marrow.WorldRead, marr
         i += 1u64
     }
 
-    // 4. Niards: advance scan cursor when powered and fluid is available (in-world fluid placement
-    // awaits canonical fluid block state IDs in SDK v2).
+    // 4. Niards: place fluid source blocks beneath the machine in loaded chunks.
     i = 0u64
     while i < box_val.ext.niards.len() {
         let dp: world_pool.DimPos = box_val.ext.niards_pos.dense_pos[i]
         let d: EhkFluidMachine = box_val.ext.niards[i]
         let pwr: bool = marrow.WorldRead.redstone_get(dp.dim, dp.x, dp.y, dp.z) > 0u8
-        if ehk_rs4_allows(d.rs_mode, pwr) && d.cap.kind != .None && d.energy >= 100i64 && d.fluid_amt >= BUCKET_VOLUME_MB {
+        let fhash: u64 = ehk_fluid_key_to_world_hash(d.fluid_key)
+        if ehk_rs4_allows(d.rs_mode, pwr)
+            && d.cap.kind != .None
+            && d.energy >= EHK_FLUID_MACH_FE_COST
+            && d.fluid_amt >= BUCKET_VOLUME_MB
+            && fhash != 0u64
+            && dp.y > std.i32.MIN
+            && marrow.WorldRead.is_loaded(dp.dim, dp.x >> 4i32, dp.z >> 4i32)
+        {
             let span: i32 = (d.range.to_i32() * 2i32) + 1i32
             let area: u32 = (span * span).to_u32()
+            let steps: u32 = if area < EHK_FLUID_SCAN_STEPS { area } else { EHK_FLUID_SCAN_STEPS }
             let cur: u32 = d.scan_cursor % area
-            let dx: i32 = (cur % span.to_u32()).to_i32() - d.range.to_i32()
-            let dz: i32 = (cur / span.to_u32()).to_i32() - d.range.to_i32()
-            let _: u32 = marrow.WorldRead.get_block(dp.dim, dp.x + dx, dp.y - 1i32, dp.z + dz)
-            box_val.ext.niards[i].scan_cursor = (cur + 1u32) % area
+            let s_i: u32 = 0u32
+            while s_i < steps {
+                let dx: i32 = (cur % span.to_u32()).to_i32() - d.range.to_i32()
+                let dz: i32 = (cur / span.to_u32()).to_i32() - d.range.to_i32()
+                let tx: i32 = dp.x + dx
+                let ty: i32 = dp.y - 1i32
+                let tz: i32 = dp.z + dz
+                cur = (cur + 1u32) % area
+                s_i += 1u32
+                if !marrow.WorldRead.is_loaded(dp.dim, tx >> 4i32, tz >> 4i32) {
+                    continue
+                }
+                let rc: u8 = marrow.WorldWrite.fluid_place_block(dp.dim, tx, ty, tz, fhash, 0u32)
+                if rc == marrow.FLUID_PLACE_PLACED
+                    || rc == marrow.FLUID_PLACE_WATERLOGGED
+                    || rc == marrow.FLUID_PLACE_EVAPORATED
+                {
+                    let rem_mb: i64 = d.fluid_amt - BUCKET_VOLUME_MB
+                    box_val.ext.niards[i].fluid_amt = rem_mb
+                    if rem_mb <= 0i64 {
+                        box_val.ext.niards[i].fluid_key = 0u64
+                    }
+                    box_val.ext.niards[i].energy = d.energy - EHK_FLUID_MACH_FE_COST
+                    break
+                }
+            }
+            box_val.ext.niards[i].scan_cursor = cur
         }
         i += 1u64
     }
@@ -8884,69 +9619,127 @@ priv fn ehk_ext_tick_all(mut box_val: EhkLiveBox) needs { marrow.WorldRead, marr
         }
     }
 
-    // 6. Block Detectors: sample faced block state and update 0/15 output state.
+    // 6. Block Detectors: sample faced block state in loaded chunks and emit 0/15 sided redstone.
     i = 0u64
     while i < box_val.ext.detectors.len() {
         let dp: world_pool.DimPos = box_val.ext.detectors_pos.dense_pos[i]
-        let bd: EhkBlockDetector = box_val.ext.detectors[i]
-        let seen: u32 = match world_pool.DimPos.offset(dp, bd.facing) {
-            .Some(np) => marrow.WorldRead.get_block(np.dim, np.x, np.y, np.z),
-            .None => 0u32,
-        }
-        let matched: bool = if bd.target_state == 0u32 { seen != 0u32 } else { seen == bd.target_state }
-        let out_on: bool = if bd.inverted { !matched } else { matched }
-        let next_pwr: u8 = if out_on { 15u8 } else { 0u8 }
-        box_val.ext.detectors[i].last_seen = seen
-        box_val.ext.detectors[i].detected = out_on
-        if next_pwr != bd.power {
-            box_val.ext.detectors[i].power = next_pwr
-            marrow.WorldWrite.mark_section_dirty(dp.dim, dp.x >> 4i32, dp.y >> 4i32, dp.z >> 4i32)
+        if marrow.WorldRead.is_loaded(dp.dim, dp.x >> 4i32, dp.z >> 4i32) {
+            let bd: EhkBlockDetector = box_val.ext.detectors[i]
+            let seen_opt: Option<u32> = match world_pool.DimPos.offset(dp, bd.facing) {
+                .Some(np) => if marrow.WorldRead.is_loaded(np.dim, np.x >> 4i32, np.z >> 4i32) {
+                    .Some(marrow.WorldRead.get_block(np.dim, np.x, np.y, np.z))
+                } else {
+                    .None
+                },
+                .None => .Some(0u32),
+            }
+            if seen_opt is .Some(seen) {
+                let matched: bool = if bd.target_state == 0u32 { seen != 0u32 } else { seen == bd.target_state }
+                let out_on: bool = if bd.inverted { !matched } else { matched }
+                let next_pwr: u8 = if out_on { 15u8 } else { 0u8 }
+                box_val.ext.detectors[i].last_seen = seen
+                box_val.ext.detectors[i].detected = out_on
+                if next_pwr != bd.power {
+                    box_val.ext.detectors[i].power = next_pwr
+                    ehk_emit_detector_redstone(dp.dim, dp.x, dp.y, dp.z, bd.facing, next_pwr)
+                    marrow.WorldWrite.mark_section_dirty(dp.dim, dp.x >> 4i32, dp.y >> 4i32, dp.z >> 4i32)
+                }
+            }
         }
         i += 1u64
     }
 
-    // 7. Mind Killers: scan nearby entities when powered (defers damage until SDK v2 exposes
-    // entity-type / player-exclusion filtering).
+    // 7. Mind Killers: damage nearby living hostile non-player entities when powered.
+    let mk_dmg_type: u64 = content.id_hash_full("minecraft:magic")
+    let mk_player_hash: u64 = content.id_hash_full("minecraft:player")
     i = 0u64
     while i < box_val.ext.mind_killers.len() {
         let dp: world_pool.DimPos = box_val.ext.mind_killers_pos.dense_pos[i]
-        let mk: EhkMindKiller = box_val.ext.mind_killers[i]
-        let pwr: bool = marrow.WorldRead.redstone_get(dp.dim, dp.x, dp.y, dp.z) > 0u8
-        if ehk_rs4_allows(mk.rs_mode, pwr) && mk.energy >= 500i64 {
-            if mk.cooldown > 0u16 {
-                box_val.ext.mind_killers[i].cooldown = mk.cooldown - 1u16
+        if marrow.WorldRead.is_loaded(dp.dim, dp.x >> 4i32, dp.z >> 4i32) {
+            let mk: EhkMindKiller = box_val.ext.mind_killers[i]
+            let pwr: bool = marrow.WorldRead.redstone_get(dp.dim, dp.x, dp.y, dp.z) > 0u8
+            if ehk_rs4_allows(mk.rs_mode, pwr) && mk.energy >= EHK_MK_FE_PER_HIT {
+                if mk.cooldown > 0u16 {
+                    box_val.ext.mind_killers[i].cooldown = mk.cooldown - 1u16
+                } else {
+                    let rf: f64 = mk.range.to_f64()
+                    let min_p: marrow.Vec3d = marrow.Vec3d { x: dp.x.to_f64() - rf, y: dp.y.to_f64() - rf, z: dp.z.to_f64() - rf }
+                    let max_p: marrow.Vec3d = marrow.Vec3d { x: dp.x.to_f64() + 1.0f64 + rf, y: dp.y.to_f64() + 1.0f64 + rf, z: dp.z.to_f64() + 1.0f64 + rf }
+                    let qbuf: [ai.EntityId; 16] = [ai.ENTITY_NULL; 16]
+                    let qn: u32 = marrow.WorldRead.entity_query_box(dp.dim, min_p, max_p, mut qbuf)
+                    let qlim: u64 = if qn.to_u64() < qbuf.len() { qn.to_u64() } else { qbuf.len() }
+                    let excl: u32 = marrow.ENTITY_FLAG_PLAYER | marrow.ENTITY_FLAG_DEAD | marrow.ENTITY_FLAG_SPECTATOR | marrow.ENTITY_FLAG_TAMED
+                    let req: u32 = marrow.ENTITY_FLAG_LIVING | marrow.ENTITY_FLAG_HOSTILE
+                    let valid_targets: u32 = 0u32
+                    let hits: u32 = 0u32
+                    let rem_fe: i64 = mk.energy
+                    let qi: u64 = 0u64
+                    while qi < qlim {
+                        let eid: ai.EntityId = qbuf[qi]
+                        qi += 1u64
+                        if eid.bits == 0u64 || marrow.entity_player_id(eid).is_some() {
+                            continue
+                        }
+                        let .Some(info) = marrow.WorldRead.entity_get(eid) else {
+                            continue
+                        }
+                        if (info.flags & req) != req || (info.flags & excl) != 0u32 {
+                            continue
+                        }
+                        if marrow.WorldRead.entity_details(eid) is .Some(det) {
+                            if det.health <= 0.0f32 || det.type_hash == mk_player_hash {
+                                continue
+                            }
+                        }
+                        valid_targets += 1u32
+                        if hits < EHK_MK_MAX_TARGETS_PER_PULSE && rem_fe >= EHK_MK_FE_PER_HIT {
+                            if marrow.WorldWrite.apply_damage_ex(eid, mk_dmg_type, EHK_MK_DAMAGE, ai.ENTITY_NULL, marrow.DMG_EX_AS_PLAYER, 0u8) {
+                                rem_fe -= EHK_MK_FE_PER_HIT
+                                hits += 1u32
+                            }
+                        }
+                    }
+                    box_val.ext.mind_killers[i].energy = rem_fe
+                    box_val.ext.mind_killers[i].targets_in_range = valid_targets
+                    box_val.ext.mind_killers[i].active = hits > 0u32
+                    box_val.ext.mind_killers[i].cooldown = EHK_MK_COOLDOWN_TICKS
+                }
             } else {
-                let rf: f64 = mk.range.to_f64()
-                let min_p: marrow.Vec3d = marrow.Vec3d { x: dp.x.to_f64() - rf, y: dp.y.to_f64() - rf, z: dp.z.to_f64() - rf }
-                let max_p: marrow.Vec3d = marrow.Vec3d { x: dp.x.to_f64() + 1.0f64 + rf, y: dp.y.to_f64() + 1.0f64 + rf, z: dp.z.to_f64() + 1.0f64 + rf }
-                let qbuf: [ai.EntityId; 16] = [ai.ENTITY_NULL; 16]
-                let qn: u32 = marrow.WorldRead.entity_query_box(dp.dim, min_p, max_p, mut qbuf)
-                box_val.ext.mind_killers[i].targets_in_range = qn
-                box_val.ext.mind_killers[i].active = qn > 0u32
-                box_val.ext.mind_killers[i].cooldown = EHK_MK_COOLDOWN_TICKS
+                box_val.ext.mind_killers[i].active = false
+                box_val.ext.mind_killers[i].targets_in_range = 0u32
             }
-        } else {
-            box_val.ext.mind_killers[i].active = false
-            box_val.ext.mind_killers[i].targets_in_range = 0u32
         }
         i += 1u64
     }
 
-    // 8. Farming Stations: advance scan cursor when powered and eject buffered outputs.
+    // 8. Farming Stations: till, plant, harvest mature crops, and cut tree trunks in loaded chunks.
     i = 0u64
     while i < box_val.ext.farms.len() {
         let dp: world_pool.DimPos = box_val.ext.farms_pos.dense_pos[i]
         let fm: EhkFarmingStation = box_val.ext.farms[i]
         let pwr: bool = marrow.WorldRead.redstone_get(dp.dim, dp.x, dp.y, dp.z) > 0u8
-        if ehk_rs4_allows(fm.rs_mode, pwr) && fm.cap.kind != .None && fm.energy >= 40i64 {
+        if ehk_rs4_allows(fm.rs_mode, pwr)
+            && fm.cap.kind != .None
+            && fm.energy >= EHK_FARM_FE_PER_ACTION
+            && marrow.WorldRead.is_loaded(dp.dim, dp.x >> 4i32, dp.z >> 4i32)
+        {
             let span: i32 = (fm.range.to_i32() * 2i32) + 1i32
             let area: u32 = (span * span).to_u32()
+            let steps: u32 = if area < EHK_FARM_SCAN_STEPS { area } else { EHK_FARM_SCAN_STEPS }
             let cur: u32 = fm.scan_cursor % area
-            let dx: i32 = (cur % span.to_u32()).to_i32() - fm.range.to_i32()
-            let dz: i32 = (cur / span.to_u32()).to_i32() - fm.range.to_i32()
-            let _: u32 = marrow.WorldRead.get_block(dp.dim, dp.x + dx, dp.y, dp.z + dz)
-            box_val.ext.farms[i].scan_cursor = (cur + 1u32) % area
-            box_val.ext.farms[i].active = true
+            let s_i: u32 = 0u32
+            let acted: bool = false
+            while s_i < steps && !acted {
+                let dx: i32 = (cur % span.to_u32()).to_i32() - fm.range.to_i32()
+                let dz: i32 = (cur / span.to_u32()).to_i32() - fm.range.to_i32()
+                cur = (cur + 1u32) % area
+                s_i += 1u32
+                if ehk_farm_step_cell(mut box_val, i, dp.dim, dp.x + dx, dp.y, dp.z + dz, dx, dz) {
+                    acted = true
+                }
+            }
+            box_val.ext.farms[i].scan_cursor = cur
+            box_val.ext.farms[i].active = acted
         } else {
             box_val.ext.farms[i].active = false
         }
@@ -9233,6 +10026,7 @@ priv fn ehk_ext_break(mut box_val: EhkLiveBox, dim: i32, x: i32, y: i32, z: i32,
         broke = true
     }
     if ehk_wp_dense_at(box_val.ext.detectors_pos, dim, x, y, z) is .Some(_) {
+        marrow.WorldWrite.redstone_set_sided(dim, x, y, z, [0u8; 6], [0u8; 6])
         if !creative && !from_live {
             let _: bool = ehk_drop_stack_queued(mut box_val, dim, x, y, z, ehk_drop_hash(content.id_hash_full("enderio:block_detector")), 1i64)
         }

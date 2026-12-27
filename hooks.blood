@@ -2008,6 +2008,10 @@ priv struct EhkLiveBox {
     /// Blocks `(pid, dim, x, y, z)` modified by GUI slot clicks while `pid` has unflushed debits,
     /// used to roll back unpaid inserts if `pid` disconnects while the command ring is full.
     priv pending_debit_targets: Vec<(u32, i32, i32, i32, i32)>
+    /// Cached `xxh64("ns:path", 0) -> "ns:path"` entity type registry names.
+    priv entity_type_names: Map<u64, str>
+    /// Cached `canonical_fold_id28(hash) -> hash` lookup for reloaded `PoweredSpawner` bindings.
+    priv entity_type_by_id28: Map<u32, u64>
 }
 
 priv enum EhkLiveClaim {
@@ -2135,6 +2139,8 @@ priv fn ehk_fresh_box(gen: u64) -> EhkLiveBox {
         pending_meta_remap: Map.new<u32, u32>()
         defer_world_drops: false
         pending_debit_targets: Vec.new<(u32, i32, i32, i32, i32)>()
+        entity_type_names: Map.new<u64, str>()
+        entity_type_by_id28: Map.new<u32, u64>()
     }
 }
 
@@ -15715,6 +15721,7 @@ priv fn ehk_on_init_body(mut box_val: EhkLiveBox, prev_keys: u8, yeta_mask: u8) 
     box_val.input_loaded = true
     eio_enable_8212_rates(mut box_val.live.state)
     ehk_hydrate_clot_content(mut box_val)
+    ehk_hydrate_entity_registry(mut box_val)
     ehk_hydrate_clot_recipes(mut box_val)
 }
 
@@ -16174,6 +16181,7 @@ priv fn ehk_on_server_tick_body(mut box_val: EhkLiveBox, host_tick: u64) -> u64 
     }
     eio_enable_8212_rates(mut box_val.live.state)
     eol_sync_obelisk_activation(mut box_val)
+    ehk_sync_live_spawners_pre_tick(mut box_val)
     let empty_keys: [u64; 0] = []
     let empty_amts: [i64; 0] = []
     let collected: [ai.EntityId; 16] = [ai.ENTITY_NULL; 16]
@@ -16187,6 +16195,7 @@ priv fn ehk_on_server_tick_body(mut box_val: EhkLiveBox, host_tick: u64) -> u64 
         mut box_val.live.host.vacuum_storage,
     )
     ehk_step_live_vacuums(mut box_val)
+    ehk_drain_live_spawners(mut box_val, host_tick)
     let _: bool = ehk_fund_open_enchanter_xp(mut box_val)
     eol_tick_obelisks_world(box_val)
     box_val.live.dirty = true
@@ -16770,6 +16779,1100 @@ priv fn ehk_step_live_electromagnets(mut box_val: EhkLiveBox) needs { marrow.Wor
             }
         }
     }
+}
+
+priv fn ehk_record_entity_type(mut box_val: EhkLiveBox, name: str) {
+    let key: content.CanonicalKey = content.CanonicalKey.parse(content.RES_KIND_ENTITY, name)
+    if !content.CanonicalKey.is_valid(key) {
+        return
+    }
+    let h: u64 = key.id_hash
+    if !box_val.entity_type_names.contains(h) {
+        box_val.entity_type_names.insert(h, name.clone())
+    }
+    let id28: u32 = content.canonical_fold_id28(h)
+    if id28 != 0u32 && !box_val.entity_type_by_id28.contains(id28) {
+        box_val.entity_type_by_id28.insert(id28, h)
+    }
+}
+
+priv fn ehk_hydrate_entity_registry(mut box_val: EhkLiveBox) needs { marrow.Data } {
+    let reg_hash: u64 = content.id_hash_full("minecraft:entity_type")
+    let empty: [u8; 0] = []
+    let total: i64 = marrow.Data.registry_ids(reg_hash, mut empty)
+    if total <= 0i64 || total > 1_048_576i64 {
+        return
+    }
+    let buf: Vec<u8> = Vec.filled<u8>(total.to_u64(), 0u8)
+    let got: i64 = marrow.Data.registry_ids(reg_hash, mut buf.view_of_mut())
+    if got <= 0i64 || got > total {
+        return
+    }
+    let raw: [u8] = buf.view_of()[0u64..got.to_u64()]
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i <= raw.len() {
+        if i == raw.len() || raw[i] == '\n' {
+            if i > start {
+                let end: u64 = if raw[i - 1u64] == '\r' { i - 1u64 } else { i }
+                if end > start && end - start <= SOUL_MAX_ENTITY_ID_BYTES {
+                    let s: str = std.bytes.to_str(raw[start..end]) ?? ""
+                    if s.len() == end - start {
+                        ehk_record_entity_type(mut box_val, s)
+                    }
+                }
+            }
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+}
+
+priv const EHK_VANILLA_MOBS: [str; 76] = [
+    "minecraft:allay", "minecraft:armadillo", "minecraft:axolotl", "minecraft:bat",
+    "minecraft:bee", "minecraft:blaze", "minecraft:bogged", "minecraft:breeze",
+    "minecraft:camel", "minecraft:cat", "minecraft:cave_spider", "minecraft:chicken",
+    "minecraft:cod", "minecraft:cow", "minecraft:creaking", "minecraft:creeper",
+    "minecraft:dolphin", "minecraft:donkey", "minecraft:drowned", "minecraft:enderman",
+    "minecraft:endermite", "minecraft:evoker", "minecraft:fox", "minecraft:frog",
+    "minecraft:ghast", "minecraft:glow_squid", "minecraft:goat", "minecraft:guardian",
+    "minecraft:hoglin", "minecraft:horse", "minecraft:husk", "minecraft:illusioner",
+    "minecraft:iron_golem", "minecraft:llama", "minecraft:magma_cube", "minecraft:mooshroom",
+    "minecraft:mule", "minecraft:ocelot", "minecraft:panda", "minecraft:parrot",
+    "minecraft:phantom", "minecraft:pig", "minecraft:piglin", "minecraft:piglin_brute",
+    "minecraft:pillager", "minecraft:polar_bear", "minecraft:pufferfish", "minecraft:rabbit",
+    "minecraft:ravager", "minecraft:salmon", "minecraft:sheep", "minecraft:shulker",
+    "minecraft:silverfish", "minecraft:skeleton", "minecraft:skeleton_horse", "minecraft:slime",
+    "minecraft:sniffer", "minecraft:snow_golem", "minecraft:spider", "minecraft:squid",
+    "minecraft:stray", "minecraft:strider", "minecraft:tadpole", "minecraft:trader_llama",
+    "minecraft:tropical_fish", "minecraft:turtle", "minecraft:vex", "minecraft:villager",
+    "minecraft:vindicator", "minecraft:wandering_trader", "minecraft:witch", "minecraft:wither_skeleton",
+    "minecraft:wolf", "minecraft:zoglin", "minecraft:zombie", "minecraft:zombie_villager",
+]
+
+priv fn ehk_known_vanilla_entity_name(type_hash: u64) -> Option<str> {
+    if type_hash == 0u64 {
+        return .None
+    }
+    let i: u64 = 0u64
+    while i < EHK_VANILLA_MOBS.len() {
+        let name: str = EHK_VANILLA_MOBS[i]
+        if content.id_hash_full(name) == type_hash {
+            return .Some(name.clone())
+        }
+        i += 1u64
+    }
+    if content.id_hash_full("minecraft:zombie_horse") == type_hash {
+        return .Some("minecraft:zombie_horse")
+    }
+    if content.id_hash_full("minecraft:zombified_piglin") == type_hash {
+        return .Some("minecraft:zombified_piglin")
+    }
+    .None
+}
+
+priv fn ehk_known_vanilla_entity_by_id28(id28: u32) -> u64 {
+    if id28 == 0u32 {
+        return 0u64
+    }
+    let i: u64 = 0u64
+    while i < EHK_VANILLA_MOBS.len() {
+        let h: u64 = content.id_hash_full(EHK_VANILLA_MOBS[i])
+        if content.canonical_fold_id28(h) == id28 {
+            return h
+        }
+        i += 1u64
+    }
+    let h_zh: u64 = content.id_hash_full("minecraft:zombie_horse")
+    if content.canonical_fold_id28(h_zh) == id28 { return h_zh }
+    let h_zp: u64 = content.id_hash_full("minecraft:zombified_piglin")
+    if content.canonical_fold_id28(h_zp) == id28 { return h_zp }
+    0u64
+}
+
+priv fn ehk_is_ascii_ws(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+priv fn ehk_extract_snbt_entity_id(snbt: str) -> Option<str> {
+    let raw: [u8] = snbt
+    let n: u64 = raw.len()
+    if n < 5u64 {
+        return .None
+    }
+    let depth: u32 = 0u32
+    let quote: u8 = 0u8
+    let escaped: bool = false
+    let expect_key: bool = false
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = raw[i]
+        if quote != 0u8 {
+            if escaped {
+                escaped = false
+            } else if b == '\\' {
+                escaped = true
+            } else if b == quote {
+                quote = 0u8
+            }
+            i += 1u64
+            continue
+        }
+        if b == '{' || b == '[' {
+            depth += 1u32
+            expect_key = depth == 1u32 && b == '{'
+            i += 1u64
+            continue
+        }
+        if b == '}' || b == ']' {
+            if depth > 0u32 {
+                depth -= 1u32
+            }
+            expect_key = false
+            i += 1u64
+            continue
+        }
+        if depth == 1u32 && b == ',' {
+            expect_key = true
+            i += 1u64
+            continue
+        }
+        if depth == 1u32 && expect_key {
+            if ehk_is_ascii_ws(b) {
+                i += 1u64
+                continue
+            }
+            expect_key = false
+            let is_id_key: bool = false
+            let after_key: u64 = i
+            if (b == '"' || b == '\'') && i + 3u64 < n && raw[i + 1u64] == 'i' && raw[i + 2u64] == 'd' && raw[i + 3u64] == b {
+                is_id_key = true
+                after_key = i + 4u64
+            } else if b == 'i' && i + 1u64 < n && raw[i + 1u64] == 'd' {
+                is_id_key = true
+                after_key = i + 2u64
+            }
+            if is_id_key {
+                let p: u64 = after_key
+                while p < n && ehk_is_ascii_ws(raw[p]) {
+                    p += 1u64
+                }
+                if p < n && raw[p] == ':' {
+                    p += 1u64
+                    while p < n && ehk_is_ascii_ws(raw[p]) {
+                        p += 1u64
+                    }
+                    if p < n && (raw[p] == '"' || raw[p] == '\'') {
+                        let vq: u8 = raw[p]
+                        let vs: u64 = p + 1u64
+                        let ve: u64 = vs
+                        let bad: bool = false
+                        while ve < n && raw[ve] != vq {
+                            if raw[ve] == '\\' || raw[ve] == 0u8 {
+                                bad = true
+                                break
+                            }
+                            ve += 1u64
+                        }
+                        if !bad && ve < n && ve > vs && ve - vs <= SOUL_MAX_ENTITY_ID_BYTES {
+                            let val: str = std.bytes.to_str(raw[vs..ve]) ?? ""
+                            if val.len() == ve - vs {
+                                let ck: content.CanonicalKey = content.CanonicalKey.parse(content.RES_KIND_ENTITY, val)
+                                if content.CanonicalKey.is_valid(ck) {
+                                    return .Some(move val)
+                                }
+                            }
+                        }
+                        return .None
+                    }
+                }
+            }
+        }
+        if b == '"' || b == '\'' {
+            quote = b
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn ehk_is_uncapturable_entity_hash(type_hash: u64) -> bool {
+    if type_hash == 0u64 {
+        return false
+    }
+    is_soul_vial_boss_hash(type_hash)
+        || type_hash == content.id_hash_full("minecraft:armor_stand")
+        || type_hash == content.id_hash_full("minecraft:item")
+        || type_hash == content.id_hash_full("minecraft:experience_orb")
+        || type_hash == content.id_hash_full("minecraft:item_frame")
+        || type_hash == content.id_hash_full("minecraft:glow_item_frame")
+        || type_hash == content.id_hash_full("minecraft:painting")
+        || type_hash == content.id_hash_full("minecraft:arrow")
+        || type_hash == content.id_hash_full("minecraft:spectral_arrow")
+        || type_hash == content.id_hash_full("minecraft:trident")
+        || type_hash == content.id_hash_full("minecraft:minecart")
+        || type_hash == content.id_hash_full("minecraft:tnt")
+        || type_hash == content.id_hash_full("minecraft:falling_block")
+        || type_hash == content.id_hash_full("minecraft:end_crystal")
+        || type_hash == content.id_hash_full("minecraft:area_effect_cloud")
+        || type_hash == content.id_hash_full("minecraft:marker")
+        || type_hash == content.id_hash_full("minecraft:interaction")
+        || type_hash == content.id_hash_full("minecraft:item_display")
+        || type_hash == content.id_hash_full("minecraft:block_display")
+        || type_hash == content.id_hash_full("minecraft:text_display")
+}
+
+priv fn ehk_resolve_entity_type_name(box_val: EhkLiveBox, type_hash: u64) -> Option<str> {
+    if type_hash == 0u64 {
+        return .None
+    }
+    if box_val.entity_type_names.lookup(type_hash) is .Some(name) {
+        return .Some(name)
+    }
+    ehk_known_vanilla_entity_name(type_hash)
+}
+
+priv fn ehk_resolve_spawner_type_hash(box_val: EhkLiveBox, idx: u64) -> u64 {
+    if idx >= box_val.live.state.world.machines.kind.len() {
+        return 0u64
+    }
+    if idx < box_val.live.state.world.machines.row_ext.len() {
+        let vm: u32 = box_val.live.state.world.machines.row_ext[idx].spawner_vial_meta
+        if vm != component.META_ID_EMPTY {
+            if eio_lookup_unwrapped_mcp1(box_val.live.host.components, vm) is .Some(raw_p) {
+                if decode_soul_vial_mcp1(raw_p.view_of()) is .Some(payload) {
+                    return payload.entity_key.id_hash
+                }
+            }
+        }
+    }
+    let id28: u32 = box_val.live.state.world.machines.aux_u32[idx]
+    if id28 == 0u32 {
+        return 0u64
+    }
+    if box_val.entity_type_by_id28.lookup(id28) is .Some(h) {
+        return h
+    }
+    ehk_known_vanilla_entity_by_id28(id28)
+}
+
+priv fn ehk_count_nearby_entities_of_type(
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    range_blocks: u8,
+    type_hash: u64,
+) -> u32 needs { marrow.WorldRead } {
+    if type_hash == 0u64 {
+        return 0u32
+    }
+    let r: f64 = if range_blocks == 0u8 { SPAWNER_DEFAULT_RANGE.to_f64() } else { range_blocks.to_f64() }
+    let bx: f64 = x.to_f64()
+    let by: f64 = y.to_f64()
+    let bz: f64 = z.to_f64()
+    let qmin: marrow.Vec3d = marrow.Vec3d { x: bx - r, y: by - r, z: bz - r }
+    let qmax: marrow.Vec3d = marrow.Vec3d { x: bx + 1.0f64 + r, y: by + 1.0f64 + r, z: bz + 1.0f64 + r }
+    let scratch: [ai.EntityId; 64] = [ai.ENTITY_NULL; 64]
+    let hits: u32 = marrow.WorldRead.entity_query_box(dim, qmin, qmax, mut scratch)
+    let h_end: u64 = if hits.to_u64() > scratch.len() { scratch.len() } else { hits.to_u64() }
+    let count: u32 = 0u32
+    let i: u64 = 0u64
+    while i < h_end {
+        let eid: ai.EntityId = scratch[i]
+        if !ai.EntityId.is_null(eid) {
+            if marrow.WorldRead.entity_get(eid) is .Some(info) {
+                if info.dim == dim && (info.flags & marrow.ENTITY_FLAG_DEAD) == 0u32 && info.type_hash == type_hash {
+                    count += 1u32
+                }
+            }
+        }
+        i += 1u64
+    }
+    count
+}
+
+priv fn ehk_is_spawn_block_clear(dim: i32, x: i32, y: i32, z: i32) -> bool needs { marrow.WorldRead } {
+    let st: u32 = marrow.WorldRead.get_block(dim, x, y, z)
+    if st == 0u32 {
+        return true
+    }
+    let states: [u32; 1] = [st]
+    let facts: [marrow.BlockFacts; 1] = [marrow.block_facts_empty()]
+    let got: u32 = marrow.WorldRead.block_facts(states, mut facts)
+    if got == 1u32 && (facts[0u64].flags & marrow.BLOCK_KNOWN) != 0u32 {
+        if (facts[0u64].flags & marrow.BLOCK_AIR) != 0u32 {
+            return true
+        }
+        return facts[0u64].box_count == 0u32 && (facts[0u64].flags & marrow.BLOCK_FLUID_LAVA) == 0u32
+    }
+    false
+}
+
+priv fn ehk_is_spawn_floor_solid(dim: i32, x: i32, y: i32, z: i32) -> bool needs { marrow.WorldRead } {
+    let st: u32 = marrow.WorldRead.get_block(dim, x, y, z)
+    if st == 0u32 {
+        return false
+    }
+    let states: [u32; 1] = [st]
+    let facts: [marrow.BlockFacts; 1] = [marrow.block_facts_empty()]
+    let got: u32 = marrow.WorldRead.block_facts(states, mut facts)
+    if got == 1u32 && (facts[0u64].flags & marrow.BLOCK_KNOWN) != 0u32 {
+        return facts[0u64].box_count > 0u32 && (facts[0u64].flags & marrow.BLOCK_FLUID_LAVA) == 0u32
+    }
+    true
+}
+
+priv fn ehk_spawn_spot_clear_2(dim: i32, sx: i32, sy: i32, sz: i32, ox: i32, oy: i32, oz: i32) -> bool needs { marrow.WorldRead } {
+    if sx == ox && (sy == oy || (sy < std.i32.MAX && sy + 1i32 == oy)) && sz == oz {
+        return false
+    }
+    if sy == std.i32.MAX {
+        return false
+    }
+    ehk_is_spawn_block_clear(dim, sx, sy, sz) && ehk_is_spawn_block_clear(dim, sx, sy + 1i32, sz)
+}
+
+@overflow(wrap)
+priv fn ehk_splitmix64(x: u64) -> u64 {
+    let z: u64 = x + 0x9E37_79B9_7F4A_7C15u64
+    z = (z ^ (z >> 30u64)) * 0xBF58_476D_1CE4_E5B9u64
+    z = (z ^ (z >> 27u64)) * 0x94D0_49BB_1331_11EBu64
+    z ^ (z >> 31u64)
+}
+
+priv fn ehk_find_spawner_spot(
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    range_blocks: u8,
+    seed: u64,
+) -> Option<marrow.Vec3d> needs { marrow.WorldRead } {
+    let r: i32 = std.num.clamp<i32>(if range_blocks == 0u8 { SPAWNER_DEFAULT_RANGE.to_i32() } else { range_blocks.to_i32() }, 1i32, 8i32)
+    let span: u64 = (r * 2i32 + 1i32).to_u64()
+    let fallback_air: Option<marrow.Vec3d> = .None
+    let s: u64 = seed
+    let attempt: u32 = 0u32
+    while attempt < 16u32 {
+        s = ehk_splitmix64(s)
+        let dx: i32 = (s % span).to_i32() - r
+        s = ehk_splitmix64(s)
+        let dz: i32 = (s % span).to_i32() - r
+        s = ehk_splitmix64(s)
+        let dy: i32 = (s % 3u64).to_i32() - 1i32
+        let sx64: i64 = x.to_i64() + dx.to_i64()
+        let sy64: i64 = y.to_i64() + dy.to_i64()
+        let sz64: i64 = z.to_i64() + dz.to_i64()
+        if sx64 >= std.i32.MIN.to_i64() && sx64 <= std.i32.MAX.to_i64()
+            && sy64 > std.i32.MIN.to_i64() && sy64 < std.i32.MAX.to_i64()
+            && sz64 >= std.i32.MIN.to_i64() && sz64 <= std.i32.MAX.to_i64()
+        {
+            let sx: i32 = sx64.to_i32()
+            let sy: i32 = sy64.to_i32()
+            let sz: i32 = sz64.to_i32()
+            if ehk_spawn_spot_clear_2(dim, sx, sy, sz, x, y, z) {
+                let pos: marrow.Vec3d = marrow.Vec3d { x: sx.to_f64() + 0.5f64, y: sy.to_f64(), z: sz.to_f64() + 0.5f64 }
+                if ehk_is_spawn_floor_solid(dim, sx, sy - 1i32, sz) {
+                    return .Some(pos)
+                }
+                if fallback_air is .None {
+                    fallback_air = .Some(pos)
+                }
+            }
+        }
+        attempt += 1u32
+    }
+    let adj: [(i32, i32, i32); 6] = [
+        (1i32, 0i32, 0i32),
+        (-1i32, 0i32, 0i32),
+        (0i32, 0i32, 1i32),
+        (0i32, 0i32, -1i32),
+        (0i32, 1i32, 0i32),
+        (0i32, -2i32, 0i32),
+    ]
+    let ai_i: u64 = 0u64
+    while ai_i < adj.len() {
+        let (dx, dy, dz): (i32, i32, i32) = adj[ai_i]
+        let sx64: i64 = x.to_i64() + dx.to_i64()
+        let sy64: i64 = y.to_i64() + dy.to_i64()
+        let sz64: i64 = z.to_i64() + dz.to_i64()
+        if sx64 >= std.i32.MIN.to_i64() && sx64 <= std.i32.MAX.to_i64()
+            && sy64 > std.i32.MIN.to_i64() && sy64 < std.i32.MAX.to_i64()
+            && sz64 >= std.i32.MIN.to_i64() && sz64 <= std.i32.MAX.to_i64()
+        {
+            let sx: i32 = sx64.to_i32()
+            let sy: i32 = sy64.to_i32()
+            let sz: i32 = sz64.to_i32()
+            if ehk_spawn_spot_clear_2(dim, sx, sy, sz, x, y, z) {
+                let pos: marrow.Vec3d = marrow.Vec3d { x: sx.to_f64() + 0.5f64, y: sy.to_f64(), z: sz.to_f64() + 0.5f64 }
+                if ehk_is_spawn_floor_solid(dim, sx, sy - 1i32, sz) {
+                    return .Some(pos)
+                }
+                if fallback_air is .None {
+                    fallback_air = .Some(pos)
+                }
+            }
+        }
+        ai_i += 1u64
+    }
+    fallback_air
+}
+
+priv fn ehk_sync_live_spawners_pre_tick(mut box_val: EhkLiveBox) needs { marrow.WorldRead, marrow.WorldWrite } {
+    let n: u64 = box_val.live.state.world.machines.kind.len()
+    let i: u64 = 0u64
+    while i < n {
+        if box_val.live.state.world.machines.kind[i] == .PoweredSpawner {
+            let dim: i32 = box_val.live.state.world.machines.dim[i]
+            let x: i32 = box_val.live.state.world.machines.pos_x[i]
+            let y: i32 = box_val.live.state.world.machines.pos_y[i]
+            let z: i32 = box_val.live.state.world.machines.pos_z[i]
+            let pwr: bool = marrow.WorldRead.redstone_get(dim, x, y, z) > 0u8
+            box_val.live.state.world.machines.redstone_powered[i] = pwr
+            let type_hash: u64 = ehk_resolve_spawner_type_hash(box_val, i)
+            if type_hash != 0u64 {
+                let r: u8 = box_val.live.state.world.machines.range[i]
+                let cnt: u32 = ehk_count_nearby_entities_of_type(dim, x, y, z, r, type_hash)
+                MachinePool.set_spawner_nearby_count(mut box_val.live.state.world.machines, i, cnt)
+                // Re-populate Blood-range capture-mode vial metadata after reload when only aux_u32 was saved.
+                if i < box_val.live.state.world.machines.row_ext.len()
+                    && box_val.live.state.world.machines.row_ext[i].spawner_vial_meta == component.META_ID_EMPTY
+                {
+                    if ehk_resolve_entity_type_name(box_val, type_hash) is .Some(ename) {
+                        if !is_soul_vial_boss_entity(ename) {
+                            if SoulVialPayload.new(ename, 20.0f32, "") is .Some(vp) {
+                                if encode_soul_vial_mcp1(vp) is .Some(raw_p) {
+                                    if eio_intern_mcp1_patch(mut box_val.live.host.components, raw_p.view_of()) is .Some(mid) {
+                                        if ehk_mirror_component_tracked(box_val.live.host.components, mut box_val.mirrored_meta_ids, mid) {
+                                            box_val.live.state.world.machines.row_ext[i].spawner_vial_meta = mid
+                                        } else {
+                                            ehk_release_if_unmirrored(mut box_val.live.host.components, box_val.mirrored_meta_ids.view_of(), mid)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i += 1u64
+    }
+}
+
+priv fn ehk_drain_live_spawners(mut box_val: EhkLiveBox, host_tick: u64) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    let n: u64 = box_val.live.state.world.machines.kind.len()
+    let changed: bool = false
+    let i: u64 = 0u64
+    while i < n {
+        if box_val.live.state.world.machines.kind[i] == .PoweredSpawner
+            && MachinePool.spawner_mode(box_val.live.state.world.machines, i) == .Spawn
+        {
+            let pending: i64 = MachinePool.take_pending_spawns(mut box_val.live.state.world.machines, i)
+            if pending > 0i64 {
+                let dim: i32 = box_val.live.state.world.machines.dim[i]
+                let x: i32 = box_val.live.state.world.machines.pos_x[i]
+                let y: i32 = box_val.live.state.world.machines.pos_y[i]
+                let z: i32 = box_val.live.state.world.machines.pos_z[i]
+                let mode: RedstoneMode = box_val.live.state.world.machines.redstone_mode[i]
+                let pwr: bool = box_val.live.state.world.machines.redstone_powered[i]
+                let type_hash: u64 = ehk_resolve_spawner_type_hash(box_val, i)
+                if !redstone_allows(mode, pwr) || type_hash == 0u64 {
+                    box_val.live.state.world.machines.aux_i64[i] = resource.sat_add_i64(box_val.live.state.world.machines.aux_i64[i], pending)
+                } else if !is_soul_vial_boss_hash(type_hash) {
+                    let r: u8 = box_val.live.state.world.machines.range[i]
+                    let cap: u32 = MachinePool.spawner_entity_cap(box_val.live.state.world.machines, i)
+                    let nearby: u32 = ehk_count_nearby_entities_of_type(dim, x, y, z, r, type_hash)
+                    let rem: i64 = pending
+                    let spawned_now: u32 = 0u32
+                    let pos_seed: u64 = graph.pack_pos(x, y, z) ^ host_tick ^ (box_val.live.state.tick << 17u64)
+                    while rem > 0i64 && spawned_now < 4u32 {
+                        if cap > 0u32 && nearby >= cap {
+                            break
+                        }
+                        let .Some(spot) = ehk_find_spawner_spot(dim, x, y, z, r, pos_seed ^ spawned_now.to_u64()) else {
+                            break
+                        }
+                        let eid: ai.EntityId = marrow.WorldWrite.spawn_entity_nbt_now(dim, spot, type_hash, "")
+                        if ai.EntityId.is_null(eid) {
+                            break
+                        }
+                        rem -= 1i64
+                        nearby += 1u32
+                        spawned_now += 1u32
+                        changed = true
+                    }
+                    if rem > 0i64 {
+                        box_val.live.state.world.machines.aux_i64[i] = resource.sat_add_i64(box_val.live.state.world.machines.aux_i64[i], rem)
+                    }
+                    MachinePool.set_spawner_nearby_count(mut box_val.live.state.world.machines, i, nearby)
+                }
+            }
+        }
+        i += 1u64
+    }
+    if changed {
+        box_val.live.dirty = true
+        marrow.Save.mark_dirty()
+    }
+}
+
+priv fn ehk_stack_matches_item_hash(sh: marrow.StackHandle, want_hash: u64) -> bool {
+    if marrow.stack_handle_is_empty(sh) || want_hash == 0u64 {
+        return false
+    }
+    if sh.key.bits == want_hash {
+        return true
+    }
+    let folded: u64 = ehk_drop_hash(want_hash)
+    folded != 0u64 && resource.key_base(sh.key).bits == folded
+}
+
+priv fn ehk_find_player_slot_for_single(
+    pid: u32,
+    skip_slot: u16,
+    item_hash: u64,
+    meta_id: u32,
+    allow_merge: bool,
+) -> Option<(u16, i64)> needs { marrow.WorldRead } {
+    if allow_merge {
+        let sl: u16 = 0u16
+        while sl < 36u16 {
+            if sl != skip_slot {
+                let cur: marrow.StackHandle = marrow.WorldRead.player_slot_get(pid, sl)
+                if !marrow.stack_handle_is_empty(cur)
+                    && !ehk_stack_handle_has_invalid_meta(cur)
+                    && cur.key.bits == item_hash
+                    && ehk_stack_handle_aux_meta(cur) == meta_id
+                    && cur.amount > 0i64
+                    && cur.amount < 16i64
+                {
+                    return .Some((sl, cur.amount + 1i64))
+                }
+            }
+            sl += 1u16
+        }
+    }
+    let sl: u16 = 0u16
+    while sl < 36u16 {
+        if sl != skip_slot && marrow.stack_handle_is_empty(marrow.WorldRead.player_slot_get(pid, sl)) {
+            return .Some((sl, 1i64))
+        }
+        sl += 1u16
+    }
+    .None
+}
+
+priv fn ehk_hand_slot_ready_for_swap(mut box_val: EhkLiveBox, pid: u32, slot: u16) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    if slot >= EHK_PLAYER_INV_SLOTS {
+        return false
+    }
+    ehk_flush_pending_player_inv(mut box_val)
+    !((pid != 0u32 && box_val.pending_srv_inv_write_pid == pid)
+        || ehk_has_pending_debit_for_player(box_val, pid)
+        || ehk_has_pending_slot_write(box_val.pending_srv_slot_writes.view_of(), pid, slot))
+}
+
+priv fn ehk_drop_handle_or_queue(
+    mut box_val: EhkLiveBox,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    sh: marrow.StackHandle,
+) needs { marrow.WorldWrite } {
+    let pos: marrow.Vec3d = marrow.Vec3d { x: x.to_f64() + 0.5f64, y: y.to_f64() + 0.5f64, z: z.to_f64() + 0.5f64 }
+    let zero_v: marrow.Vec3d = marrow.Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 }
+    if !marrow.WorldWrite.drop_item_ex(dim, pos, zero_v, sh, 0i32) {
+        let meta_id: u32 = ehk_stack_handle_aux_meta(sh)
+        let rk: resource.ResourceKey = eio_raw_item_hash_to_rkey(mut box_val.live.state.raw_item_hashes, sh.key.bits, meta_id)
+        let bits: u64 = if resource.key_is_valid(rk) { rk.bits } else { sh.key.bits }
+        let _: bool = ehk_drop_stack_queued(mut box_val, dim, x, y, z, bits, sh.amount)
+    }
+}
+
+priv fn ehk_read_entity_snbt(eid: ai.EntityId) -> str needs { marrow.WorldRead } {
+    let flags: u32 = marrow.ENTITY_SAVE_STRIP_UUID | marrow.ENTITY_SAVE_STRIP_POS | marrow.ENTITY_SAVE_STRIP_PASSENGERS
+    let empty: [u8; 0] = []
+    let total: i64 = marrow.WorldRead.entity_save_nbt(eid, flags, mut empty)
+    if total <= 0i64 || total.to_u64() > SOUL_MAX_SNBT_BYTES {
+        return ""
+    }
+    let buf: Vec<u8> = Vec.filled<u8>(total.to_u64(), 0u8)
+    let got: i64 = marrow.WorldRead.entity_save_nbt(eid, flags, mut buf.view_of_mut())
+    if got <= 0i64 || got > total {
+        return ""
+    }
+    let slice: [u8] = buf.view_of()[0u64..got.to_u64()]
+    let i: u64 = 0u64
+    while i < slice.len() {
+        if slice[i] == 0u8 {
+            return ""
+        }
+        i += 1u64
+    }
+    let s: str = std.bytes.to_str(slice) ?? ""
+    if s.len() != slice.len() {
+        return ""
+    }
+    move s
+}
+
+priv fn ehk_read_entity_custom_name(eid: ai.EntityId) -> str needs { marrow.WorldRead } {
+    let buf: [u8; 128] = [0u8; 128]
+    let got: i64 = marrow.WorldRead.entity_custom_name(eid, mut buf)
+    if got <= 0i64 || got.to_u64() > SOUL_MAX_CUSTOM_NAME_BYTES {
+        return ""
+    }
+    let slice: [u8] = buf[0u64..got.to_u64()]
+    let s: str = std.bytes.to_str(slice) ?? ""
+    if s.len() != slice.len() {
+        return ""
+    }
+    move s
+}
+
+priv fn ehk_inspect_soul_target(
+    mut box_val: EhkLiveBox,
+    eid: ai.EntityId,
+    pid: u32,
+    dim: i32,
+) -> Option<(SoulVialPayload, str, marrow.Vec3d)> needs { marrow.WorldRead } {
+    if ai.EntityId.is_null(eid) {
+        return .None
+    }
+    if pid != 0u32 && eid.bits == marrow.player_entity(pid).bits {
+        return .None
+    }
+    let .Some(info) = marrow.WorldRead.entity_get(eid) else {
+        return .None
+    }
+    if info.dim != dim {
+        return .None
+    }
+    let bad_info: u32 = marrow.ENTITY_FLAG_PLAYER | marrow.ENTITY_FLAG_DEAD | marrow.ENTITY_FLAG_SPECTATOR
+    if (info.flags & bad_info) != 0u32 {
+        return .None
+    }
+    let det_opt: Option<marrow.EntityDetails> = marrow.WorldRead.entity_details(eid)
+    let type_hash: u64 = info.type_hash
+    let hp: f32 = info.health
+    if det_opt is .Some(det) {
+        let bad_det: u32 = marrow.ED_FLAG_IS_PLAYER
+            | marrow.ED_FLAG_SPECTATOR
+            | marrow.ED_FLAG_IS_ITEM_FRAME
+            | marrow.ED_FLAG_IS_MINECART
+        if (det.flags & bad_det) != 0u32 || (det.flags & marrow.ED_FLAG_LIVING) == 0u32 {
+            return .None
+        }
+        if det.type_hash != 0u64 {
+            type_hash = det.type_hash
+        }
+        if std.f32.is_finite(det.health) {
+            hp = det.health
+        }
+    }
+    if !std.f32.is_finite(hp) || hp <= 0.0f32 {
+        return .None
+    }
+    if ehk_is_uncapturable_entity_hash(type_hash) {
+        return .None
+    }
+    let snbt: str = ehk_read_entity_snbt(eid)
+    let entity_type: str = ""
+    if snbt.len() > 0u64 {
+        if ehk_extract_snbt_entity_id(snbt) is .Some(sid) {
+            let sk: content.CanonicalKey = content.CanonicalKey.parse(content.RES_KIND_ENTITY, sid)
+            if content.CanonicalKey.is_valid(sk) && (type_hash == 0u64 || sk.id_hash == type_hash) {
+                entity_type = move sid
+                if type_hash == 0u64 {
+                    type_hash = sk.id_hash
+                }
+            }
+        }
+    }
+    if entity_type.len() == 0u64 {
+        if ehk_resolve_entity_type_name(box_val, type_hash) is .Some(rname) {
+            entity_type = move rname
+        }
+    }
+    if entity_type.len() == 0u64 || ehk_is_uncapturable_entity_hash(type_hash) {
+        return .None
+    }
+    if !can_capture_soul_entity(entity_type, hp, 0u32) {
+        return .None
+    }
+    let cname: str = ehk_read_entity_custom_name(eid)
+    let .Some(payload) = SoulVialPayload.new(entity_type, hp, cname) else {
+        return .None
+    }
+    ehk_record_entity_type(mut box_val, payload.entity_type)
+    .Some((move payload, move snbt, info.pos))
+}
+
+priv fn ehk_try_bind_powered_spawner(
+    mut box_val: EhkLiveBox,
+    ev: EioBlockEvent,
+    pid: u32,
+    hand: u8,
+    interact_meta: u32,
+    creative: bool,
+) -> Option<bool> needs { marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    let h_filled: u64 = content.id_hash_full("enderio:filled_soul_vial")
+    let h_vial: u64 = content.id_hash_full("enderio:soul_vial")
+    let h_empty: u64 = content.id_hash_full("enderio:empty_soul_vial")
+    let h_broken: u64 = content.id_hash_full("enderio:broken_spawner")
+    let is_vial: bool = ev.held_item_hash == h_filled || ev.held_item_hash == h_vial
+    let is_broken: bool = ev.held_item_hash == h_broken
+    if !is_vial && !is_broken {
+        return .None
+    }
+    let .Some(midx) = eio_machine_index_at(box_val.live.state, ev.dim, ev.x, ev.y, ev.z) else {
+        return .None
+    }
+    if box_val.live.state.world.machines.kind[midx] != .PoweredSpawner {
+        return .None
+    }
+    let slot: u16 = ehk_hand_slot(pid, hand)
+    if !creative && !ehk_hand_slot_ready_for_swap(mut box_val, pid, slot) {
+        return .Some(false)
+    }
+    let sh: marrow.StackHandle = marrow.WorldRead.player_slot_get(pid, slot)
+    let held_ok: bool = if is_vial {
+        ehk_stack_matches_item_hash(sh, h_filled) || ehk_stack_matches_item_hash(sh, h_vial)
+    } else {
+        ehk_stack_matches_item_hash(sh, h_broken)
+    }
+    if !creative && (!held_ok || sh.amount <= 0i64 || ehk_stack_handle_has_invalid_meta(sh)) {
+        return .None
+    }
+    let use_meta: u32 = if held_ok && ehk_stack_handle_aux_meta(sh) != 0u32 {
+        ehk_stack_handle_aux_meta(sh)
+    } else {
+        interact_meta
+    }
+    if use_meta == component.META_ID_EMPTY {
+        return .None
+    }
+    let .Some(raw_p) = eio_lookup_unwrapped_mcp1(box_val.live.host.components, use_meta) else {
+        return .Some(false)
+    }
+    let .Some(bind) = decode_broken_spawner_mcp1(raw_p.view_of()) else {
+        return .Some(false)
+    }
+    if is_soul_vial_boss_entity(bind.entity_type) || ehk_is_uncapturable_entity_hash(bind.entity_key.id_hash) {
+        return .Some(false)
+    }
+    let .Some(cap_payload) = SoulVialPayload.new(bind.entity_type, 20.0f32, "") else {
+        return .Some(false)
+    }
+    let .Some(cap_raw) = encode_soul_vial_mcp1(cap_payload) else {
+        return .Some(false)
+    }
+    let .Some(cap_meta) = eio_intern_mcp1_patch(mut box_val.live.host.components, cap_raw.view_of()) else {
+        return .Some(false)
+    }
+    if !ehk_mirror_component_tracked(box_val.live.host.components, mut box_val.mirrored_meta_ids, cap_meta) {
+        ehk_release_if_unmirrored(mut box_val.live.host.components, box_val.mirrored_meta_ids.view_of(), cap_meta)
+        return .Some(false)
+    }
+    if !creative {
+        let empty_sh: marrow.StackHandle = marrow.StackHandle {
+            key: resource.key_from_bits(h_empty),
+            amount: 1i64,
+            aux_val: 0u64,
+        }
+        if sh.amount == 1i64 {
+            let next_sh: marrow.StackHandle = if is_vial { empty_sh } else { marrow.stack_handle_empty() }
+            if !marrow.WorldWrite.set_player_slot(pid, slot, next_sh) {
+                ehk_release_if_unmirrored(mut box_val.live.host.components, box_val.mirrored_meta_ids.view_of(), cap_meta)
+                return .Some(false)
+            }
+        } else {
+            let dst_opt: Option<(u16, i64)> = if is_vial {
+                ehk_find_player_slot_for_single(pid, slot, h_empty, 0u32, true)
+            } else {
+                .None
+            }
+            if is_vial && dst_opt is .None {
+                ehk_release_if_unmirrored(mut box_val.live.host.components, box_val.mirrored_meta_ids.view_of(), cap_meta)
+                return .Some(false)
+            }
+            let dec_sh: marrow.StackHandle = marrow.StackHandle { key: sh.key, amount: sh.amount - 1i64, aux_val: sh.aux_val }
+            if !marrow.WorldWrite.set_player_slot(pid, slot, dec_sh) {
+                ehk_release_if_unmirrored(mut box_val.live.host.components, box_val.mirrored_meta_ids.view_of(), cap_meta)
+                return .Some(false)
+            }
+            if is_vial {
+                if dst_opt is .Some((dst_sl, dst_amt)) {
+                    let put_sh: marrow.StackHandle = marrow.StackHandle { key: resource.key_from_bits(h_empty), amount: dst_amt, aux_val: 0u64 }
+                    if !marrow.WorldWrite.set_player_slot(pid, dst_sl, put_sh) {
+                        ehk_drop_handle_or_queue(mut box_val, ev.dim, ev.x, ev.y, ev.z, empty_sh)
+                    }
+                }
+            }
+        }
+        ehk_remove_pending_slot_write(mut box_val.pending_srv_slot_writes, pid, slot)
+        ehk_remove_pending_slot_write(mut box_val.pending_srv_slot_base, pid, slot)
+    }
+    let _: Option<BrokenSpawnerBind> = bind_broken_spawner_to_powered(mut box_val.live.state.world.machines, midx, raw_p.view_of())
+    let prev_nearby: u32 = if midx < box_val.live.state.world.machines.row_ext.len() {
+        box_val.live.state.world.machines.row_ext[midx].spawner_nearby.to_u32()
+    } else {
+        0u32
+    }
+    MachinePool.set_spawner_nearby_count(mut box_val.live.state.world.machines, midx, prev_nearby)
+    box_val.live.state.world.machines.row_ext[midx].spawner_vial_meta = cap_meta
+    box_val.live.state.world.machines.progress[midx] = 0i32
+    ehk_record_entity_type(mut box_val, bind.entity_type)
+    box_val.last_item_meta = 0u32
+    box_val.has_world = true
+    box_val.world_checked = true
+    box_val.world_status = EhkWorldStatus.Loaded
+    box_val.live.dirty = true
+    marrow.Save.mark_dirty()
+    .Some(true)
+}
+
+priv fn ehk_handle_soul_vial_item_action(
+    mut box_val: EhkLiveBox,
+    ev: marrow.EventContext,
+    ih: u64,
+    pid: u32,
+    face: u8,
+) -> u16 needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    let h_empty: u64 = content.id_hash_full("enderio:empty_soul_vial")
+    let h_filled: u64 = content.id_hash_full("enderio:filled_soul_vial")
+    let h_vial: u64 = content.id_hash_full("enderio:soul_vial")
+    let hand: u8 = if ev.hand != 0u8 || (ev.flags & EHK_EV_FLAG_OFFHAND) != 0u32 { 1u8 } else { 0u8 }
+    let creative: bool = (ev.flags & EHK_EV_FLAG_CREATIVE) != 0u32
+    let slot: u16 = ehk_hand_slot(pid, hand)
+    if !creative && !ehk_hand_slot_ready_for_swap(mut box_val, pid, slot) {
+        return DS_ACTION_PASS
+    }
+    let sh: marrow.StackHandle = marrow.WorldRead.player_slot_get(pid, slot)
+    let is_filled_ev: bool = ih == h_filled || (ih == h_vial && ev.meta_id != 0u32) || (ih == h_empty && ev.meta_id != 0u32)
+    if is_filled_ev {
+        let held_filled: bool = ehk_stack_matches_item_hash(sh, h_filled) || ehk_stack_matches_item_hash(sh, h_vial)
+        if !creative && (!held_filled || sh.amount <= 0i64 || ehk_stack_handle_has_invalid_meta(sh)) {
+            return DS_ACTION_PASS
+        }
+        let sh_meta: u32 = if held_filled { ehk_stack_handle_aux_meta(sh) } else { 0u32 }
+        let use_meta: u32 = if sh_meta != 0u32 {
+            sh_meta
+        } else if creative {
+            ev.meta_id
+        } else {
+            0u32
+        }
+        if use_meta == component.META_ID_EMPTY {
+            return DS_ACTION_PASS
+        }
+        let .Some(raw_p) = eio_lookup_unwrapped_mcp1(box_val.live.host.components, use_meta) else {
+            return DS_ACTION_PASS
+        }
+        let .Some(payload) = decode_soul_vial_mcp1(raw_p.view_of()) else {
+            return DS_ACTION_PASS
+        }
+        if is_soul_vial_boss_entity(payload.entity_type) || ehk_is_uncapturable_entity_hash(payload.entity_key.id_hash) {
+            return DS_ACTION_PASS
+        }
+        let empty_sh: marrow.StackHandle = marrow.StackHandle {
+            key: resource.key_from_bits(h_empty),
+            amount: 1i64,
+            aux_val: 0u64,
+        }
+        let dst_opt: Option<(u16, i64)> = .None
+        if !creative {
+            if ehk_mirror_stack_to_host(box_val.live.host.components, sh) != .Ok {
+                return DS_ACTION_PASS
+            }
+            if sh.amount > 1i64 {
+                dst_opt = ehk_find_player_slot_for_single(pid, slot, h_empty, 0u32, true)
+                if dst_opt is .None {
+                    return DS_ACTION_PASS
+                }
+            }
+            let next_sh: marrow.StackHandle = if sh.amount == 1i64 {
+                empty_sh
+            } else {
+                marrow.StackHandle { key: sh.key, amount: sh.amount - 1i64, aux_val: sh.aux_val }
+            }
+            if !marrow.WorldWrite.set_player_slot(pid, slot, next_sh) {
+                return DS_ACTION_PASS
+            }
+            ehk_remove_pending_slot_write(mut box_val.pending_srv_slot_writes, pid, slot)
+            ehk_remove_pending_slot_write(mut box_val.pending_srv_slot_base, pid, slot)
+        }
+        let rel: SoulVialActionResult = handle_soul_vial_release(
+            raw_p.view_of(),
+            ev.dim,
+            ev.x,
+            ev.y,
+            ev.z,
+            face,
+            0.4f32,
+            1.8f32,
+        )
+        if rel.status != .Ok {
+            if !creative {
+                ehk_restore_hand_item(mut box_val, pid, .Some((slot, sh)))
+            }
+            return DS_ACTION_PASS
+        }
+        if !creative {
+            if sh.amount > 1i64 {
+                if dst_opt is .Some((dst_sl, dst_amt)) {
+                    let put_sh: marrow.StackHandle = marrow.StackHandle { key: resource.key_from_bits(h_empty), amount: dst_amt, aux_val: 0u64 }
+                    if !marrow.WorldWrite.set_player_slot(pid, dst_sl, put_sh) {
+                        ehk_drop_handle_or_queue(mut box_val, ev.dim, ev.x, ev.y, ev.z, empty_sh)
+                    }
+                }
+            } else {
+                ehk_release_if_unmirrored(mut box_val.live.host.components, box_val.mirrored_meta_ids.view_of(), use_meta)
+            }
+        }
+        ehk_record_entity_type(mut box_val, payload.entity_type)
+        box_val.last_item_meta = 0u32
+        box_val.live.dirty = true
+        marrow.Save.mark_dirty()
+        marrow.Core.cancel_event()
+        return DS_ACTION_SUCCESS
+    }
+
+    // Capture path: require an empty Soul Vial in the acting hand (unless Creative).
+    let held_empty: bool = (ehk_stack_matches_item_hash(sh, h_empty) || ehk_stack_matches_item_hash(sh, h_vial))
+        && ehk_stack_handle_aux_meta(sh) == component.META_ID_EMPTY
+    if !creative && (!held_empty || sh.amount <= 0i64 || ehk_stack_handle_has_invalid_meta(sh)) {
+        return DS_ACTION_PASS
+    }
+
+    // Prefer an explicit entity target and fail closed if it is uncapturable.
+    let explicit_target: ai.EntityId = marrow.event_target_entity(ev)
+    if ai.EntityId.is_null(explicit_target) {
+        if marrow.WorldRead.entity_interact_event() is .Some(eiv) {
+            if !ai.EntityId.is_null(eiv.target_id) {
+                explicit_target = eiv.target_id
+            }
+        }
+    }
+    if ai.EntityId.is_null(explicit_target) {
+        if marrow.WorldRead.player_vitals(pid) is .Some(pv) {
+            if pv.target_kind == marrow.TARGET_ENTITY && !ai.EntityId.is_null(pv.target_entity) {
+                explicit_target = pv.target_entity
+            }
+        }
+    }
+
+    let chosen: Option<(ai.EntityId, SoulVialPayload, str)> = .None
+    if !ai.EntityId.is_null(explicit_target) {
+        if ehk_inspect_soul_target(mut box_val, explicit_target, pid, ev.dim) is .Some((pl, snbt, _)) {
+            chosen = .Some((explicit_target, move pl, move snbt))
+        } else {
+            return DS_ACTION_PASS
+        }
+    } else {
+        let qbuf: [ai.EntityId; 16] = [ai.ENTITY_NULL; 16]
+        let cx: f64 = ev.x.to_f64() + 0.5f64
+        let cy: f64 = ev.y.to_f64() + 0.5f64
+        let cz: f64 = ev.z.to_f64() + 0.5f64
+        let min_p: marrow.Vec3d = marrow.Vec3d { x: ev.x.to_f64() - 2.0f64, y: ev.y.to_f64() - 2.0f64, z: ev.z.to_f64() - 2.0f64 }
+        let max_p: marrow.Vec3d = marrow.Vec3d { x: ev.x.to_f64() + 3.0f64, y: ev.y.to_f64() + 3.0f64, z: ev.z.to_f64() + 3.0f64 }
+        let hits: u32 = marrow.WorldRead.entity_query_box(ev.dim, min_p, max_p, mut qbuf)
+        let h_end: u64 = if hits.to_u64() > qbuf.len() { qbuf.len() } else { hits.to_u64() }
+        let best_dsq: f64 = 1.0e30f64
+        let qi: u64 = 0u64
+        while qi < h_end {
+            let cand: ai.EntityId = qbuf[qi]
+            qi += 1u64
+            if ehk_inspect_soul_target(mut box_val, cand, pid, ev.dim) is .Some((pl, snbt, pos)) {
+                let dx: f64 = pos.x - cx
+                let dy: f64 = pos.y - cy
+                let dz: f64 = pos.z - cz
+                let dsq: f64 = dx * dx + dy * dy + dz * dz
+                if std.f64.is_finite(dsq) && dsq < best_dsq {
+                    best_dsq = dsq
+                    chosen = .Some((cand, move pl, move snbt))
+                }
+            }
+        }
+    }
+    let .Some((target_id, payload, snbt)) = chosen else {
+        return DS_ACTION_PASS
+    }
+
+    // Encode, intern, mirror, and verify inventory room before despawning the mob.
+    let raw_opt: Option<Vec<u8>> = match encode_soul_vial_mcp1_with_snbt(payload, snbt) {
+        .Some(v) => .Some(move v),
+        .None => encode_soul_vial_mcp1(payload),
+    }
+    let .Some(raw_p) = raw_opt else {
+        return DS_ACTION_PASS
+    }
+    let .Some(mid) = eio_intern_mcp1_patch(mut box_val.live.host.components, raw_p.view_of()) else {
+        return DS_ACTION_PASS
+    }
+    if !ehk_mirror_component_tracked(box_val.live.host.components, mut box_val.mirrored_meta_ids, mid) {
+        ehk_release_if_unmirrored(mut box_val.live.host.components, box_val.mirrored_meta_ids.view_of(), mid)
+        return DS_ACTION_PASS
+    }
+    let dst_opt: Option<(u16, i64)> = .None
+    if !creative && sh.amount > 1i64 {
+        dst_opt = ehk_find_player_slot_for_single(pid, slot, h_filled, mid, false)
+        if dst_opt is .None {
+            ehk_release_if_unmirrored(mut box_val.live.host.components, box_val.mirrored_meta_ids.view_of(), mid)
+            return DS_ACTION_PASS
+        }
+    } else if creative {
+        dst_opt = ehk_find_player_slot_for_single(pid, slot, h_filled, mid, false)
+    }
+
+    // Atomic despawn: only grant the filled Soul Vial if the entity actually existed and was removed.
+    if !marrow.WorldWrite.entity_despawn(target_id) {
+        ehk_release_if_unmirrored(mut box_val.live.host.components, box_val.mirrored_meta_ids.view_of(), mid)
+        return DS_ACTION_PASS
+    }
+
+    let filled_sh: marrow.StackHandle = marrow.StackHandle {
+        key: resource.key_from_bits(h_filled),
+        amount: 1i64,
+        aux_val: mid.to_u64(),
+    }
+    if !creative {
+        if sh.amount == 1i64 {
+            if !marrow.WorldWrite.set_player_slot(pid, slot, filled_sh) {
+                ehk_drop_handle_or_queue(mut box_val, ev.dim, ev.x, ev.y, ev.z, filled_sh)
+            }
+        } else {
+            let dec_sh: marrow.StackHandle = marrow.StackHandle { key: sh.key, amount: sh.amount - 1i64, aux_val: sh.aux_val }
+            let _: bool = marrow.WorldWrite.set_player_slot(pid, slot, dec_sh)
+            if dst_opt is .Some((dst_sl, _)) {
+                if !marrow.WorldWrite.set_player_slot(pid, dst_sl, filled_sh) {
+                    ehk_drop_handle_or_queue(mut box_val, ev.dim, ev.x, ev.y, ev.z, filled_sh)
+                }
+            } else {
+                ehk_drop_handle_or_queue(mut box_val, ev.dim, ev.x, ev.y, ev.z, filled_sh)
+            }
+        }
+        ehk_remove_pending_slot_write(mut box_val.pending_srv_slot_writes, pid, slot)
+        ehk_remove_pending_slot_write(mut box_val.pending_srv_slot_base, pid, slot)
+    } else if dst_opt is .Some((dst_sl, _)) {
+        if !marrow.WorldWrite.set_player_slot(pid, dst_sl, filled_sh) {
+            ehk_drop_handle_or_queue(mut box_val, ev.dim, ev.x, ev.y, ev.z, filled_sh)
+        }
+    } else {
+        ehk_drop_handle_or_queue(mut box_val, ev.dim, ev.x, ev.y, ev.z, filled_sh)
+    }
+
+    box_val.last_item_meta = mid
+    box_val.has_world = true
+    box_val.world_checked = true
+    box_val.world_status = EhkWorldStatus.Loaded
+    box_val.live.dirty = true
+    marrow.Save.mark_dirty()
+    marrow.Core.cancel_event()
+    DS_ACTION_SUCCESS
 }
 
 priv const EHK_HUD_HIDDEN_CFG_KEY: str = "hud.hidden"
@@ -18487,6 +19590,15 @@ priv fn ehk_on_block_interact_body(mut box_val: EhkLiveBox, ev: EioBlockEvent, f
         }
     }
 
+    if can_reach && !ev.sneaking {
+        let bind_creative: bool = from_live && (live_ev.flags & EHK_EV_FLAG_CREATIVE) != 0u32
+        if ehk_try_bind_powered_spawner(mut box_val, ev, pid.to_u32(), interact_hand, interact_meta, bind_creative) is .Some(bound_ok) {
+            if bound_ok {
+                marrow.Core.cancel_event()
+            }
+            return bound_ok
+        }
+    }
     if can_reach && (!ev.sneaking || ev.held_item_hash == h_wrench) {
         ehk_portbus_reclaim_at(mut box_val, ev.dim, ev.x, ev.y, ev.z)
     }
@@ -19409,44 +20521,7 @@ priv fn ehk_handle_live_item_action_body(mut box_val: EhkLiveBox, ev: marrow.Eve
         || ih == content.id_hash_full("enderio:filled_soul_vial")
         || ih == content.id_hash_full("enderio:soul_vial")
     {
-        let is_filled: bool = ev.meta_id != 0u32 || ih == content.id_hash_full("enderio:filled_soul_vial")
-        if is_filled && ev.meta_id != 0u32 {
-            if eio_lookup_unwrapped_mcp1(box_val.live.host.components, ev.meta_id) is .Some(raw_p) {
-                if decode_soul_vial_mcp1(raw_p.view_of()) is .Some(payload) {
-                    let origin: world_pool.DimPos = world_pool.DimPos.new(ev.dim, ev.x, ev.y, ev.z)
-                    let sp: world_pool.DimPos = if face < FACE_COUNT {
-                        world_pool.DimPos.offset(origin, face) ?? origin
-                    } else {
-                        origin
-                    }
-                    let spawn_pos: marrow.Vec3d = marrow.Vec3d {
-                        x: sp.x.to_f64() + 0.5f64,
-                        y: sp.y.to_f64(),
-                        z: sp.z.to_f64() + 0.5f64,
-                    }
-                    let _: ai.EntityId = marrow.WorldWrite.spawn_entity(1u32, sp.dim, spawn_pos, 0.4f32, 1.8f32, payload.hp)
-                    box_val.last_item_meta = 0u32
-                    return DS_ACTION_SUCCESS
-                }
-            }
-            return DS_ACTION_PASS
-        }
-        let qbuf: [ai.EntityId; 4] = [ai.ENTITY_NULL; 4]
-        let min_p: marrow.Vec3d = marrow.Vec3d { x: ev.x.to_f64() - 2.0f64, y: ev.y.to_f64() - 2.0f64, z: ev.z.to_f64() - 2.0f64 }
-        let max_p: marrow.Vec3d = marrow.Vec3d { x: ev.x.to_f64() + 3.0f64, y: ev.y.to_f64() + 3.0f64, z: ev.z.to_f64() + 3.0f64 }
-        let hits: u32 = marrow.WorldRead.entity_query_box(ev.dim, min_p, max_p, mut qbuf)
-        if hits > 0u32 {
-            if SoulVialPayload.new("minecraft:zombie", 20.0f32, "") is .Some(payload) {
-                if encode_soul_vial_mcp1(payload) is .Some(raw_p) {
-                    if eio_intern_mcp1_patch(mut box_val.live.host.components, raw_p.view_of()) is .Some(mid) {
-                        box_val.last_item_meta = mid
-                        box_val.live.dirty = true
-                        return DS_ACTION_SUCCESS
-                    }
-                }
-            }
-        }
-        return DS_ACTION_PASS
+        return ehk_handle_soul_vial_item_action(mut box_val, ev, ih, pid, face)
     }
 
     if ih == content.id_hash_full("enderio:experience_rod") {

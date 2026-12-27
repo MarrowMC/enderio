@@ -1,0 +1,435 @@
+namespace enderio
+
+// Live `marrow.SimHost` tests for Soul Vial capture/release and Powered Spawner
+// in-world spawning, mob cap, clearance, binding, and Capture mode (issue #34).
+
+priv const SSV_SLOT_EIO: u16 = 3u16
+priv const SSV_HOOK_PLACE: u16 = 20u16
+priv const SSV_HOOK_INTERACT: u16 = 22u16
+priv const SSV_HOOK_ITEM: u16 = 35u16
+priv const SSV_PID: u32 = 13u32
+
+priv fn ssv_ev(
+    hook_id: u16,
+    x: i32,
+    y: i32,
+    z: i32,
+    face: u8,
+    block_hash: u64,
+    item_hash: u64,
+    meta_id: u32,
+    flags: u32,
+) -> marrow.EventContext {
+    marrow.EventContext {
+        hook_id: hook_id,
+        face: face,
+        hand: 0u8,
+        flags: flags,
+        dim: 0i32,
+        x: x,
+        y: y,
+        z: z,
+        cx: x >> 4i32,
+        cz: z >> 4i32,
+        player_id: SSV_PID,
+        block_state_id: 0u32,
+        meta_id: meta_id,
+        damage: 0.0f32,
+        block_hash: block_hash,
+        item_hash: item_hash,
+    }
+}
+
+priv fn ssv_place(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, x: i32, y: i32, z: i32, id: str) -> bool {
+    marrow.sim_set_event_context(s, ssv_ev(SSV_HOOK_PLACE, x, y, z, FACE_UP, content.id_hash_full(id), 0u64, 0u32, 0u32))
+    let ok: bool = provide { marrow.SimHost(s) } { on_block_place() }
+    marrow.sim_set_event_context(s, marrow.event_context_empty())
+    ok
+}
+
+priv fn ssv_spawn_mob(
+    s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    type_id: str,
+    x: f64,
+    y: f64,
+    z: f64,
+    hp: f32,
+) -> ai.EntityId {
+    let eid: ai.EntityId = marrow.sim_add_entity(s, type_id, 0i32, marrow.Vec3d { x: x, y: y, z: z }, 0.4f32, 1.8f32, hp)
+    assert !ai.EntityId.is_null(eid)
+    let det: marrow.EntityDetails = marrow.entity_details_empty()
+    det.flags = marrow.ED_FLAG_LIVING | marrow.ED_FLAG_MOB
+    det.health = hp
+    det.max_health = hp
+    det.type_hash = content.id_hash_full(type_id)
+    det.pos = marrow.Vec3d { x: x, y: y, z: z }
+    marrow.sim_set_entity_details(s, eid, .Some(det))
+    eid
+}
+
+priv fn ssv_spawned_nbt_len(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) -> u64 {
+    std.sync.Shared.with_mutex<marrow.SimState, u64>(s, |mut st: marrow.SimState| -> u64 {
+        st.world_ops.spawned_nbt.len()
+    })
+}
+
+priv fn ssv_spawned_nbt_at(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, idx: u64) -> (u64, str, marrow.Vec3d) {
+    std.sync.Shared.with_mutex<marrow.SimState, (u64, str, marrow.Vec3d)>(s, |mut st: marrow.SimState| -> (u64, str, marrow.Vec3d) {
+        let e: marrow.SimSpawnedEntityNbt = st.world_ops.spawned_nbt[idx]
+        (e.type_hash, e.snbt.clone(), e.pos)
+    })
+}
+
+test "ssv_soul_vial_captures_real_type_nbt_and_releases_atomically" {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    marrow.sim_set_active_mod_slot(s, SSV_SLOT_EIO)
+    let _peid: ai.EntityId = marrow.sim_add_player(s, SSV_PID, 0i32, marrow.Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 })
+    provide { marrow.SimHost(s) } { on_init() }
+    let h0: u64 = provide { marrow.SimHost(s) } { ehk_load_handle() }
+
+    let h_empty: u64 = content.id_hash_full("enderio:empty_soul_vial")
+    let h_filled: u64 = content.id_hash_full("enderio:filled_soul_vial")
+    let cow_snbt: str = "{id:\"minecraft:cow\",Health:7.5f,Age:-1200}"
+    let cow: ai.EntityId = ssv_spawn_mob(s, "minecraft:cow", 2.5f64, 64.0f64, 0.5f64, 7.5f32)
+    marrow.sim_set_entity_custom_name(s, cow, .Some("Bessie"))
+    marrow.sim_set_entity_nbt(s, cow, cow_snbt)
+
+    // Empty hand slot fails closed without despawning the cow.
+    marrow.sim_set_event_context(s, ssv_ev(SSV_HOOK_ITEM, 2i32, 64i32, 0i32, mesh.FACE_NONE, 0u64, h_empty, 0u32, 0u32))
+    provide { marrow.SimHost(s) } {
+        assert on_item_action() == DS_ACTION_PASS
+        assert marrow.WorldRead.entity_get(cow) is .Some(_)
+    }
+
+    // Put a stack of 3 empty Soul Vials in slot 0 and capture the cow.
+    provide { marrow.SimHost(s) } {
+        assert marrow.WorldWrite.set_player_slot(SSV_PID, 0u16, marrow.StackHandle {
+            key: resource.key_from_bits(h_empty),
+            amount: 3i64,
+            aux_val: 0u64,
+        })
+        assert on_item_action() == DS_ACTION_SUCCESS
+        // Cow despawned.
+        assert marrow.WorldRead.entity_get(cow) is .None
+        // Slot 0 decremented to 2 empty vials; slot 1 holds 1 filled vial.
+        let s0: marrow.StackHandle = marrow.WorldRead.player_slot_get(SSV_PID, 0u16)
+        let s1: marrow.StackHandle = marrow.WorldRead.player_slot_get(SSV_PID, 1u16)
+        assert s0.key.bits == h_empty && s0.amount == 2i64
+        assert s1.key.bits == h_filled && s1.amount == 1i64 && s1.aux_val != 0u64
+    }
+    marrow.sim_set_event_context(s, marrow.event_context_empty())
+
+    let cow_meta: u32 = provide { marrow.SimHost(s) } {
+        ehk_stack_handle_aux_meta(marrow.WorldRead.player_slot_get(SSV_PID, 1u16))
+    }
+    match ehk_test_try_claim(h0) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let .Some(raw_p) = eio_lookup_unwrapped_mcp1(bv.live.host.components, cow_meta) else {
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h0, move bv)
+                assert false
+                return
+            }
+            let .Some(pl) = decode_soul_vial_mcp1(raw_p.view_of()) else {
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h0, move bv)
+                assert false
+                return
+            }
+            assert pl.entity_type == "minecraft:cow"
+            assert pl.hp == 7.5f32
+            assert pl.custom_name == "Bessie"
+            assert decode_soul_vial_snbt(raw_p.view_of()) == .Some(cow_snbt.clone())
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h0, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    // Move filled vial to slot 0 and attempt release into a blocked destination -> restored, no spawn.
+    provide { marrow.SimHost(s) } {
+        assert marrow.WorldWrite.set_player_slot(SSV_PID, 0u16, marrow.StackHandle {
+            key: resource.key_from_bits(h_filled),
+            amount: 1i64,
+            aux_val: cow_meta.to_u64(),
+        })
+        marrow.WorldWrite.set_block(0i32, 5i32, 65i32, 5i32, 1u32)
+    }
+    marrow.sim_set_event_context(s, ssv_ev(SSV_HOOK_ITEM, 5i32, 64i32, 5i32, FACE_UP, 0u64, h_filled, cow_meta, 0u32))
+    provide { marrow.SimHost(s) } {
+        assert on_item_action() == DS_ACTION_PASS
+        let s0: marrow.StackHandle = marrow.WorldRead.player_slot_get(SSV_PID, 0u16)
+        assert s0.key.bits == h_filled && s0.amount == 1i64 && ehk_stack_handle_aux_meta(s0) == cow_meta
+    }
+    assert ssv_spawned_nbt_len(s) == 0u64
+
+    // Release onto a clear face -> spawns exact minecraft:cow with saved SNBT and swaps slot 0 to empty vial.
+    marrow.sim_set_event_context(s, ssv_ev(SSV_HOOK_ITEM, 5i32, 64i32, 5i32, FACE_EAST, 0u64, h_filled, cow_meta, 0u32))
+    provide { marrow.SimHost(s) } {
+        assert on_item_action() == DS_ACTION_SUCCESS
+        let s0: marrow.StackHandle = marrow.WorldRead.player_slot_get(SSV_PID, 0u16)
+        assert s0.key.bits == h_empty && s0.amount == 1i64 && s0.aux_val == 0u64
+        // Re-firing with the same stale filled-vial EventContext cannot dupe the cow.
+        assert on_item_action() == DS_ACTION_PASS
+    }
+    marrow.sim_set_event_context(s, marrow.event_context_empty())
+    assert ssv_spawned_nbt_len(s) == 1u64
+    let (th, snbt_out, pos_out): (u64, str, marrow.Vec3d) = ssv_spawned_nbt_at(s, 0u64)
+    assert th == content.id_hash_full("minecraft:cow")
+    assert snbt_out == cow_snbt
+    assert pos_out.x == 6.5f64 && pos_out.y == 64.0f64 && pos_out.z == 5.5f64
+}
+
+test "ssv_soul_vial_rejects_players_bosses_armor_stand_and_items" {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    marrow.sim_set_active_mod_slot(s, SSV_SLOT_EIO)
+    let _peid: ai.EntityId = marrow.sim_add_player(s, SSV_PID, 0i32, marrow.Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 })
+    let other_p: ai.EntityId = marrow.sim_add_player(s, 99u32, 0i32, marrow.Vec3d { x: 1.0f64, y: 64.0f64, z: 0.5f64 })
+    provide { marrow.SimHost(s) } { on_init() }
+
+    let h_empty: u64 = content.id_hash_full("enderio:empty_soul_vial")
+    provide { marrow.SimHost(s) } {
+        assert marrow.WorldWrite.set_player_slot(SSV_PID, 0u16, marrow.StackHandle {
+            key: resource.key_from_bits(h_empty),
+            amount: 1i64,
+            aux_val: 0u64,
+        })
+    }
+
+    let wither: ai.EntityId = ssv_spawn_mob(s, "minecraft:wither", 1.0f64, 64.0f64, 0.5f64, 300.0f32)
+    let dragon: ai.EntityId = ssv_spawn_mob(s, "minecraft:ender_dragon", 1.0f64, 64.0f64, 0.5f64, 200.0f32)
+    let warden: ai.EntityId = ssv_spawn_mob(s, "minecraft:warden", 1.0f64, 64.0f64, 0.5f64, 500.0f32)
+    let stand: ai.EntityId = ssv_spawn_mob(s, "minecraft:armor_stand", 1.0f64, 64.0f64, 0.5f64, 20.0f32)
+    let drop: ai.EntityId = marrow.sim_add_entity(s, "minecraft:item", 0i32, marrow.Vec3d { x: 1.0f64, y: 64.0f64, z: 0.5f64 }, 0.125f32, 0.25f32, 0.0f32)
+
+    marrow.sim_set_event_context(s, ssv_ev(SSV_HOOK_ITEM, 1i32, 64i32, 0i32, mesh.FACE_NONE, 0u64, h_empty, 0u32, 0u32))
+    provide { marrow.SimHost(s) } {
+        assert on_item_action() == DS_ACTION_PASS
+        assert marrow.WorldRead.entity_get(other_p) is .Some(_)
+        assert marrow.WorldRead.entity_get(wither) is .Some(_)
+        assert marrow.WorldRead.entity_get(dragon) is .Some(_)
+        assert marrow.WorldRead.entity_get(warden) is .Some(_)
+        assert marrow.WorldRead.entity_get(stand) is .Some(_)
+        assert marrow.WorldRead.entity_get(drop) is .Some(_)
+        assert marrow.WorldRead.player_slot_get(SSV_PID, 0u16).key.bits == h_empty
+    }
+
+    // Explicit target on Wither must NOT fall through to capture a nearby Creeper.
+    let creeper: ai.EntityId = ssv_spawn_mob(s, "minecraft:creeper", 1.2f64, 64.0f64, 0.5f64, 20.0f32)
+    marrow.sim_set_event_context(s, ssv_ev(SSV_HOOK_ITEM, 1i32, 64i32, 0i32, mesh.FACE_NONE, wither.bits, h_empty, 0u32, marrow.EV_FLAG_ENTITY_INTERACT))
+    provide { marrow.SimHost(s) } {
+        assert on_item_action() == DS_ACTION_PASS
+        assert marrow.WorldRead.entity_get(creeper) is .Some(_)
+    }
+
+    // Explicit target on Creeper captures it.
+    marrow.sim_set_event_context(s, ssv_ev(SSV_HOOK_ITEM, 1i32, 64i32, 0i32, mesh.FACE_NONE, creeper.bits, h_empty, 0u32, marrow.EV_FLAG_ENTITY_INTERACT))
+    provide { marrow.SimHost(s) } {
+        assert on_item_action() == DS_ACTION_SUCCESS
+        assert marrow.WorldRead.entity_get(creeper) is .None
+    }
+    marrow.sim_set_event_context(s, marrow.event_context_empty())
+}
+
+test "ssv_powered_spawner_binds_spawns_respects_cap_clearance_and_capture_mode" {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    marrow.sim_set_active_mod_slot(s, SSV_SLOT_EIO)
+    let _peid: ai.EntityId = marrow.sim_add_player(s, SSV_PID, 0i32, marrow.Vec3d { x: 10.5f64, y: 64.0f64, z: 12.0f64 })
+    provide { marrow.SimHost(s) } { on_init() }
+    let h0: u64 = provide { marrow.SimHost(s) } { ehk_load_handle() }
+
+    assert ssv_place(s, 10i32, 64i32, 10i32, "enderio:powered_spawner")
+    let h_filled: u64 = content.id_hash_full("enderio:filled_soul_vial")
+    let h_empty: u64 = content.id_hash_full("enderio:empty_soul_vial")
+    let h_creeper: u64 = content.id_hash_full("minecraft:creeper")
+
+    // Intern a Creeper Soul Vial and bind it via right-click on_block_interact.
+    let cr_meta: u32 = 0u32
+    match ehk_test_try_claim(h0) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let .Some(pl) = SoulVialPayload.new("minecraft:creeper", 20.0f32, "") else {
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h0, move bv)
+                assert false
+                return
+            }
+            let .Some(raw) = encode_soul_vial_mcp1(pl) else {
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h0, move bv)
+                assert false
+                return
+            }
+            cr_meta = eio_intern_mcp1_patch(mut bv.live.host.components, raw.view_of()) ?? 0u32
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h0, move bv)
+        },
+        _ => { assert false; return },
+    }
+    assert cr_meta != 0u32
+    provide { marrow.SimHost(s) } {
+        assert marrow.WorldWrite.set_player_slot(SSV_PID, 0u16, marrow.StackHandle {
+            key: resource.key_from_bits(h_filled),
+            amount: 1i64,
+            aux_val: cr_meta.to_u64(),
+        })
+    }
+    marrow.sim_set_event_context(s, ssv_ev(SSV_HOOK_INTERACT, 10i32, 64i32, 10i32, FACE_UP, content.id_hash_full("enderio:powered_spawner"), h_filled, cr_meta, 0u32))
+    provide { marrow.SimHost(s) } {
+        assert on_block_interact()
+        let s0: marrow.StackHandle = marrow.WorldRead.player_slot_get(SSV_PID, 0u16)
+        assert s0.key.bits == h_empty && s0.amount == 1i64
+    }
+    marrow.sim_set_event_context(s, marrow.event_context_empty())
+
+    // Install Octadic capacitor, give FE, set cap = 2, range = 2, progress_max = 10.
+    match ehk_test_try_claim(h0) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let .Some(idx) = eio_machine_index_at(bv.live.state, 0i32, 10i32, 64i32, 10i32) else {
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h0, move bv)
+                assert false
+                return
+            }
+            MachinePool.set_capacitor(mut bv.live.state.world.machines, idx, CapacitorSlot.from_kind(.Octadic))
+            bv.live.state.world.machines.energy[idx] = 100_000i64
+            bv.live.state.world.machines.progress_max[idx] = 10i32
+            bv.live.state.world.machines.range[idx] = 2u8
+            MachinePool.set_spawner_entity_cap(mut bv.live.state.world.machines, idx, 2u32)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h0, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    // Place a solid floor around y=63 so the spawner picks a grounded spot, and tick until 1 spawn.
+    provide { marrow.SimHost(s) } {
+        marrow.WorldWrite.set_block(0i32, 11i32, 63i32, 10i32, 1u32)
+        let t: u32 = 0u32
+        while t < 3u32 {
+            let _ = on_server_tick()
+            t += 1u32
+        }
+    }
+    let cnt1: u64 = ssv_spawned_nbt_len(s)
+    assert cnt1 >= 1u64
+    let (th1, _, pos1): (u64, str, marrow.Vec3d) = ssv_spawned_nbt_at(s, 0u64)
+    assert th1 == h_creeper
+    assert !(pos1.x == 10.5f64 && pos1.y == 64.0f64 && pos1.z == 10.5f64)
+
+    // Populate 2 live matching creepers within range (cap = 2): no further spawns and no FE spent.
+    let _c1: ai.EntityId = ssv_spawn_mob(s, "minecraft:creeper", 11.5f64, 64.0f64, 10.5f64, 20.0f32)
+    let _c2: ai.EntityId = ssv_spawn_mob(s, "minecraft:creeper", 9.5f64, 64.0f64, 10.5f64, 20.0f32)
+    let fe_before: i64 = match ehk_test_try_claim(h0) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let idx: u64 = eio_machine_index_at(bv.live.state, 0i32, 10i32, 64i32, 10i32) ?? 0u64
+            let e: i64 = bv.live.state.world.machines.energy[idx]
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h0, move bv)
+            e
+        },
+        _ => -1i64,
+    }
+    provide { marrow.SimHost(s) } {
+        let t: u32 = 0u32
+        while t < 5u32 {
+            let _ = on_server_tick()
+            t += 1u32
+        }
+    }
+    assert ssv_spawned_nbt_len(s) == cnt1
+    match ehk_test_try_claim(h0) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let idx: u64 = eio_machine_index_at(bv.live.state, 0i32, 10i32, 64i32, 10i32) ?? 0u64
+            assert bv.live.state.world.machines.energy[idx] == fe_before
+            // Simulate reload (clear spawner_vial_meta, keep aux_u32) and switch to Capture mode.
+            bv.live.state.world.machines.row_ext[idx].spawner_vial_meta = component.META_ID_EMPTY
+            MachinePool.set_spawner_mode(mut bv.live.state.world.machines, idx, .Capture)
+            let _: i64 = MachinePool.insert_input(mut bv.live.state.world.machines, idx, 0u64, eio_item_key(ID_ITEM_SOUL_VIAL_EMPTY), 1i64, false)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h0, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    // Capture mode re-hydrates Blood-range vial meta from aux_u32 and outputs a filled Creeper Soul Vial.
+    provide { marrow.SimHost(s) } {
+        let t: u32 = 0u32
+        while t < 3u32 {
+            let _ = on_server_tick()
+            t += 1u32
+        }
+    }
+    match ehk_test_try_claim(h0) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let idx: u64 = eio_machine_index_at(bv.live.state, 0i32, 10i32, 64i32, 10i32) ?? 0u64
+            let out0: resource.ResourceStack = MachinePool.get_output(bv.live.state.world.machines, idx, 0u64)
+            assert out0.amount == 1i64
+            let om: u32 = resource.key_meta_hash(out0.key)
+            assert om != component.META_ID_EMPTY
+            let .Some(raw_o) = eio_lookup_unwrapped_mcp1(bv.live.host.components, om) else {
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h0, move bv)
+                assert false
+                return
+            }
+            let .Some(opl) = decode_soul_vial_mcp1(raw_o.view_of()) else {
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h0, move bv)
+                assert false
+                return
+            }
+            assert opl.entity_type == "minecraft:creeper"
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h0, move bv)
+        },
+        _ => { assert false; return },
+    }
+}
+
+test "ssv_powered_spawner_holds_pending_spawn_when_encased" {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    marrow.sim_set_active_mod_slot(s, SSV_SLOT_EIO)
+    let _peid: ai.EntityId = marrow.sim_add_player(s, SSV_PID, 0i32, marrow.Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 })
+    provide { marrow.SimHost(s) } { on_init() }
+    let h0: u64 = provide { marrow.SimHost(s) } { ehk_load_handle() }
+
+    assert ssv_place(s, 0i32, 64i32, 0i32, "enderio:powered_spawner")
+    // Encase [-1..=1, 62..=66, -1..=1] in solid block state 1.
+    provide { marrow.SimHost(s) } {
+        let dx: i32 = -1i32
+        while dx <= 1i32 {
+            let dy: i32 = -2i32
+            while dy <= 2i32 {
+                let dz: i32 = -1i32
+                while dz <= 1i32 {
+                    marrow.WorldWrite.set_block(0i32, dx, 64i32 + dy, dz, 1u32)
+                    dz += 1i32
+                }
+                dy += 1i32
+            }
+            dx += 1i32
+        }
+    }
+    match ehk_test_try_claim(h0) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let idx: u64 = eio_machine_index_at(bv.live.state, 0i32, 0i32, 64i32, 0i32) ?? 0u64
+            bv.live.state.world.machines.aux_u32[idx] = content.canonical_fold_id28(content.id_hash_full("minecraft:skeleton"))
+            bv.live.state.world.machines.range[idx] = 1u8
+            bv.live.state.world.machines.aux_i64[idx] = 1i64
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h0, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    provide { marrow.SimHost(s) } { let _ = on_server_tick() }
+    assert ssv_spawned_nbt_len(s) == 0u64
+
+    // Clear a 2-block opening at (1, 64, 0) and (1, 65, 0): queued skeleton spawns there.
+    provide { marrow.SimHost(s) } {
+        marrow.WorldWrite.set_block(0i32, 1i32, 64i32, 0i32, 0u32)
+        marrow.WorldWrite.set_block(0i32, 1i32, 65i32, 0i32, 0u32)
+        let _ = on_server_tick()
+    }
+    assert ssv_spawned_nbt_len(s) == 1u64
+    let (th, _, pos): (u64, str, marrow.Vec3d) = ssv_spawned_nbt_at(s, 0u64)
+    assert th == content.id_hash_full("minecraft:skeleton")
+    assert pos.x == 1.5f64 && pos.y == 64.0f64 && pos.z == 0.5f64
+}

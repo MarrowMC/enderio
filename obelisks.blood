@@ -992,6 +992,12 @@ pub const SOUL_KEY_HP: str = "marrow:soul_hp"
 /// Canonical `MCP1` component key storing an optional custom entity display name.
 pub const SOUL_KEY_CUSTOM_NAME: str = "minecraft:custom_name"
 
+/// Canonical `MCP1` component key storing optional serialized entity SNBT.
+pub const SOUL_KEY_SNBT: str = "marrow:soul_snbt"
+
+/// Maximum UTF-8 byte length accepted for serialized entity SNBT in a Soul Vial.
+pub const SOUL_MAX_SNBT_BYTES: u64 = 65_536u64
+
 /// Maximum UTF-8 byte length accepted for a Soul Vial entity identifier.
 pub const SOUL_MAX_ENTITY_ID_BYTES: u64 = 128u64
 
@@ -1304,11 +1310,32 @@ priv fn ob_str_to_vec(s: str) -> Vec<u8> {
 /// Encodes `payload` into a strictly canonical `MCP1` v1 component patch carrying
 /// `marrow:soul_entity`, `marrow:soul_hp`, and optional `minecraft:custom_name`.
 pub fn encode_soul_vial_mcp1(payload: SoulVialPayload) -> Option<Vec<u8>> {
+    encode_soul_vial_mcp1_with_snbt(payload, "")
+}
+
+priv fn ob_has_nul_byte(raw: [u8]) -> bool {
+    let i: u64 = 0u64
+    while i < raw.len() {
+        if raw[i] == 0u8 {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Encodes `payload` and optional serialized entity `snbt` (`<= SOUL_MAX_SNBT_BYTES`, UTF-8,
+/// NUL-free) into a strictly canonical `MCP1` v1 component patch.
+pub fn encode_soul_vial_mcp1_with_snbt(payload: SoulVialPayload, snbt: str) -> Option<Vec<u8>> {
     if !SoulVialPayload.is_valid(payload) {
         return .None
     }
-    let keys: Vec<str> = Vec.with_capacity<str>(3u64)
-    let vals: Vec<Vec<u8>> = Vec.with_capacity<Vec<u8>>(3u64)
+    let sb: [u8] = snbt
+    if sb.len() > SOUL_MAX_SNBT_BYTES || (sb.len() > 0u64 && (!std.bytes.is_valid_utf8(sb) || ob_has_nul_byte(sb))) {
+        return .None
+    }
+    let keys: Vec<str> = Vec.with_capacity<str>(4u64)
+    let vals: Vec<Vec<u8>> = Vec.with_capacity<Vec<u8>>(4u64)
     keys.push(SOUL_KEY_ENTITY.clone())
     vals.push(ob_str_to_vec(payload.entity_type))
     let hp_buf: Vec<u8> = Vec.filled<u8>(4u64, 0u8)
@@ -1319,7 +1346,33 @@ pub fn encode_soul_vial_mcp1(payload: SoulVialPayload) -> Option<Vec<u8>> {
         keys.push(SOUL_KEY_CUSTOM_NAME.clone())
         vals.push(ob_str_to_vec(payload.custom_name))
     }
+    if sb.len() > 0u64 {
+        keys.push(SOUL_KEY_SNBT.clone())
+        vals.push(ob_str_to_vec(snbt))
+    }
     ob_encode_mcp1_entries(keys.view_of(), vals.view_of())
+}
+
+/// Decodes the optional `marrow:soul_snbt` UTF-8 payload from a canonical `MCP1` v1 patch.
+pub fn decode_soul_vial_snbt(raw: [u8]) -> Option<str> {
+    if !is_valid_mcp1_patch(raw) {
+        return .None
+    }
+    let .Some((soff, slen)) = ob_find_mcp1_entry(raw, SOUL_KEY_SNBT) else {
+        return .None
+    }
+    if slen == 0u64 || slen > SOUL_MAX_SNBT_BYTES {
+        return .None
+    }
+    let slice: [u8] = raw[soff..soff + slen]
+    if ob_has_nul_byte(slice) {
+        return .None
+    }
+    let s: str = std.bytes.to_str(slice) ?? ""
+    if s.len() != slen {
+        return .None
+    }
+    .Some(move s)
 }
 
 /// Decodes and validates a `SoulVialPayload` from a strictly canonical `MCP1` v1 patch.
@@ -1370,18 +1423,27 @@ pub fn soul_vial_meta_hash(mcp1: [u8]) -> u32 {
     if folded == 0u32 { 1u32 } else { folded }
 }
 
+/// Returns `true` when `type_hash` (`xxh64("ns:path", 0)`) is a boss, player, or forbidden entity type.
+pub fn is_soul_vial_boss_hash(type_hash: u64) -> bool {
+    if type_hash == 0u64 {
+        return false
+    }
+    type_hash == content.CanonicalKey.entity("minecraft", "ender_dragon").id_hash
+        || type_hash == content.CanonicalKey.entity("minecraft", "wither").id_hash
+        || type_hash == content.CanonicalKey.entity("minecraft", "elder_guardian").id_hash
+        || type_hash == content.CanonicalKey.entity("minecraft", "warden").id_hash
+        || type_hash == content.CanonicalKey.entity("minecraft", "player").id_hash
+        || type_hash == content.CanonicalKey.entity("minecraft", "command_block_minecart").id_hash
+        || type_hash == content.CanonicalKey.entity("minecraft", "spawner_minecart").id_hash
+}
+
 /// Returns `true` when `entity_type` is a boss or player blocked from Soul Vial capture.
 pub fn is_soul_vial_boss_entity(entity_type: str) -> bool {
     let key: content.CanonicalKey = content.CanonicalKey.parse(content.RES_KIND_ENTITY, entity_type)
     if !content.CanonicalKey.is_valid(key) {
         return true
     }
-    let h: u64 = key.id_hash
-    h == content.CanonicalKey.entity("minecraft", "ender_dragon").id_hash
-        || h == content.CanonicalKey.entity("minecraft", "wither").id_hash
-        || h == content.CanonicalKey.entity("minecraft", "elder_guardian").id_hash
-        || h == content.CanonicalKey.entity("minecraft", "warden").id_hash
-        || h == content.CanonicalKey.entity("minecraft", "player").id_hash
+    is_soul_vial_boss_hash(key.id_hash)
 }
 
 /// Returns `true` when an entity with `(entity_type, hp, flags)` may be captured into a Soul Vial.
@@ -1640,9 +1702,10 @@ pub fn handle_soul_vial_release(
             dy += 1i32
         }
     }
+    let _hw: f32 = hw
     let pos: marrow.Vec3d = soul_release_pos_for_face(bx, by, bz, face)
-    let def_id: u32 = content.canonical_fold_id28(payload.entity_key.id_hash)
-    let spawned: ai.EntityId = marrow.WorldWrite.spawn_entity(def_id, dim, pos, hw, hh, payload.hp)
+    let snbt: str = decode_soul_vial_snbt(mcp1_patch) ?? ""
+    let spawned: ai.EntityId = marrow.WorldWrite.spawn_entity_nbt_now(dim, pos, payload.entity_key.id_hash, snbt)
     if ai.EntityId.is_null(spawned) {
         return ob_soul_fail(.SpawnFailed, SOUL_ACTION_FAIL)
     }

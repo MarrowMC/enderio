@@ -1,0 +1,448 @@
+namespace enderio
+
+// Live server-side world effects for placed Ender IO Obelisks (Aversion,
+// Inhibitor, Relocator, Attractor) and Soul Vial filter resolution.
+//
+// Weather Obelisk activation is intentionally refused at the live GUI/C2S
+// boundary because Marrow SDK v0.3.17 only exposes `Admin.set_weather` behind
+// `.Host` (`CAP_REMOTE_DENY_MASK`, denied by registry sync, sandbox mode, and
+// remote/workbench pack swap) and has no `WorldWrite.set_weather` op.
+
+/// Number of server ticks between world-effect pulses for each active
+/// Attractor, Relocator, or Inhibitor Obelisk (staggered by obelisk index).
+pub const EIO_OBELISK_PULSE_TICKS: u64 = 10u64
+
+/// Maximum entities queried per obelisk pulse via `WorldRead.entity_query_box`.
+pub const EIO_OBELISK_QUERY_CAP: u64 = 64u64
+
+/// Maximum `WorldWrite.entity_move_to` calls issued by Attractor Obelisks per
+/// server tick (stays below Marrow's global 24/tick navigation budget).
+pub const EIO_OBELISK_NAV_BUDGET_PER_TICK: u32 = 16u32
+
+/// Pathfinding speed modifier passed to `WorldWrite.entity_move_to` by an
+/// active Attractor Obelisk.
+pub const EIO_OBELISK_ATTRACT_SPEED: f32 = 1.2f32
+
+/// Squared distance (blocks^2) within which an Attractor Obelisk stops pulling
+/// a matching mob (`2.0` blocks).
+pub const EIO_OBELISK_ATTRACT_STOP_DIST_SQ: f64 = 4.0f64
+
+/// Horizontal pull speed (blocks/tick) applied via `WorldWrite.entity_set_velocity`
+/// when `WorldWrite.entity_move_to` cannot pathfind a matching mob.
+pub const EIO_OBELISK_ATTRACT_PULL_VEL: f64 = 0.2f64
+
+/// Squared distance (blocks^2) from `(x + 0.5, y + 1.0, z + 0.5)` within which
+/// a Relocator Obelisk skips re-teleporting a mob (`1.5` blocks).
+pub const EIO_OBELISK_RELOCATE_STOP_DIST_SQ: f64 = 2.25f64
+
+/// Duration in ticks of the hidden `enderio:teleport_inhibited` effect pulsed
+/// by an active Inhibitor Obelisk (`30` ticks = `1.5` s, refreshed every `10`).
+pub const EIO_OBELISK_INHIBIT_DURATION_TICKS: i32 = 30i32
+
+/// Collects up to `12` exact 64-bit entity type hashes (`xxh64("ns:path", 0)`)
+/// from filled Soul Vials stored in `ob`'s container slots (`1..=12`, skipping
+/// capacitor slot `0`). Returns the number of hashes written into `out`.
+pub fn eio_obelisk_collect_vial_hashes(
+    ob: Obelisk,
+    obelisk_slots: [EioObeliskSlotsEntry],
+    components: component.ComponentInternTable,
+    mut out: [u64; 12],
+) -> u64 {
+    let opos: u64 = graph.pack_pos(ob.x, ob.y, ob.z)
+    let .Some(si) = eio_find_obelisk_slots(obelisk_slots, ob.dim, opos) else {
+        return 0u64
+    }
+    let slots: [storage.SlotStack; 13] = obelisk_slots[si].slots
+    let n: u64 = 0u64
+    let s: u64 = 1u64
+    while s < EIO_OBELISK_MAX_SLOTS && n < 12u64 {
+        let ss: storage.SlotStack = slots[s]
+        if ss.count > 0i32 && ss.item_hash != 0u64 && ss.meta_id != component.META_ID_EMPTY {
+            if eio_lookup_unwrapped_mcp1(components, ss.meta_id) is .Some(raw) {
+                if decode_soul_vial_mcp1(raw.view_of()) is .Some(payload) {
+                    let h: u64 = content.id_hash_full(payload.entity_type)
+                    if h != 0u64 {
+                        out[n] = h
+                        n += 1u64
+                    }
+                }
+            }
+        }
+        s += 1u64
+    }
+    n
+}
+
+priv fn eol_matches_collected(
+    vials: [u64; 12],
+    vial_count: u64,
+    legacy_mask: u64,
+    entity_type_hash: u64,
+) -> bool {
+    if entity_type_hash == 0u64 {
+        return false
+    }
+    if vial_count > 0u64 {
+        let i: u64 = 0u64
+        while i < vial_count {
+            if vials[i] == entity_type_hash {
+                return true
+            }
+            i += 1u64
+        }
+        return false
+    }
+    if legacy_mask != 0u64 {
+        let folded: u32 = content.canonical_fold_id28(entity_type_hash)
+        return (legacy_mask & (1u64 << (folded & 63u32).to_u64())) != 0u64
+    }
+    false
+}
+
+/// Returns `true` when `ob` has at least one configured mob filter (either a
+/// filled Soul Vial in `obelisk_slots` or a non-zero `ob.mob_filter_mask`).
+pub fn eio_obelisk_has_filter(
+    ob: Obelisk,
+    obelisk_slots: [EioObeliskSlotsEntry],
+    components: component.ComponentInternTable,
+) -> bool {
+    if ob.mob_filter_mask != 0u64 {
+        return true
+    }
+    let vials: [u64; 12] = [0u64; 12]
+    eio_obelisk_collect_vial_hashes(ob, obelisk_slots, components, mut vials) > 0u64
+}
+
+/// Returns `true` when `ob`'s Soul Vial slots (exact 64-bit match) or, when no
+/// Soul Vials are installed, its legacy `mob_filter_mask` matches `entity_type_hash`.
+pub fn eio_obelisk_matches_entity_hash(
+    ob: Obelisk,
+    obelisk_slots: [EioObeliskSlotsEntry],
+    components: component.ComponentInternTable,
+    entity_type_hash: u64,
+) -> bool {
+    if entity_type_hash == 0u64 {
+        return false
+    }
+    let vials: [u64; 12] = [0u64; 12]
+    let vcnt: u64 = eio_obelisk_collect_vial_hashes(ob, obelisk_slots, components, mut vials)
+    eol_matches_collected(vials, vcnt, ob.mob_filter_mask, entity_type_hash)
+}
+
+priv fn eol_is_live_living(info: marrow.EntityInfo, allow_player: bool) -> bool {
+    if (info.flags & (marrow.ENTITY_FLAG_DEAD | marrow.ENTITY_FLAG_SPECTATOR)) != 0u32 {
+        return false
+    }
+    let is_player: bool = (info.flags & marrow.ENTITY_FLAG_PLAYER) != 0u32
+    if is_player && !allow_player {
+        return false
+    }
+    let living_bits: u32 = marrow.ENTITY_FLAG_LIVING | marrow.ENTITY_FLAG_MOB | marrow.ENTITY_FLAG_PLAYER
+    (info.flags & living_bits) != 0u32 || (std.f32.is_finite(info.health) && info.health > 0.0f32)
+}
+
+priv fn eol_query_bounds(ob: Obelisk) -> (marrow.Vec3d, marrow.Vec3d) {
+    let r: f64 = ob.range.to_f64()
+    let min_p: marrow.Vec3d = marrow.Vec3d {
+        x: ob.x.to_f64() - r,
+        y: ob.y.to_f64() - r,
+        z: ob.z.to_f64() - r,
+    }
+    let max_p: marrow.Vec3d = marrow.Vec3d {
+        x: ob.x.to_f64() + r + 1.0f64,
+        y: ob.y.to_f64() + r + 1.0f64,
+        z: ob.z.to_f64() + r + 1.0f64,
+    }
+    (min_p, max_p)
+}
+
+priv fn eol_sync_obelisk_activation(mut box_val: EhkLiveBox) {
+    let n: u64 = box_val.live.state.obelisks.obelisks.len()
+    let oi: u64 = 0u64
+    while oi < n {
+        let ob: Obelisk = box_val.live.state.obelisks.obelisks[oi]
+        match ob.kind {
+            .Aversion | .Attractor | .Relocator => {
+                let upkeep: i64 = obelisk_upkeep_fe_t(ob.kind)
+                let ready: bool = ob.energy >= upkeep
+                    && eio_obelisk_has_filter(
+                        ob,
+                        box_val.live.state.obelisk_slots.view_of(),
+                        box_val.live.host.components,
+                    )
+                box_val.live.state.obelisks.obelisks[oi].active = ready
+            },
+            .Inhibitor => {
+                let upkeep: i64 = obelisk_upkeep_fe_t(ob.kind)
+                box_val.live.state.obelisks.obelisks[oi].active = ob.energy >= upkeep
+            },
+            .Weather | .Experience => (),
+        }
+        oi += 1u64
+    }
+}
+
+priv fn eol_pulse_inhibitor(ob: Obelisk) needs { marrow.WorldRead, marrow.WorldWrite } {
+    let (min_p, max_p): (marrow.Vec3d, marrow.Vec3d) = eol_query_bounds(ob)
+    let qbuf: [ai.EntityId; 64] = [ai.ENTITY_NULL; 64]
+    let qn: u64 = marrow.WorldRead.entity_query_box(ob.dim, min_p, max_p, mut qbuf).to_u64()
+    if qn == 0u64 {
+        return
+    }
+    let lim: u64 = if qn < EIO_OBELISK_QUERY_CAP { qn } else { EIO_OBELISK_QUERY_CAP }
+    let eff_hash: u64 = content.id_hash_full(EIO_EFFECT_TELEPORT_INHIBITED)
+    let eff_flags: u8 = marrow.EFFECT_APPLY_AMBIENT | marrow.EFFECT_APPLY_REPLACE_SHORTER
+    let qi: u64 = 0u64
+    while qi < lim {
+        let eid: ai.EntityId = qbuf[qi]
+        qi += 1u64
+        if ai.EntityId.is_null(eid) {
+            continue
+        }
+        let .Some(info) = marrow.WorldRead.entity_get(eid) else { continue }
+        if !eol_is_live_living(info, true) {
+            continue
+        }
+        let .Some(fx) = trv_floor_to_i32(info.pos.x) else { continue }
+        let .Some(fy) = trv_floor_to_i32(info.pos.y) else { continue }
+        let .Some(fz) = trv_floor_to_i32(info.pos.z) else { continue }
+        if !Obelisk.in_range(ob, info.dim, fx, fy, fz) {
+            continue
+        }
+        let _: bool = marrow.WorldWrite.entity_effect_ex(
+            eid.bits,
+            eff_hash,
+            EIO_OBELISK_INHIBIT_DURATION_TICKS,
+            0u8,
+            eff_flags,
+        )
+    }
+}
+
+priv fn eol_pulse_attractor(
+    ob: Obelisk,
+    vials: [u64; 12],
+    vcnt: u64,
+    mut nav_used: u32,
+) needs { marrow.WorldRead, marrow.WorldWrite } {
+    if vcnt == 0u64 && ob.mob_filter_mask == 0u64 {
+        return
+    }
+    let (min_p, max_p): (marrow.Vec3d, marrow.Vec3d) = eol_query_bounds(ob)
+    let qbuf: [ai.EntityId; 64] = [ai.ENTITY_NULL; 64]
+    let qn: u64 = marrow.WorldRead.entity_query_box(ob.dim, min_p, max_p, mut qbuf).to_u64()
+    if qn == 0u64 {
+        return
+    }
+    let lim: u64 = if qn < EIO_OBELISK_QUERY_CAP { qn } else { EIO_OBELISK_QUERY_CAP }
+    let target: marrow.Vec3d = marrow.Vec3d {
+        x: ob.x.to_f64() + 0.5f64,
+        y: ob.y.to_f64() + 0.5f64,
+        z: ob.z.to_f64() + 0.5f64,
+    }
+    let qi: u64 = 0u64
+    while qi < lim {
+        let eid: ai.EntityId = qbuf[qi]
+        qi += 1u64
+        if ai.EntityId.is_null(eid) {
+            continue
+        }
+        let .Some(info) = marrow.WorldRead.entity_get(eid) else { continue }
+        if !eol_is_live_living(info, false) {
+            continue
+        }
+        if !eol_matches_collected(vials, vcnt, ob.mob_filter_mask, info.type_hash) {
+            continue
+        }
+        let .Some(fx) = trv_floor_to_i32(info.pos.x) else { continue }
+        let .Some(fy) = trv_floor_to_i32(info.pos.y) else { continue }
+        let .Some(fz) = trv_floor_to_i32(info.pos.z) else { continue }
+        if !Obelisk.in_range(ob, info.dim, fx, fy, fz) {
+            continue
+        }
+        let dx: f64 = target.x - info.pos.x
+        let dy: f64 = target.y - info.pos.y
+        let dz: f64 = target.z - info.pos.z
+        let dist_sq: f64 = dx * dx + dy * dy + dz * dz
+        if !std.f64.is_finite(dist_sq) || dist_sq <= EIO_OBELISK_ATTRACT_STOP_DIST_SQ {
+            continue
+        }
+        let moved: bool = if nav_used < EIO_OBELISK_NAV_BUDGET_PER_TICK {
+            let ok: bool = marrow.WorldWrite.entity_move_to(eid, target, EIO_OBELISK_ATTRACT_SPEED)
+            if ok {
+                nav_used += 1u32
+            }
+            ok
+        } else {
+            false
+        }
+        if !moved {
+            let hdist_sq: f64 = dx * dx + dz * dz
+            if std.f64.is_finite(hdist_sq) && hdist_sq > 1.0e-6f64 {
+                let inv: f64 = EIO_OBELISK_ATTRACT_PULL_VEL / std.f64.sqrt(hdist_sq)
+                let vx: f32 = (dx * inv).to_f32()
+                let vy: f32 = if std.f64.is_finite(info.vel.y) { info.vel.y.to_f32() } else { 0.0f32 }
+                let vz: f32 = (dz * inv).to_f32()
+                if std.f32.is_finite(vx) && std.f32.is_finite(vy) && std.f32.is_finite(vz) {
+                    let _: bool = marrow.WorldWrite.entity_set_velocity(eid, vx, vy, vz)
+                }
+            }
+        }
+    }
+}
+
+priv fn eol_pulse_relocator(
+    ob: Obelisk,
+    all_obelisks: [Obelisk],
+    vials: [u64; 12],
+    vcnt: u64,
+) needs { marrow.WorldRead, marrow.WorldWrite } {
+    if ob.y >= std.i32.MAX - 2i32 {
+        return
+    }
+    if vcnt == 0u64 && ob.mob_filter_mask == 0u64 {
+        return
+    }
+    let dest: marrow.Vec3d = marrow.Vec3d {
+        x: ob.x.to_f64() + 0.5f64,
+        y: ob.y.to_f64() + 1.0f64,
+        z: ob.z.to_f64() + 0.5f64,
+    }
+    if !is_safe_stand_pos(ob.dim, dest.x, dest.y, dest.z) {
+        return
+    }
+    if is_teleport_blocked(all_obelisks, ob.dim, ob.x, ob.y + 1i32, ob.z) {
+        return
+    }
+    let (min_p, max_p): (marrow.Vec3d, marrow.Vec3d) = eol_query_bounds(ob)
+    let qbuf: [ai.EntityId; 64] = [ai.ENTITY_NULL; 64]
+    let qn: u64 = marrow.WorldRead.entity_query_box(ob.dim, min_p, max_p, mut qbuf).to_u64()
+    if qn == 0u64 {
+        return
+    }
+    let lim: u64 = if qn < EIO_OBELISK_QUERY_CAP { qn } else { EIO_OBELISK_QUERY_CAP }
+    let qi: u64 = 0u64
+    while qi < lim {
+        let eid: ai.EntityId = qbuf[qi]
+        qi += 1u64
+        if ai.EntityId.is_null(eid) {
+            continue
+        }
+        let .Some(info) = marrow.WorldRead.entity_get(eid) else { continue }
+        if !eol_is_live_living(info, false) {
+            continue
+        }
+        if !eol_matches_collected(vials, vcnt, ob.mob_filter_mask, info.type_hash) {
+            continue
+        }
+        let .Some(fx) = trv_floor_to_i32(info.pos.x) else { continue }
+        let .Some(fy) = trv_floor_to_i32(info.pos.y) else { continue }
+        let .Some(fz) = trv_floor_to_i32(info.pos.z) else { continue }
+        if !Obelisk.in_range(ob, info.dim, fx, fy, fz) {
+            continue
+        }
+        let dx: f64 = dest.x - info.pos.x
+        let dy: f64 = dest.y - info.pos.y
+        let dz: f64 = dest.z - info.pos.z
+        let dist_sq: f64 = dx * dx + dy * dy + dz * dz
+        if !std.f64.is_finite(dist_sq) || dist_sq <= EIO_OBELISK_RELOCATE_STOP_DIST_SQ {
+            continue
+        }
+        if is_teleport_blocked(all_obelisks, ob.dim, fx, fy, fz) {
+            continue
+        }
+        let yaw: f32 = if std.f32.is_finite(info.yaw) { info.yaw } else { 0.0f32 }
+        let pitch: f32 = if std.f32.is_finite(info.pitch) { info.pitch } else { 0.0f32 }
+        let _: ai.EntityId = marrow.WorldWrite.entity_teleport(eid, ob.dim, dest, yaw, pitch, 0u32)
+    }
+}
+
+priv fn eol_tick_obelisks_world(box_val: EhkLiveBox) needs { marrow.WorldRead, marrow.WorldWrite } {
+    let obs: [Obelisk] = box_val.live.state.obelisks.obelisks.view_of()
+    let n: u64 = obs.len()
+    if n == 0u64 {
+        return
+    }
+    let tick: u64 = box_val.live.state.tick
+    let tick_base: u64 = if tick > 0u64 { tick - 1u64 } else { 0u64 }
+    let nav_used: u32 = 0u32
+    let oi: u64 = 0u64
+    while oi < n {
+        let ob: Obelisk = obs[oi]
+        let phase: u64 = (tick_base % EIO_OBELISK_PULSE_TICKS + oi % EIO_OBELISK_PULSE_TICKS) % EIO_OBELISK_PULSE_TICKS
+        oi += 1u64
+        if !ob.active || phase != 0u64 {
+            continue
+        }
+        match ob.kind {
+            .Inhibitor => eol_pulse_inhibitor(ob),
+            .Attractor => {
+                let vials: [u64; 12] = [0u64; 12]
+                let vcnt: u64 = eio_obelisk_collect_vial_hashes(
+                    ob,
+                    box_val.live.state.obelisk_slots.view_of(),
+                    box_val.live.host.components,
+                    mut vials,
+                )
+                eol_pulse_attractor(ob, vials, vcnt, mut nav_used)
+            },
+            .Relocator => {
+                let vials: [u64; 12] = [0u64; 12]
+                let vcnt: u64 = eio_obelisk_collect_vial_hashes(
+                    ob,
+                    box_val.live.state.obelisk_slots.view_of(),
+                    box_val.live.host.components,
+                    mut vials,
+                )
+                eol_pulse_relocator(ob, obs, vials, vcnt)
+            },
+            .Aversion | .Weather | .Experience => (),
+        }
+    }
+}
+
+priv fn eol_should_cancel_spawn(
+    box_val: EhkLiveBox,
+    ev: marrow.EntitySpawnEvent,
+    bx: i32,
+    by: i32,
+    bz: i32,
+) -> bool {
+    let obs: [Obelisk] = box_val.live.state.obelisks.obelisks.view_of()
+    let slots: [EioObeliskSlotsEntry] = box_val.live.state.obelisk_slots.view_of()
+    let n: u64 = obs.len()
+    let oi: u64 = 0u64
+    while oi < n {
+        let ob: Obelisk = obs[oi]
+        if ob.kind == .Aversion
+            && ob.active
+            && ob.energy > 0i64
+            && Obelisk.in_range(ob, ev.dim, bx, by, bz)
+            && eio_obelisk_matches_entity_hash(ob, slots, box_val.live.host.components, ev.entity_type_hash)
+        {
+            return true
+        }
+        oi += 1u64
+    }
+    false
+}
+
+priv fn eol_on_entity_spawn_body(
+    mut box_val: EhkLiveBox,
+    ev: marrow.EntitySpawnEvent,
+    bx: i32,
+    by: i32,
+    bz: i32,
+) needs { marrow.Core, marrow.Save } {
+    if !box_val.has_world {
+        if (ev.flags & marrow.SPAWN_FLAG_CHUNK_GEN) != 0u8 {
+            return
+        }
+        if !ehk_ensure_world_hydrated(mut box_val) || !box_val.has_world {
+            return
+        }
+    }
+    if eol_should_cancel_spawn(box_val, ev, bx, by, bz) {
+        marrow.Core.cancel_event()
+    }
+}

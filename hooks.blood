@@ -15379,6 +15379,7 @@ priv fn ehk_on_server_tick_body(mut box_val: EhkLiveBox, host_tick: u64) -> u64 
         let _: bool = ehk_drain_pending_reclaim(mut box_val, true)
     }
     eio_enable_8212_rates(mut box_val.live.state)
+    eol_sync_obelisk_activation(mut box_val)
     let empty_keys: [u64; 0] = []
     let empty_amts: [i64; 0] = []
     let collected: [ai.EntityId; 16] = [ai.ENTITY_NULL; 16]
@@ -15393,6 +15394,7 @@ priv fn ehk_on_server_tick_body(mut box_val: EhkLiveBox, host_tick: u64) -> u64 
     )
     ehk_step_live_vacuums(mut box_val)
     let _: bool = ehk_fund_open_enchanter_xp(mut box_val)
+    eol_tick_obelisks_world(box_val)
     box_val.live.dirty = true
 
     ehk_portbus_sync_endpoints(mut box_val)
@@ -18915,4 +18917,35 @@ priv fn ehk_on_combat_damage_body(mut box_val: EhkLiveBox, ev: marrow.EventConte
         sl += 1u16
     }
     rem
+}
+
+/// Canonical 0-argument entrypoint for `HOOK_ENTITY_SPAWN`.
+/// Cancels mob spawns covered by an active, powered Aversion Obelisk whose
+/// installed Soul Vials (or legacy `mob_filter_mask`) match the spawning entity.
+pub fn on_entity_spawn() needs { marrow.Core, marrow.WorldRead, marrow.Save } {
+    let .Some(ev) = marrow.WorldRead.entity_spawn_event() else {
+        return
+    }
+    if ev.kind == marrow.SPAWN_KIND_FINALIZE || (ev.flags & marrow.SPAWN_FLAG_CANCELLED) != 0u8 {
+        return
+    }
+    if ev.reason == marrow.SPAWN_REASON_LOAD
+        || ev.reason == marrow.SPAWN_REASON_DIMENSION_TRAVEL
+        || ev.reason == marrow.SPAWN_REASON_COMMAND
+    {
+        return
+    }
+    let .Some(bx) = trv_floor_to_i32(ev.x) else { return }
+    let .Some(by) = trv_floor_to_i32(ev.y) else { return }
+    let .Some(bz) = trv_floor_to_i32(ev.z) else { return }
+    match ehk_acquire_live_box() {
+        .Busy => (),
+        .Missing => (),
+        .Ready { handle, persisted, slot } => {
+            let live_bx: std.Box<EhkLiveBox> = move slot
+            defer ehk_release_live_box(handle, persisted, move live_bx)
+            let sl: [EhkLiveBox] = std.Box.view_of_mut<EhkLiveBox>(mut live_bx)
+            eol_on_entity_spawn_body(mut sl[0u64], ev, bx, by, bz)
+        }
+    }
 }

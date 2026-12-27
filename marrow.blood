@@ -28,5 +28,6 @@ Mod {
         .NetC2s,
         .NetS2c,
     ]
+    namespaces: ["enderio", "enderio_door", "enderio_trapdoor"]
     deps: []
 }

@@ -3915,15 +3915,7 @@ priv fn elh_ext_apply_c2s(kind: EioExtScreenKind, mut host: EioLiveScreenHost, a
         },
         .AttractorObelisk | .AversionObelisk | .InhibitorObelisk | .RelocatorObelisk | .WeatherObelisk => {
             match try { ObeliskSync.new()? } {
-                .Ok(def) => {
-                    // Refuse live weather activation until Marrow exposes WorldWrite.set_weather
-                    // so catalyst fluid and fireworks are not consumed without changing weather.
-                    if kind == .WeatherObelisk && act.field_id == def.start_pulse.id {
-                        (false, false)
-                    } else {
-                        obelisk_apply_c2s(def, mut host.obelisk, act)
-                    }
-                },
+                .Ok(def) => obelisk_apply_c2s(def, mut host.obelisk, act),
                 .Err(_) => (false, false),
             }
         },
@@ -4839,6 +4831,46 @@ pub fn eio_live_apply_sync_c2s(
         elh_ext_push_sync(kind, mut host)
     }
     (changed, triggered)
+}
+
+/// Server-side variant of `eio_live_apply_sync_c2s` that executes a Weather Obelisk
+/// `start_pulse` through `WorldWrite.set_world_weather` via
+/// `eio_activate_weather_obelisk_world`, leaving catalyst fluid and fireworks
+/// untouched when the dimension cannot have weather (for example Nether or End).
+pub fn eio_live_apply_sync_c2s_world(
+    mut host: EioLiveScreenHost,
+    mut st: EnderIoModState,
+    player_id: u64,
+    player_dim: i32,
+    px: f64,
+    py: f64,
+    pz: f64,
+    act: net.SyncAction,
+) -> (bool, bool) needs { marrow.WorldWrite } {
+    let .Some(sess) = net.ScreenSessionTable.get(host.base.sessions, player_id) else {
+        return (false, false)
+    }
+    if !eio_can_reach_block(player_dim, px, py, pz, sess.dim, sess.bx, sess.by, sess.bz) {
+        return (false, false)
+    }
+    if host.base.player_id != player_id {
+        return (false, false)
+    }
+    if host.active_ext_kind == .Some(.WeatherObelisk) {
+        if try { ObeliskSync.new()? } is .Ok(def) {
+            if act.field_id == def.start_pulse.id {
+                if act.value is .Bool(v) && v {
+                    let ok: bool = eio_activate_weather_obelisk_world(mut host, mut st, sess.dim, sess.bx, sess.by, sess.bz)
+                    if ok {
+                        elh_ext_push_sync(.WeatherObelisk, mut host)
+                    }
+                    return (ok, ok)
+                }
+                return (false, false)
+            }
+        }
+    }
+    eio_live_apply_sync_c2s(mut host, mut st, player_id, player_dim, px, py, pz, act)
 }
 
 /// Renders the active core screen (`0..=11`) through `on_hud_2d_host` into `ctx`.

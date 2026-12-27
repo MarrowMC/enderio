@@ -1994,6 +1994,8 @@ priv struct EhkLiveBox {
     pub anchor_travel: Vec<EhkAnchorTravelEntry>
     /// GUI XP transfer requests queued from `on_hud_2d` for server-side execution via `player_add_xp_ex`.
     pub pending_srv_xp_ops: Vec<EhkPendingXpOp>
+    /// Weather Obelisk activation request `(player_id, dim, x, y, z)` queued from `on_hud_2d` for server-side `WorldWrite.set_world_weather`.
+    pub pending_srv_weather: Option<(u32, i32, i32, i32, i32)>
     /// Cached 36-slot player inventory used while `StoneworksFactory` GUI is open.
     pub stoneworks_inv: Vec<storage.SlotStack>
     /// Most recent `MCP1` `meta_id` interned by an item or combat action (`0` if none).
@@ -2133,6 +2135,7 @@ priv fn ehk_fresh_box(gen: u64) -> EhkLiveBox {
         last_staff_pos: Vec.new<(u32, i32, f64, f64, f64)>()
         anchor_travel: Vec.new<EhkAnchorTravelEntry>()
         pending_srv_xp_ops: Vec.new<EhkPendingXpOp>()
+        pending_srv_weather: .None
         stoneworks_inv: Vec.filled<storage.SlotStack>(36u64, storage.SlotStack.empty())
         last_item_meta: 0u32
         mirrored_meta_ids: Vec.new<u32>()
@@ -15619,6 +15622,9 @@ priv fn ehk_finalize_player_leave(
             xi_rm += 1u64
         }
     }
+    if box_val.pending_srv_weather is .Some((wpid, _, _, _, _)) && wpid == depart_pid {
+        box_val.pending_srv_weather = .None
+    }
     let use_legacy_cursor_skip: bool = false
     if cur_c_valid_nonempty && (has_cursor_refund || had_pending_cursor_op) {
         // The JVM drops the stack still held on the departing player's cursor; count it as an
@@ -16163,6 +16169,9 @@ priv fn ehk_on_server_tick_body(mut box_val: EhkLiveBox, host_tick: u64) -> u64 
         return host_tick
     }
     if ehk_flush_pending_xp_ops(mut box_val) {
+        marrow.Save.mark_dirty()
+    }
+    if eol_flush_pending_weather(mut box_val) {
         marrow.Save.mark_dirty()
     }
     if std.mem.take<Option<(u32, bool)>>(mut box_val.pending_srv_staff) is .Some((tpid, tsneak)) {
@@ -18267,6 +18276,12 @@ priv fn ehk_on_hud_2d_body(mut box_val: EhkLiveBox, sess: EioActiveSessionRecord
                 }
                 true
             },
+            .ActivateWeatherObelisk => {
+                if sync_online {
+                    box_val.pending_srv_weather = .Some((sync_pid, sess.dim, sess.x, sess.y, sess.z))
+                }
+                true
+            },
             _ => false,
         }
         let block_click: bool = queued_xp
@@ -18545,6 +18560,9 @@ priv fn ehk_on_net_c2s_body(mut box_val: EhkLiveBox, ch: u64, mut buf: [u8; 152]
     }
     let accepted: u32 = 0u32
     let any_changed: bool = ehk_flush_pending_xp_ops(mut box_val)
+    if eol_flush_pending_weather(mut box_val) {
+        any_changed = true
+    }
     if first_eio is .Some((first_sender, first_len)) {
         let cur_sender: u32 = first_sender
         let cur_len: u32 = first_len
@@ -20815,6 +20833,31 @@ pub fn on_entity_spawn() needs { marrow.Core, marrow.WorldRead, marrow.Save } {
             defer ehk_release_live_box(handle, persisted, move live_bx)
             let sl: [EhkLiveBox] = std.Box.view_of_mut<EhkLiveBox>(mut live_bx)
             eol_on_entity_spawn_body(mut sl[0u64], ev, bx, by, bz)
+        }
+    }
+}
+
+/// Canonical entrypoint for the `.EntityTeleport` extended hook.
+/// Cancels any entity teleport whose origin (`ev.from`) or destination (`ev.to`)
+/// lies inside an active, powered Inhibitor Obelisk in `ev.dim`.
+pub fn on_entity_teleport(ev: marrow.EntityTeleportEvent) needs { marrow.Core, marrow.Save } {
+    if !marrow.entity_teleport_event_valid(ev) {
+        return
+    }
+    let .Some(fx) = trv_floor_to_i32(ev.from.x) else { return }
+    let .Some(fy) = trv_floor_to_i32(ev.from.y) else { return }
+    let .Some(fz) = trv_floor_to_i32(ev.from.z) else { return }
+    let .Some(tx) = trv_floor_to_i32(ev.to.x) else { return }
+    let .Some(ty) = trv_floor_to_i32(ev.to.y) else { return }
+    let .Some(tz) = trv_floor_to_i32(ev.to.z) else { return }
+    match ehk_acquire_live_box() {
+        .Busy => (),
+        .Missing => (),
+        .Ready { handle, persisted, slot } => {
+            let live_bx: std.Box<EhkLiveBox> = move slot
+            defer ehk_release_live_box(handle, persisted, move live_bx)
+            let sl: [EhkLiveBox] = std.Box.view_of_mut<EhkLiveBox>(mut live_bx)
+            eol_on_entity_teleport_body(mut sl[0u64], ev.dim, fx, fy, fz, tx, ty, tz)
         }
     }
 }

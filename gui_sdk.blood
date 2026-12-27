@@ -3136,12 +3136,9 @@ priv fn egs_render_ext(
                     .None => ("Empty", EGS_COL_FLUID_DEFAULT),
                 }
                 egs_fluid_tank(th, dark, "eio.${slug}.tank", wlbl, host.obelisk.catalyst_mb, host.obelisk.catalyst_cap, wcol, marrow.rect(ox + 88.0f32, oy + 18.0f32, 16.0f32, 47.0f32))
-                // Disabled until Marrow exposes a non-privileged WorldWrite.set_weather op.
-                let go_r: marrow.Rect = marrow.rect(ox + 16.0f32, oy + 34.0f32, 34.0f32, 18.0f32)
-                let _: bool = egs_button(th, "eio.${slug}.start", "Go", false, go_r)
-                if marrow.Ui.hit_test(go_r) {
-                    let lines: [str; 1] = ["Weather control is not yet supported"]
-                    kit_vanilla.mc_tooltip_themed_sdk(th, "eio.${slug}.start.tip", "Unavailable", lines)
+                let ready: bool = weather_obelisk_can_activate(host.obelisk)
+                if egs_button(th, "eio.${slug}.start", "Go", ready, marrow.rect(ox + 16.0f32, oy + 34.0f32, 34.0f32, 18.0f32)) {
+                    act = .ActivateWeatherObelisk
                 }
             } else {
                 egs_energy_bar(th, dark, slug, host.obelisk.energy, host.obelisk.energy_cap, marrow.rect(ox + 12.0f32, oy + 14.0f32, 14.0f32, 42.0f32))
@@ -4445,10 +4442,17 @@ pub fn eio_gui_sdk_apply_action(
             true
         },
         .ActivateWeatherObelisk => {
-            // Marrow SDK v0.3.17 only exposes Admin.set_weather behind .Host (denied
-            // by registry sync, sandbox mode, and remote pack swap) and has no
-            // WorldWrite.set_weather op. Refuse activation so catalyst fluid and
-            // fireworks are not silently consumed.
+            // Pure-state fallback; live `on_hud_2d` queues `.ActivateWeatherObelisk`
+            // onto `pending_srv_weather` so `eio_activate_weather_obelisk_world`
+            // calls `WorldWrite.set_world_weather` before consuming inputs.
+            if weather_obelisk_can_activate(host.obelisk) {
+                host.obelisk.catalyst_mb -= WEATHER_OBELISK_COST_MB
+                if host.obelisk.catalyst_mb == 0i64 {
+                    host.obelisk.weather_target = .None
+                }
+                host.obelisk.has_firework = false
+                return true
+            }
             false
         },
         .StoneworksCycleStage { .. }

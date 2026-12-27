@@ -1,15 +1,10 @@
 namespace enderio
 
 // Live server-side world effects for placed Ender IO Obelisks (Aversion,
-// Inhibitor, Relocator, Attractor) and Soul Vial filter resolution.
-//
-// Weather Obelisk activation is intentionally refused at the live GUI/C2S
-// boundary because Marrow SDK v0.3.17 only exposes `Admin.set_weather` behind
-// `.Host` (`CAP_REMOTE_DENY_MASK`, denied by registry sync, sandbox mode, and
-// remote/workbench pack swap) and has no `WorldWrite.set_weather` op.
+// Inhibitor, Weather, Relocator, Attractor) and Soul Vial filter resolution.
 
 /// Number of server ticks between world-effect pulses for each active
-/// Attractor, Relocator, or Inhibitor Obelisk (staggered by obelisk index).
+/// Attractor or Relocator Obelisk (staggered by obelisk index).
 pub const EIO_OBELISK_PULSE_TICKS: u64 = 10u64
 
 /// Maximum entities queried per obelisk pulse via `WorldRead.entity_query_box`.
@@ -34,10 +29,6 @@ pub const EIO_OBELISK_ATTRACT_PULL_VEL: f64 = 0.2f64
 /// Squared distance (blocks^2) from `(x + 0.5, y + 1.0, z + 0.5)` within which
 /// a Relocator Obelisk skips re-teleporting a mob (`1.5` blocks).
 pub const EIO_OBELISK_RELOCATE_STOP_DIST_SQ: f64 = 2.25f64
-
-/// Duration in ticks of the hidden `enderio:teleport_inhibited` effect pulsed
-/// by an active Inhibitor Obelisk (`30` ticks = `1.5` s, refreshed every `10`).
-pub const EIO_OBELISK_INHIBIT_DURATION_TICKS: i32 = 30i32
 
 /// Collects up to `12` exact 64-bit entity type hashes (`xxh64("ns:path", 0)`)
 /// from filled Soul Vials stored in `ob`'s container slots (`1..=12`, skipping
@@ -179,43 +170,6 @@ priv fn eol_sync_obelisk_activation(mut box_val: EhkLiveBox) {
             .Weather | .Experience => (),
         }
         oi += 1u64
-    }
-}
-
-priv fn eol_pulse_inhibitor(ob: Obelisk) needs { marrow.WorldRead, marrow.WorldWrite } {
-    let (min_p, max_p): (marrow.Vec3d, marrow.Vec3d) = eol_query_bounds(ob)
-    let qbuf: [ai.EntityId; 64] = [ai.ENTITY_NULL; 64]
-    let qn: u64 = marrow.WorldRead.entity_query_box(ob.dim, min_p, max_p, mut qbuf).to_u64()
-    if qn == 0u64 {
-        return
-    }
-    let lim: u64 = if qn < EIO_OBELISK_QUERY_CAP { qn } else { EIO_OBELISK_QUERY_CAP }
-    let eff_hash: u64 = content.id_hash_full(EIO_EFFECT_TELEPORT_INHIBITED)
-    let eff_flags: u8 = marrow.EFFECT_APPLY_AMBIENT | marrow.EFFECT_APPLY_REPLACE_SHORTER
-    let qi: u64 = 0u64
-    while qi < lim {
-        let eid: ai.EntityId = qbuf[qi]
-        qi += 1u64
-        if ai.EntityId.is_null(eid) {
-            continue
-        }
-        let .Some(info) = marrow.WorldRead.entity_get(eid) else { continue }
-        if !eol_is_live_living(info, true) {
-            continue
-        }
-        let .Some(fx) = trv_floor_to_i32(info.pos.x) else { continue }
-        let .Some(fy) = trv_floor_to_i32(info.pos.y) else { continue }
-        let .Some(fz) = trv_floor_to_i32(info.pos.z) else { continue }
-        if !Obelisk.in_range(ob, info.dim, fx, fy, fz) {
-            continue
-        }
-        let _: bool = marrow.WorldWrite.entity_effect_ex(
-            eid.bits,
-            eff_hash,
-            EIO_OBELISK_INHIBIT_DURATION_TICKS,
-            0u8,
-            eff_flags,
-        )
     }
 }
 
@@ -375,7 +329,6 @@ priv fn eol_tick_obelisks_world(box_val: EhkLiveBox) needs { marrow.WorldRead, m
             continue
         }
         match ob.kind {
-            .Inhibitor => eol_pulse_inhibitor(ob),
             .Attractor => {
                 let vials: [u64; 12] = [0u64; 12]
                 let vcnt: u64 = eio_obelisk_collect_vial_hashes(
@@ -396,7 +349,7 @@ priv fn eol_tick_obelisks_world(box_val: EhkLiveBox) needs { marrow.WorldRead, m
                 )
                 eol_pulse_relocator(ob, obs, vials, vcnt)
             },
-            .Aversion | .Weather | .Experience => (),
+            .Aversion | .Inhibitor | .Weather | .Experience => (),
         }
     }
 }
@@ -445,4 +398,123 @@ priv fn eol_on_entity_spawn_body(
     if eol_should_cancel_spawn(box_val, ev, bx, by, bz) {
         marrow.Core.cancel_event()
     }
+}
+
+priv fn eol_on_entity_teleport_body(
+    mut box_val: EhkLiveBox,
+    dim: i32,
+    fx: i32,
+    fy: i32,
+    fz: i32,
+    tx: i32,
+    ty: i32,
+    tz: i32,
+) needs { marrow.Core, marrow.Save } {
+    if !box_val.has_world {
+        if !ehk_ensure_world_hydrated(mut box_val) || !box_val.has_world {
+            return
+        }
+    }
+    let obs: [Obelisk] = box_val.live.state.obelisks.obelisks.view_of()
+    if is_teleport_blocked(obs, dim, fx, fy, fz) || is_teleport_blocked(obs, dim, tx, ty, tz) {
+        marrow.Core.cancel_event()
+    }
+}
+
+/// Maps a `WeatherTarget` to its `marrow.WEATHER_*` kind byte for `WorldWrite.set_world_weather`.
+pub fn eio_weather_target_to_sdk_kind(target: WeatherTarget) -> Option<u8> {
+    match target {
+        .Clear => .Some(marrow.WEATHER_CLEAR),
+        .Rain => .Some(marrow.WEATHER_RAIN),
+        .Thunder => .Some(marrow.WEATHER_THUNDER),
+        .None => .None,
+    }
+}
+
+/// Activates a placed Weather Obelisk at `(dim, x, y, z)` via `WorldWrite.set_world_weather`
+/// (passing `0` for vanilla's default random duration).
+///
+/// Validates the placed obelisk, upkeep FE (`0` for Weather), catalyst fluid, and firework
+/// rocket before calling `set_world_weather`. Consumes `WEATHER_OBELISK_COST_MB` and one
+/// firework rocket only when `set_world_weather` returns `true`, so weatherless dimensions
+/// (such as the Nether or End) never lose inputs.
+pub fn eio_activate_weather_obelisk_world(
+    mut host: EioLiveScreenHost,
+    mut st: EnderIoModState,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> bool needs { marrow.WorldWrite } {
+    let .Some(oi) = elh_find_obelisk(st, dim, x, y, z) else {
+        return false
+    }
+    let ob: Obelisk = st.obelisks.obelisks[oi]
+    let upkeep: i64 = obelisk_upkeep_fe_t(.Weather)
+    if ob.kind != .Weather || ob.energy < upkeep {
+        return false
+    }
+    if !weather_obelisk_can_activate(host.obelisk) {
+        return false
+    }
+    let .Some(wkind) = eio_weather_target_to_sdk_kind(host.obelisk.weather_target) else {
+        return false
+    }
+    if !marrow.WorldWrite.set_world_weather(dim, wkind, 0u32) {
+        return false
+    }
+    if upkeep > 0i64 {
+        st.obelisks.obelisks[oi].energy -= upkeep
+    }
+    host.obelisk.catalyst_mb -= WEATHER_OBELISK_COST_MB
+    if host.obelisk.catalyst_mb == 0i64 {
+        host.obelisk.weather_target = .None
+    }
+    let opos: u64 = graph.pack_pos(x, y, z)
+    let consumed_slot: bool = false
+    if eio_find_obelisk_slots(st.obelisk_slots.view_of(), dim, opos) is .Some(si) {
+        let slots: [storage.SlotStack; 13] = st.obelisk_slots[si].slots
+        if elh_is_firework_rocket(slots[0u64]) {
+            let fw: storage.SlotStack = slots[0u64]
+            let next_fw: storage.SlotStack = if fw.count > 1i32 {
+                storage.SlotStack { item_hash: fw.item_hash, count: fw.count - 1i32, max_stack: fw.max_stack, meta_id: fw.meta_id }
+            } else {
+                storage.SlotStack.empty()
+            }
+            slots[0u64] = next_fw
+            eio_set_obelisk_slots(mut st.obelisk_slots, dim, opos, slots)
+            if host.active_ext_kind == .Some(.WeatherObelisk)
+                && host.base.container.dim == dim
+                && host.base.container.bx == x
+                && host.base.container.by == y
+                && host.base.container.bz == z
+                && host.base.container.defs.len() > 0u64
+            {
+                elh_set_slot_if_diff(mut host.base.container, 0u16, next_fw)
+            }
+            host.obelisk.has_firework = elh_is_firework_rocket(next_fw)
+            consumed_slot = true
+        }
+    }
+    if !consumed_slot {
+        host.obelisk.has_firework = false
+    }
+    true
+}
+
+priv fn eol_flush_pending_weather(mut box_val: EhkLiveBox) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    let .Some((pid, dim, x, y, z)) = std.mem.take<Option<(u32, i32, i32, i32, i32)>>(mut box_val.pending_srv_weather) else {
+        return false
+    }
+    if !ehk_player_is_online(pid) || !ehk_player_within_block_reach(pid, dim, x, y, z) {
+        return false
+    }
+    if eio_activate_weather_obelisk_world(mut box_val.live.host, mut box_val.live.state, dim, x, y, z) {
+        if box_val.live.host.active_ext_kind == .Some(.WeatherObelisk) {
+            elh_ext_push_sync(.WeatherObelisk, mut box_val.live.host)
+        }
+        box_val.live.dirty = true
+        return true
+    }
+    false
 }

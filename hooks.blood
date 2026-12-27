@@ -14917,6 +14917,7 @@ priv fn ehk_on_server_tick_body(mut box_val: EhkLiveBox, host_tick: u64) -> u64 
     }
     ehk_flush_pending_player_inv(mut box_val)
     if !box_val.has_world {
+        ehk_step_live_electromagnets(mut box_val)
         return host_tick
     }
     if std.mem.take<Option<(u32, bool)>>(mut box_val.pending_srv_staff) is .Some((tpid, tsneak)) {
@@ -14945,6 +14946,7 @@ priv fn ehk_on_server_tick_body(mut box_val: EhkLiveBox, host_tick: u64) -> u64 
         mut collected,
         mut box_val.live.host.vacuum_storage,
     )
+    ehk_step_live_vacuums(mut box_val)
     box_val.live.dirty = true
 
     ehk_portbus_sync_endpoints(mut box_val)
@@ -15017,7 +15019,515 @@ priv fn ehk_on_server_tick_body(mut box_val: EhkLiveBox, host_tick: u64) -> u64 
             ti += 1u64
         }
     }
+    ehk_step_live_electromagnets(mut box_val)
     box_val.live.state.tick
+}
+
+priv fn ehk_entity_in_slice(ids: [ai.EntityId], count: u64, target: ai.EntityId) -> bool {
+    let i: u64 = 0u64
+    while i < count {
+        if ids[i].bits == target.bits {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn ehk_vacuum_free_space_27(
+    pool: MachinePool,
+    idx: u64,
+    overflow: resource.Inventory,
+    key: resource.ResourceKey,
+    max_stack: i64,
+) -> i64 {
+    let total: i64 = 0i64
+    let base: u64 = idx * MACHINE_IN_STRIDE
+    let s: u64 = 0u64
+    while s < MACHINE_IN_STRIDE {
+        let cur: resource.ResourceStack = resource.Inventory.get(pool.in_inv, base + s)
+        if resource.stack_is_empty(cur) || cur.key.bits == key.bits {
+            let lim: i64 = ehk_min_i64(resource.Inventory.get_slot_limit(pool.in_inv, base + s), max_stack)
+            let used: i64 = if resource.stack_is_empty(cur) { 0i64 } else { cur.amount }
+            if used < lim {
+                total = resource.sat_add_i64(total, lim - used)
+            }
+        }
+        s += 1u64
+    }
+    let o: u64 = 0u64
+    while o < EIO_VACUUM_OVERFLOW_SLOTS {
+        let cur: resource.ResourceStack = resource.Inventory.get(overflow, o)
+        if resource.stack_is_empty(cur) || cur.key.bits == key.bits {
+            let lim: i64 = ehk_min_i64(resource.Inventory.get_slot_limit(overflow, o), max_stack)
+            let used: i64 = if resource.stack_is_empty(cur) { 0i64 } else { cur.amount }
+            if used < lim {
+                total = resource.sat_add_i64(total, lim - used)
+            }
+        }
+        o += 1u64
+    }
+    total
+}
+
+priv fn ehk_vacuum_insert_27(
+    mut pool: MachinePool,
+    idx: u64,
+    mut overflow: resource.Inventory,
+    key: resource.ResourceKey,
+    amount: i64,
+    max_stack: i64,
+) -> i64 {
+    if amount <= 0i64 {
+        return 0i64
+    }
+    let rem: i64 = amount
+    let base: u64 = idx * MACHINE_IN_STRIDE
+    // Pass 1: merge into existing matching stacks (primary, then overflow).
+    let s: u64 = 0u64
+    while s < MACHINE_IN_STRIDE && rem > 0i64 {
+        let cur: resource.ResourceStack = resource.Inventory.get(pool.in_inv, base + s)
+        if cur.key.bits == key.bits && cur.amount > 0i64 {
+            let lim: i64 = ehk_min_i64(resource.Inventory.get_slot_limit(pool.in_inv, base + s), max_stack)
+            if cur.amount < lim {
+                let want: i64 = ehk_min_i64(rem, lim - cur.amount)
+                let took: i64 = resource.Inventory.insert_at(mut pool.in_inv, base + s, key, want, false)
+                rem -= took
+            }
+        }
+        s += 1u64
+    }
+    let o: u64 = 0u64
+    while o < EIO_VACUUM_OVERFLOW_SLOTS && rem > 0i64 {
+        let cur: resource.ResourceStack = resource.Inventory.get(overflow, o)
+        if cur.key.bits == key.bits && cur.amount > 0i64 {
+            let lim: i64 = ehk_min_i64(resource.Inventory.get_slot_limit(overflow, o), max_stack)
+            if cur.amount < lim {
+                let want: i64 = ehk_min_i64(rem, lim - cur.amount)
+                let took: i64 = resource.Inventory.insert_at(mut overflow, o, key, want, false)
+                rem -= took
+            }
+        }
+        o += 1u64
+    }
+    // Pass 2: fill empty slots (primary, then overflow).
+    s = 0u64
+    while s < MACHINE_IN_STRIDE && rem > 0i64 {
+        let cur: resource.ResourceStack = resource.Inventory.get(pool.in_inv, base + s)
+        if resource.stack_is_empty(cur) {
+            let lim: i64 = ehk_min_i64(resource.Inventory.get_slot_limit(pool.in_inv, base + s), max_stack)
+            if lim > 0i64 {
+                let want: i64 = ehk_min_i64(rem, lim)
+                let took: i64 = resource.Inventory.insert_at(mut pool.in_inv, base + s, key, want, false)
+                rem -= took
+            }
+        }
+        s += 1u64
+    }
+    o = 0u64
+    while o < EIO_VACUUM_OVERFLOW_SLOTS && rem > 0i64 {
+        let cur: resource.ResourceStack = resource.Inventory.get(overflow, o)
+        if resource.stack_is_empty(cur) {
+            let lim: i64 = ehk_min_i64(resource.Inventory.get_slot_limit(overflow, o), max_stack)
+            if lim > 0i64 {
+                let want: i64 = ehk_min_i64(rem, lim)
+                let took: i64 = resource.Inventory.insert_at(mut overflow, o, key, want, false)
+                rem -= took
+            }
+        }
+        o += 1u64
+    }
+    amount - rem
+}
+
+priv fn ehk_step_live_vacuums(mut box_val: EhkLiveBox) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    let n: u64 = box_val.live.state.world.machines.kind.len()
+    if n == 0u64 {
+        return
+    }
+    let h_item: u64 = content.id_hash_full("minecraft:item")
+    let h_xp: u64 = content.id_hash_full("minecraft:experience_orb")
+    let max_xp_pts: i64 = XP_VACUUM_TANK_CAP_MB / XP_MB_PER_POINT
+    let scratch: [ai.EntityId; 64] = [ai.ENTITY_NULL; 64]
+    let consumed_orbs: [ai.EntityId; 64] = [ai.ENTITY_NULL; 64]
+    let consumed_orb_cnt: u64 = 0u64
+    let empty_tags: [u32; 1] = [0u32; 1]
+    let changed: bool = false
+    let i: u64 = 0u64
+    while i < n {
+        let kind: MachineKind = box_val.live.state.world.machines.kind[i]
+        let is_item_vac: bool = kind == .VacuumChest
+        let is_xp_vac: bool = kind == .XpVacuum
+        if is_item_vac || is_xp_vac {
+            let dim: i32 = box_val.live.state.world.machines.dim[i]
+            let x: i32 = box_val.live.state.world.machines.pos_x[i]
+            let y: i32 = box_val.live.state.world.machines.pos_y[i]
+            let z: i32 = box_val.live.state.world.machines.pos_z[i]
+            let pwr: bool = marrow.WorldRead.redstone_get(dim, x, y, z) > 0u8
+            box_val.live.state.world.machines.redstone_powered[i] = pwr
+            let mode: RedstoneMode = box_val.live.state.world.machines.redstone_mode[i]
+            let can_run: bool = redstone_allows(mode, pwr)
+            if can_run && is_xp_vac {
+                let cur_pts: i64 = box_val.live.state.world.machines.xp_points[i]
+                if cur_pts >= max_xp_pts {
+                    can_run = false
+                }
+            }
+            if can_run {
+                let r: f64 = std.num.clamp<u8>(box_val.live.state.world.machines.range[i], VACUUM_RANGE_MIN, VACUUM_RANGE_MAX).to_f64()
+                let bx: f64 = x.to_f64()
+                let by: f64 = y.to_f64()
+                let bz: f64 = z.to_f64()
+                let qmin: marrow.Vec3d = marrow.Vec3d { x: bx - r, y: by - r, z: bz - r }
+                let qmax: marrow.Vec3d = marrow.Vec3d { x: bx + 1.0f64 + r, y: by + 1.0f64 + r, z: bz + 1.0f64 + r }
+                let hits: u32 = marrow.WorldRead.entity_query_box(dim, qmin, qmax, mut scratch)
+                let h_end: u64 = if hits.to_u64() > scratch.len() { scratch.len() } else { hits.to_u64() }
+                if is_item_vac && h_end > 0u64 {
+                    let pos_packed: u64 = graph.pack_pos(x, y, z)
+                    let ei: u64 = eio_get_or_create_vacuum_storage(mut box_val.live.host.vacuum_storage, dim, pos_packed)
+                    let hi: u64 = 0u64
+                    while hi < h_end {
+                        let eid: ai.EntityId = scratch[hi]
+                        hi += 1u64
+                        if ai.EntityId.is_null(eid) {
+                            continue
+                        }
+                        let .Some(info) = marrow.WorldRead.entity_get(eid) else {
+                            continue
+                        }
+                        if info.dim != dim || (info.flags & marrow.ENTITY_FLAG_DEAD) != 0u32 || info.type_hash != h_item {
+                            continue
+                        }
+                        let sh: marrow.StackHandle = marrow.WorldRead.entity_item(eid, marrow.ENTITY_HAND_MAIN)
+                        if marrow.stack_handle_is_empty(sh) || sh.amount <= 0i64 || ehk_stack_handle_has_invalid_meta(sh) {
+                            continue
+                        }
+                        let meta_id: u32 = ehk_stack_handle_meta_id(sh)
+                        let rk: resource.ResourceKey = eio_raw_item_hash_to_rkey(mut box_val.live.state.raw_item_hashes, sh.key.bits, meta_id)
+                        if !resource.key_is_valid(rk) {
+                            continue
+                        }
+                        let fi: i32 = box_val.live.state.world.machines.filter_idx[i]
+                        if fi >= 0i32 && fi.to_u64() < box_val.live.state.world.machines.filters.len() {
+                            let st_chk: resource.ResourceStack = resource.stack_new(rk, sh.amount)
+                            if !resource.matches(box_val.live.state.world.machines.filters[fi.to_u64()], st_chk, empty_tags[0u64..0u64]) {
+                                continue
+                            }
+                        }
+                        let item_max: i64 = match marrow.WorldRead.entity_item_details(eid, marrow.ENTITY_HAND_MAIN) {
+                            .Some(det) => if det.max_stack > 0u32 { ehk_clamp_max_stack_u32(det.max_stack).to_i64() } else { EHK_DEFAULT_MAX_STACK.to_i64() },
+                            .None => EHK_DEFAULT_MAX_STACK.to_i64(),
+                        }
+                        let free_cap: i64 = ehk_vacuum_free_space_27(
+                            box_val.live.state.world.machines,
+                            i,
+                            box_val.live.host.vacuum_storage[ei].overflow,
+                            rk,
+                            item_max,
+                        )
+                        if free_cap <= 0i64 {
+                            continue
+                        }
+                        let want_i64: i64 = ehk_min_i64(ehk_min_i64(sh.amount, free_cap), 2_147_483_647i64)
+                        let taken: marrow.StackHandle = marrow.WorldWrite.entity_item_take(eid, want_i64.to_u32())
+                        if marrow.stack_handle_is_empty(taken) || taken.amount <= 0i64 {
+                            continue
+                        }
+                        let taken_meta: u32 = ehk_stack_handle_meta_id(taken)
+                        let taken_rk: resource.ResourceKey = eio_raw_item_hash_to_rkey(mut box_val.live.state.raw_item_hashes, taken.key.bits, taken_meta)
+                        let accepted: i64 = if resource.key_is_valid(taken_rk) && !ehk_stack_handle_has_invalid_meta(taken) {
+                            ehk_vacuum_insert_27(
+                                mut box_val.live.state.world.machines,
+                                i,
+                                mut box_val.live.host.vacuum_storage[ei].overflow,
+                                taken_rk,
+                                taken.amount,
+                                item_max,
+                            )
+                        } else {
+                            0i64
+                        }
+                        if accepted > 0i64 {
+                            changed = true
+                        }
+                        if accepted < taken.amount {
+                            let rem: i64 = taken.amount - accepted
+                            let rem_sh: marrow.StackHandle = marrow.StackHandle {
+                                key: taken.key,
+                                amount: rem,
+                                aux_val: taken.aux_val,
+                            }
+                            let zero_v: marrow.Vec3d = marrow.Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 }
+                            if !marrow.WorldWrite.drop_item_ex(dim, info.pos, zero_v, rem_sh, 0i32) {
+                                let drop_bits: u64 = if resource.key_is_valid(taken_rk) { taken_rk.bits } else { taken.key.bits }
+                                let _: bool = ehk_drop_stack_queued(mut box_val, dim, x, y, z, drop_bits, rem)
+                            }
+                        }
+                        if taken.amount >= sh.amount
+                            && marrow.stack_handle_is_empty(marrow.WorldRead.entity_item(eid, marrow.ENTITY_HAND_MAIN))
+                        {
+                            let _: bool = marrow.WorldWrite.entity_despawn(eid)
+                        }
+                    }
+                } else if is_xp_vac && h_end > 0u64 {
+                    let hi: u64 = 0u64
+                    while hi < h_end {
+                        let cur_raw: i64 = box_val.live.state.world.machines.xp_points[i]
+                        let cur_pts: i64 = if cur_raw < 0i64 { 0i64 } else { cur_raw }
+                        let free_pts: i64 = max_xp_pts - cur_pts
+                        if free_pts <= 0i64 {
+                            break
+                        }
+                        let eid: ai.EntityId = scratch[hi]
+                        hi += 1u64
+                        if ai.EntityId.is_null(eid) || ehk_entity_in_slice(consumed_orbs, consumed_orb_cnt, eid) {
+                            continue
+                        }
+                        let .Some(info) = marrow.WorldRead.entity_get(eid) else {
+                            continue
+                        }
+                        if info.dim != dim || (info.flags & marrow.ENTITY_FLAG_DEAD) != 0u32 || info.type_hash != h_xp {
+                            continue
+                        }
+                        let .Some(orb) = marrow.WorldRead.xp_orb_get(eid) else {
+                            continue
+                        }
+                        if orb.value <= 0i32 || orb.count <= 0i32 {
+                            continue
+                        }
+                        let val: i64 = orb.value.to_i64()
+                        let cnt: i64 = orb.count.to_i64()
+                        let total_xp: i64 = val * cnt
+                        let safe_age: i32 = std.num.clamp<i32>(orb.age, 0i32, 32767i32)
+                        if total_xp <= free_pts {
+                            if marrow.WorldWrite.xp_orb_set(eid, 0i32, 1i32, safe_age, marrow.XP_ORB_SET_VALUE | marrow.XP_ORB_SET_COUNT) {
+                                let _: bool = marrow.WorldWrite.entity_despawn(eid)
+                                let stored: i64 = MachinePool.xp_store_points(mut box_val.live.state.world.machines, i, total_xp)
+                                if stored > 0i64 {
+                                    changed = true
+                                }
+                                if consumed_orb_cnt < consumed_orbs.len() {
+                                    consumed_orbs[consumed_orb_cnt] = eid
+                                    consumed_orb_cnt += 1u64
+                                }
+                            }
+                        } else if cnt > 1i64 {
+                            let take_cnt: i64 = free_pts / val
+                            if take_cnt >= 1i64 {
+                                let rem_cnt: i64 = cnt - take_cnt
+                                if marrow.WorldWrite.xp_orb_set(eid, orb.value, rem_cnt.to_i32(), safe_age, marrow.XP_ORB_SET_COUNT) {
+                                    let stored: i64 = MachinePool.xp_store_points(mut box_val.live.state.world.machines, i, take_cnt * val)
+                                    if stored > 0i64 {
+                                        changed = true
+                                    }
+                                }
+                            }
+                        } else {
+                            let rem_val: i64 = val - free_pts
+                            if rem_val >= 1i64
+                                && marrow.WorldWrite.xp_orb_set(eid, rem_val.to_i32(), 1i32, safe_age, marrow.XP_ORB_SET_VALUE)
+                            {
+                                let stored: i64 = MachinePool.xp_store_points(mut box_val.live.state.world.machines, i, free_pts)
+                                if stored > 0i64 {
+                                    changed = true
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i += 1u64
+    }
+    if changed {
+        box_val.live.dirty = true
+        marrow.Save.mark_dirty()
+    }
+}
+
+priv fn ehk_is_electromagnet_on(box_val: EhkLiveBox, pid: u32, singleplayer_cfg_on: bool) -> bool {
+    let i: u64 = 0u64
+    while i < box_val.electromagnet_on.len() {
+        let (p, on): (u32, bool) = box_val.electromagnet_on[i]
+        if p == pid {
+            return on
+        }
+        i += 1u64
+    }
+    singleplayer_cfg_on
+}
+
+priv fn ehk_player_magnet_suppressed(pid: u32) -> bool needs { marrow.WorldRead } {
+    if marrow.WorldRead.player_vitals(pid) is .Some(v) {
+        if (v.flags & (marrow.PLAYER_FLAG_SNEAKING | marrow.PLAYER_FLAG_DEAD)) != 0u32 {
+            return true
+        }
+        if v.game_mode == marrow.GAME_MODE_SPECTATOR {
+            return true
+        }
+        return false
+    }
+    if marrow.WorldRead.entity_get(marrow.player_entity(pid)) is .Some(info) {
+        let mask: u32 = marrow.ENTITY_FLAG_SNEAKING | marrow.ENTITY_FLAG_DEAD | marrow.ENTITY_FLAG_SPECTATOR
+        return (info.flags & mask) != 0u32
+    }
+    false
+}
+
+priv fn ehk_step_live_electromagnets(mut box_val: EhkLiveBox) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    let cfg_on: bool = ehk_cfg_is_truthy(marrow.Save.cfg_get(EIO_CFG_ELECTROMAGNET, "0"))
+    if !cfg_on && box_val.electromagnet_on.len() == 0u64 {
+        return
+    }
+    let pids: [u32; 256] = [0u32; 256]
+    let pcnt_raw: u32 = marrow.WorldRead.player_list(mut pids)
+    let pcnt: u64 = if pcnt_raw.to_u64() > pids.len() { pids.len() } else { pcnt_raw.to_u64() }
+    if pcnt == 0u64 {
+        return
+    }
+    let sp_default: bool = pcnt == 1u64 && cfg_on
+    let h_mag: u64 = content.id_hash_full("enderio:electromagnet")
+    let drop_mag: u64 = ehk_drop_hash(h_mag)
+    let h_item: u64 = content.id_hash_full("minecraft:item")
+    let h_xp: u64 = content.id_hash_full("minecraft:experience_orb")
+    let range: f64 = ELECTROMAGNET_DEFAULT_RANGE
+    let range_sq: f64 = range * range
+    let scratch: [ai.EntityId; 64] = [ai.ENTITY_NULL; 64]
+    let pi: u64 = 0u64
+    while pi < pcnt {
+        let pid: u32 = pids[pi]
+        pi += 1u64
+        if pid == 0u32 || !ehk_is_electromagnet_on(box_val, pid, sp_default) {
+            continue
+        }
+        if ehk_player_magnet_suppressed(pid) {
+            continue
+        }
+        let found_slot: Option<(u16, marrow.StackHandle, bool, i64, u32)> = .None
+        let sl: u16 = 0u16
+        while sl < 41u16 {
+            let sh: marrow.StackHandle = marrow.WorldRead.player_slot_get(pid, sl)
+            if !marrow.stack_handle_is_empty(sh) && sh.amount == 1i64 {
+                let is_packed: bool = sh.key.bits != h_mag && resource.key_base(sh.key).bits == drop_mag
+                if sh.key.bits == h_mag || is_packed {
+                    let aux_meta: u32 = ehk_stack_handle_aux_meta(sh)
+                    let old_meta: u32 = if aux_meta != 0u32 {
+                        aux_meta
+                    } else if is_packed {
+                        resource.key_meta_hash(sh.key)
+                    } else {
+                        0u32
+                    }
+                    let cur_fe: i64 = ehk_decode_energy_meta(box_val.live.host.components, old_meta)
+                    if cur_fe >= ELECTROMAGNET_FE_PER_TICK {
+                        found_slot = .Some((sl, sh, is_packed, cur_fe, old_meta))
+                        break
+                    }
+                }
+            }
+            sl += 1u16
+        }
+        let .Some((mag_slot, mag_sh, is_packed_key, cur_fe, old_meta)) = found_slot else {
+            continue
+        }
+        let ppos: marrow.Vec3d = match marrow.WorldRead.player_pose(pid) {
+            .Some((p, _, _)) => p,
+            .None => marrow.WorldRead.player_pos(pid),
+        }
+        if !std.f64.is_finite(ppos.x) || !std.f64.is_finite(ppos.y) || !std.f64.is_finite(ppos.z) {
+            continue
+        }
+        let pdim: i32 = marrow.WorldRead.player_dim(pid)
+        let qmin: marrow.Vec3d = marrow.Vec3d { x: ppos.x - range, y: ppos.y - range, z: ppos.z - range }
+        let qmax: marrow.Vec3d = marrow.Vec3d { x: ppos.x + range, y: ppos.y + range, z: ppos.z + range }
+        let hits: u32 = marrow.WorldRead.entity_query_box(pdim, qmin, qmax, mut scratch)
+        let h_end: u64 = if hits.to_u64() > scratch.len() { scratch.len() } else { hits.to_u64() }
+        let pulled: u32 = 0u32
+        let hi: u64 = 0u64
+        while hi < h_end && pulled < ELECTROMAGNET_MAX_PULL_PER_TICK {
+            let eid: ai.EntityId = scratch[hi]
+            hi += 1u64
+            if ai.EntityId.is_null(eid) {
+                continue
+            }
+            let .Some(info) = marrow.WorldRead.entity_get(eid) else {
+                continue
+            }
+            if info.dim != pdim || (info.flags & marrow.ENTITY_FLAG_DEAD) != 0u32 {
+                continue
+            }
+            let is_item: bool = info.type_hash == h_item
+            let is_xp: bool = info.type_hash == h_xp
+            if !is_item && !is_xp {
+                continue
+            }
+            if is_item {
+                if marrow.stack_handle_is_empty(marrow.WorldRead.entity_item(eid, marrow.ENTITY_HAND_MAIN)) {
+                    continue
+                }
+                if marrow.WorldRead.entity_details(eid) is .Some(det) {
+                    if (det.flags & marrow.ED_FLAG_PICKUP_DELAY) != 0u32 {
+                        continue
+                    }
+                }
+            } else {
+                if marrow.WorldRead.xp_orb_get(eid) is .Some(orb) {
+                    if orb.value <= 0i32 || orb.count <= 0i32 {
+                        continue
+                    }
+                }
+            }
+            let dx: f64 = ppos.x - info.pos.x
+            let dy: f64 = ppos.y - info.pos.y
+            let dz: f64 = ppos.z - info.pos.z
+            let dsq: f64 = dx * dx + dy * dy + dz * dz
+            if !std.f64.is_finite(dsq) || dsq > range_sq || dsq <= 1.0e-12f64 {
+                continue
+            }
+            let dist: f64 = std.f64.sqrt(dsq)
+            let t: f64 = std.num.clamp<f64>(1.0f64 - dist / range, 0.0f64, 1.0f64)
+            let speed: f64 = ELECTROMAGNET_SPEED_MIN + t * (ELECTROMAGNET_SPEED_MAX - ELECTROMAGNET_SPEED_MIN)
+            let step: f64 = if speed > dist { dist } else { speed }
+            let inv: f64 = 1.0f64 / dist
+            let vx: f64 = dx * inv * step
+            let vy_raw: f64 = dy * inv * step
+            let vy: f64 = if dy > 0.1f64 { vy_raw + 0.04f64 } else { vy_raw }
+            let vz: f64 = dz * inv * step
+            if marrow.WorldWrite.entity_set_velocity(eid, vx.to_f32(), vy.to_f32(), vz.to_f32()) {
+                pulled += 1u32
+            }
+        }
+        if pulled > 0u32 {
+            let clamped_fe: i64 = if cur_fe > ELECTROMAGNET_ENERGY_CAP { ELECTROMAGNET_ENERGY_CAP } else { cur_fe }
+            let next_fe: i64 = clamped_fe - ELECTROMAGNET_FE_PER_TICK
+            if eio_intern_energy_meta(mut box_val.live.host.components, next_fe) is .Some(new_meta) {
+                let next_key: resource.ResourceKey = if is_packed_key {
+                    resource.key_with_meta(mag_sh.key, new_meta)
+                } else {
+                    mag_sh.key
+                }
+                let next_sh: marrow.StackHandle = marrow.StackHandle {
+                    key: next_key,
+                    amount: mag_sh.amount,
+                    aux_val: new_meta.to_u64(),
+                }
+                if ehk_mirror_component_tracked(box_val.live.host.components, mut box_val.mirrored_meta_ids, new_meta)
+                    && marrow.WorldWrite.set_player_slot(pid, mag_slot, next_sh)
+                {
+                    if old_meta != component.META_ID_EMPTY && old_meta != new_meta {
+                        ehk_release_if_unmirrored(mut box_val.live.host.components, box_val.mirrored_meta_ids.view_of(), old_meta)
+                    }
+                    box_val.has_world = true
+                    box_val.world_checked = true
+                    box_val.world_status = EhkWorldStatus.Loaded
+                    box_val.live.dirty = true
+                    marrow.Save.mark_dirty()
+                } else if new_meta != old_meta {
+                    ehk_release_if_unmirrored(mut box_val.live.host.components, box_val.mirrored_meta_ids.view_of(), new_meta)
+                }
+            }
+        }
+    }
 }
 
 priv const EHK_HUD_HIDDEN_CFG_KEY: str = "hud.hidden"

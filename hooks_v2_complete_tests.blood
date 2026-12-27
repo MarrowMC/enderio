@@ -613,7 +613,7 @@ test "hv2_all_items_combat_and_clot_mrc2_hydration" {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             let m: u32 = match SoulVialPayload.new("minecraft:cow", 10.0f32, "Bessie") {
-                .Some(p) => match encode_soul_vial_mcp1(p) {
+                .Some(p) => match encode_soul_vial_mcp1_with_snbt(p, "{id:\"minecraft:cow\",Health:10.0f}") {
                     .Some(raw) => eio_intern_mcp1_patch(mut bv.live.host.components, raw.view_of()) ?? 0u32,
                     .None => 0u32,
                 },
@@ -625,18 +625,30 @@ test "hv2_all_items_combat_and_clot_mrc2_hydration" {
         _ => 0u32,
     }
     assert vial_mid != 0u32
+    let prev_vial_slot: marrow.StackHandle = provide { marrow.SimHost(s) } {
+        let prev: marrow.StackHandle = marrow.WorldRead.player_slot_get(HV2_PID, 0u16)
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 0u16, marrow.StackHandle {
+            key: resource.key_from_bits(content.id_hash_full("enderio:filled_soul_vial")),
+            amount: 1i64,
+            aux_val: vial_mid.to_u64(),
+        })
+        prev
+    }
     marrow.sim_set_event_context(
         s,
         hv2_ev(HV2_HOOK_ITEM, 0i32, 1i32, 64i32, 1i32, FACE_UP, HV2_PID, 0u64, content.id_hash_full("enderio:filled_soul_vial"), vial_mid, 0u32),
     )
     provide { marrow.SimHost(s) } { assert on_item_action() == DS_ACTION_SUCCESS }
 
-    // SoulVial capture of the spawned cow near (1, 65, 1).
+    // SoulVial capture of the spawned cow near (1, 65, 1) using the swapped empty vial in slot 0.
     marrow.sim_set_event_context(
         s,
         hv2_ev(HV2_HOOK_ITEM, 0i32, 1i32, 65i32, 1i32, mesh.FACE_NONE, HV2_PID, 0u64, content.id_hash_full("enderio:empty_soul_vial"), 0u32, 0u32),
     )
-    provide { marrow.SimHost(s) } { assert on_item_action() == DS_ACTION_SUCCESS }
+    provide { marrow.SimHost(s) } {
+        assert on_item_action() == DS_ACTION_SUCCESS
+        let _: bool = marrow.WorldWrite.set_player_slot(HV2_PID, 0u16, prev_vial_slot)
+    }
 
     // ExperienceRod deposit & withdraw against XpObelisk.
     assert hv2_place(s, 12i32, 64i32, 0i32, "enderio:xp_obelisk")

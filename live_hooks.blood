@@ -5309,8 +5309,56 @@ priv fn elh_clamp_i32_i64(v: i64) -> i32 {
     }
 }
 
+/// Applies a signed XP point delta via `marrow.WorldWrite.player_add_xp_ex` with `XP_KEEP_SCORE`,
+/// returning `(actual_delta, new_total)` on success or `.None` if the host rejected the update.
+/// Clamps withdrawals to `i32::MAX - prev_xp` and deposits to `-prev_xp` so callers never void or
+/// mint XP across the `i32` boundary.
+pub fn eio_live_apply_player_xp_delta(
+    player_id: u32,
+    prev_xp: i64,
+    signed_delta: i64,
+) -> Option<(i64, i32)> needs { marrow.WorldWrite } {
+    if prev_xp < 0i64 || signed_delta == 0i64 {
+        return .None
+    }
+    let base: i64 = if prev_xp > ELH_I32_MAX_I64 { ELH_I32_MAX_I64 } else { prev_xp }
+    let want: i64 = if signed_delta > 0i64 {
+        let room: i64 = ELH_I32_MAX_I64 - base
+        if signed_delta > room { room } else { signed_delta }
+    } else {
+        let max_take: i64 = -base
+        if signed_delta < max_take { max_take } else { signed_delta }
+    }
+    if want == 0i64 {
+        return .None
+    }
+    let d: i32 = elh_clamp_i32_i64(want)
+    let after: i32 = marrow.WorldWrite.player_add_xp_ex(player_id, d, marrow.XP_KEEP_SCORE)
+    if after < 0i32 {
+        return .None
+    }
+    let after_i64: i64 = after.to_i64()
+    if want > 0i64 {
+        if after_i64 <= base {
+            return .None
+        }
+        let given: i64 = after_i64 - base
+        let capped: i64 = if given > want { want } else { given }
+        .Some((capped, after))
+    } else {
+        if after_i64 >= base {
+            return .None
+        }
+        let taken: i64 = base - after_i64
+        let limit: i64 = -want
+        let capped: i64 = if taken > limit { limit } else { taken }
+        .Some((-capped, after))
+    }
+}
+
 /// Forwards validated `outcome.teleport` and `outcome.xp_moved` from `apply_eio_c2s` to
-/// `marrow.World` (`player_teleport` and `player_add_xp`) instead of discarding them.
+/// `marrow.WorldWrite` (`player_teleport` and `player_add_xp_ex` with `XP_KEEP_SCORE`) instead
+/// of discarding them.
 pub fn eio_live_forward_c2s_outcome(
     player_id: u32,
     pkt: EioC2sPacket,
@@ -5329,8 +5377,8 @@ pub fn eio_live_forward_c2s_outcome(
     let signed_xp: i64 = eio_xp_transfer_signed_delta(pkt, outcome)
     let (xp_delta, xp_after): (i32, i32) = if signed_xp != 0i64 {
         let d: i32 = elh_clamp_i32_i64(signed_xp)
-        let after: i32 = marrow.WorldWrite.player_add_xp(player_id, d)
-        (d, after)
+        let after: i32 = marrow.WorldWrite.player_add_xp_ex(player_id, d, marrow.XP_KEEP_SCORE)
+        if after < 0i32 { (0i32, after) } else { (d, after) }
     } else {
         (0i32, 0i32)
     }
@@ -5342,9 +5390,10 @@ pub fn eio_live_forward_c2s_outcome(
     }
 }
 
-/// Applies `pkt` via `apply_eio_c2s` (synchronizing `st.player_xp_points` with `marrow.World`
+/// Applies `pkt` via `apply_eio_c2s` (synchronizing `st.player_xp_points` with `marrow.WorldRead`
 /// on `XpObeliskTransfer` packets) and forwards `outcome.teleport` and `outcome.xp_moved` to
-/// `marrow.World` via `eio_live_forward_c2s_outcome`.
+/// `marrow.WorldWrite`. Rolls back or reconciles the XP Obelisk tank when `player_add_xp_ex`
+/// fails or clamps at `0..=i32::MAX` so XP is never duped or voided.
 pub fn eio_live_apply_c2s_world(
     mut st: EnderIoModState,
     player_id: u32,
@@ -5352,10 +5401,64 @@ pub fn eio_live_apply_c2s_world(
     sender: EioSenderContext,
     mut screen_rev: u32,
 ) -> EioForwardedC2sOutcome needs { marrow.WorldRead, marrow.WorldWrite } fails { EioNetError } {
-    if pkt is .XpObeliskTransfer { .. } {
+    if pkt is .XpObeliskTransfer { dim, pos, .. } {
         let (_, _, world_xp): (i32, f32, i32) = marrow.WorldRead.player_xp(player_id)
-        if world_xp >= 0i32 {
-            st.player_xp_points = world_xp.to_i64()
+        if world_xp < 0i32 {
+            fail EioNetError.AccessDenied
+        }
+        let prev_pxp: i64 = world_xp.to_i64()
+        st.player_xp_points = prev_pxp
+        let (bx, by, bz): (i32, i32, i32) = graph.unpack_pos(pos)
+        let ob_idx_opt: Option<u64> = eio_machine_index_at(st, dim, bx, by, bz)
+        let prev_mxp: i64 = match ob_idx_opt {
+            .Some(i) => st.world.machines.xp_points[i],
+            .None => 0i64,
+        }
+        let outcome: EioC2sOutcome = apply_eio_c2s(mut st, pkt, sender, mut screen_rev)?
+        let signed_xp: i64 = eio_xp_transfer_signed_delta(pkt, outcome)
+        if signed_xp == 0i64 {
+            return EioForwardedC2sOutcome {
+                outcome: move outcome,
+                teleport_applied: false,
+                xp_delta_applied: 0i32,
+                player_xp_after: world_xp,
+            }
+        }
+        match eio_live_apply_player_xp_delta(player_id, prev_pxp, signed_xp) {
+            .Some((actual_delta, after)) => {
+                if ob_idx_opt is .Some(i) {
+                    if actual_delta > 0i64 {
+                        st.world.machines.xp_points[i] = if prev_mxp > actual_delta { prev_mxp - actual_delta } else { 0i64 }
+                    } else {
+                        st.world.machines.xp_points[i] = resource.sat_add_i64(prev_mxp, -actual_delta)
+                    }
+                }
+                st.player_xp_points = after.to_i64()
+                let adj: EioC2sOutcome = move outcome
+                adj.xp_moved = if actual_delta < 0i64 { -actual_delta } else { actual_delta }
+                adj.changed = adj.xp_moved > 0i64
+                return EioForwardedC2sOutcome {
+                    outcome: move adj,
+                    teleport_applied: false,
+                    xp_delta_applied: elh_clamp_i32_i64(actual_delta),
+                    player_xp_after: after,
+                }
+            },
+            .None => {
+                if ob_idx_opt is .Some(i) {
+                    st.world.machines.xp_points[i] = prev_mxp
+                }
+                st.player_xp_points = prev_pxp
+                let adj: EioC2sOutcome = move outcome
+                adj.xp_moved = 0i64
+                adj.changed = false
+                return EioForwardedC2sOutcome {
+                    outcome: move adj,
+                    teleport_applied: false,
+                    xp_delta_applied: 0i32,
+                    player_xp_after: world_xp,
+                }
+            },
         }
     }
     let outcome: EioC2sOutcome = apply_eio_c2s(mut st, pkt, sender, mut screen_rev)?
@@ -5412,14 +5515,48 @@ pub fn eio_live_use_experience_rod(
     let .Some(idx) = eio_machine_index_at(st, dim, x, y, z) else {
         return XpRodResult { moved_points: 0i64, moved_fluid_mb: 0i64, player_xp_after: p_xp, block_xp_after: 0i64, changed: false }
     }
+    let prev_mxp: i64 = st.world.machines.xp_points[idx]
+    let prev_fkey: u64 = st.world.machines.fluid_key[idx]
+    let prev_famt: i64 = st.world.machines.fluid_amount[idx]
+    let is_tank: bool = st.world.machines.kind[idx] == .FluidTank
     let res: XpRodResult = experience_rod_transfer_machine(mut st.world.machines, idx, p_xp, dir, mode)
     if res.changed {
         let delta: i64 = match dir {
             .BlockToPlayer => res.moved_points,
             .PlayerToBlock => -res.moved_points,
         }
-        let after: i32 = marrow.WorldWrite.player_add_xp(player_id, elh_clamp_i32_i64(delta))
-        st.player_xp_points = after.to_i64()
+        match eio_live_apply_player_xp_delta(player_id, p_xp, delta) {
+            .Some((actual_delta, after)) => {
+                let moved_abs: i64 = if actual_delta < 0i64 { -actual_delta } else { actual_delta }
+                if !is_tank {
+                    if actual_delta > 0i64 {
+                        st.world.machines.xp_points[idx] = if prev_mxp > moved_abs { prev_mxp - moved_abs } else { 0i64 }
+                    } else {
+                        st.world.machines.xp_points[idx] = resource.sat_add_i64(prev_mxp, moved_abs)
+                    }
+                } else if moved_abs != res.moved_points {
+                    let mb_units: i64 = xp_points_to_juice_mb(moved_abs)
+                    if actual_delta > 0i64 {
+                        let rem: i64 = if prev_famt > mb_units { prev_famt - mb_units } else { 0i64 }
+                        st.world.machines.fluid_amount[idx] = rem
+                        if rem == 0i64 { st.world.machines.fluid_key[idx] = 0u64 } else { st.world.machines.fluid_key[idx] = prev_fkey }
+                    } else {
+                        st.world.machines.fluid_amount[idx] = resource.sat_add_i64(prev_famt, mb_units)
+                    }
+                }
+                st.player_xp_points = after.to_i64()
+                res.moved_points = moved_abs
+                res.player_xp_after = after.to_i64()
+                res.block_xp_after = st.world.machines.xp_points[idx]
+            },
+            .None => {
+                st.world.machines.xp_points[idx] = prev_mxp
+                st.world.machines.fluid_key[idx] = prev_fkey
+                st.world.machines.fluid_amount[idx] = prev_famt
+                st.player_xp_points = p_xp
+                return XpRodResult { moved_points: 0i64, moved_fluid_mb: 0i64, player_xp_after: p_xp, block_xp_after: prev_mxp, changed: false }
+            },
+        }
     }
     res
 }

@@ -1,0 +1,437 @@
+namespace enderio
+
+// Live `marrow.SimHost` tests for Staff of Travelling, standing Travel Anchor
+// elevator/aim travel, C2S teleport and XP forwarding, and GUI XP transfers (#35).
+
+priv fn txp_approx(a: f64, b: f64, eps: f64) -> bool {
+    std.f64.abs(a - b) <= eps
+}
+
+priv fn txp_set_pose(
+    s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    pid: u32,
+    dim: i32,
+    x: f64,
+    y: f64,
+    z: f64,
+    yaw: f32,
+    pitch: f32,
+) {
+    provide { marrow.SimHost(s) } {
+        assert marrow.WorldWrite.player_teleport(pid, dim, marrow.Vec3d { x: x, y: y, z: z }, yaw, pitch)
+    }
+}
+
+priv fn txp_set_vitals_flags(
+    s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    pid: u32,
+    flags: u32,
+) {
+    let v: marrow.PlayerVitals = marrow.player_vitals_empty()
+    v.health = 20.0f32
+    v.max_health = 20.0f32
+    v.flags = flags
+    marrow.sim_set_player_vitals(s, pid, .Some(v))
+}
+
+priv fn txp_tick_n(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, n: u32) {
+    let i: u32 = 0u32
+    while i < n {
+        provide { marrow.SimHost(s) } { let _: u64 = on_server_tick() }
+        i += 1u32
+    }
+}
+
+priv fn txp_machine_xp(
+    s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> i64 {
+    let h: u64 = hv2_read_box_handle(s)
+    match ehk_test_try_claim(h) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let out: i64 = match eio_machine_index_at(bv.live.state, dim, x, y, z) {
+                .Some(i) => bv.live.state.world.machines.xp_points[i],
+                .None => -1i64,
+            }
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h, move bv)
+            out
+        },
+        _ => -1i64,
+    }
+}
+
+priv layer TxpFaultWorldWrite(
+    deny_tp: bool,
+    deny_xp: bool,
+): marrow.WorldWrite needs { marrow.WorldWrite } {
+    fn player_teleport(player_id: u32, dim: i32, pos: marrow.Vec3d, yaw: f32, pitch: f32) -> bool {
+        if deny_tp {
+            return false
+        }
+        marrow.WorldWrite.player_teleport(player_id, dim, pos, yaw, pitch)
+    }
+    fn player_add_xp_ex(player_id: u32, delta_points: i32, flags: u32) -> i32 {
+        if deny_xp {
+            return -1i32
+        }
+        marrow.WorldWrite.player_add_xp_ex(player_id, delta_points, flags)
+    }
+
+    ..
+}
+
+test "txp_staff_anchor_and_blink_move_player_and_check_safety" {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    marrow.sim_set_active_mod_slot(s, HV2_SLOT_EIO)
+    let pid: u32 = 7u32
+    let _ = marrow.sim_add_player(s, pid, 0i32, marrow.Vec3d { x: 0.5f64, y: 63.0f64, z: 0.5f64 })
+    provide { marrow.SimHost(s) } { on_init() }
+
+    assert hv2_place(s, 0i32, 64i32, 12i32, "enderio:travel_anchor")
+    let mid0: u32 = hv2_equip_staff_with_fe(s, pid, 0u16, 50_000i64, false)
+    let h_staff: u64 = content.id_hash_full("enderio:staff_of_travelling")
+
+    // 1. Blocked headspace above the anchor fails without moving the player or draining FE.
+    provide { marrow.SimHost(s) } {
+        marrow.WorldWrite.set_block(0i32, 0i32, 66i32, 12i32, 1u32)
+    }
+    marrow.sim_set_event_context(s, hv2_ev(HV2_HOOK_ITEM, 0i32, 0i32, 0i32, 0i32, mesh.FACE_NONE, pid, 0u64, h_staff, 0u32, 0u32))
+    provide { marrow.SimHost(s) } {
+        assert on_item_action() == STAFF_ACTION_FAIL
+        let .Some((p, _, _)) = marrow.WorldRead.player_pose(pid) else { assert false; return }
+        assert txp_approx(p.z, 0.5f64, 1.0e-5f64)
+        assert marrow.WorldRead.player_slot_get(pid, 0u16).aux_val == mid0.to_u64()
+        marrow.WorldWrite.set_block(0i32, 0i32, 66i32, 12i32, 0u32)
+    }
+
+    // 2. Rejected player_teleport rolls back the staff FE and does not consume cooldown.
+    provide { marrow.SimHost(s) } {
+        provide { TxpFaultWorldWrite(true, false) } {
+            assert on_item_action() == STAFF_ACTION_FAIL
+        }
+        let .Some((p, _, _)) = marrow.WorldRead.player_pose(pid) else { assert false; return }
+        assert txp_approx(p.z, 0.5f64, 1.0e-5f64)
+        assert marrow.WorldRead.player_slot_get(pid, 0u16).aux_val == mid0.to_u64()
+    }
+
+    // 3. Clear anchor teleport moves the player onto (0.5, 65.0, 12.5) and deducts FE.
+    provide { marrow.SimHost(s) } {
+        assert on_item_action() == STAFF_ACTION_SUCCESS
+        let .Some((p, _, _)) = marrow.WorldRead.player_pose(pid) else { assert false; return }
+        assert txp_approx(p.x, 0.5f64, 1.0e-5f64)
+        assert txp_approx(p.y, 65.0f64, 1.0e-5f64)
+        assert txp_approx(p.z, 12.5f64, 1.0e-5f64)
+        assert marrow.WorldRead.player_slot_get(pid, 0u16).aux_val != mid0.to_u64()
+    }
+
+    // 4. After cooldown, sneak-blink moves forward keeping feet Y = 65.0 and backtracks before a wall.
+    txp_tick_n(s, 12u32)
+    provide { marrow.SimHost(s) } {
+        marrow.WorldWrite.set_block(0i32, 0i32, 65i32, 28i32, 1u32)
+        marrow.WorldWrite.set_block(0i32, 0i32, 66i32, 28i32, 1u32)
+    }
+    marrow.sim_set_event_context(s, hv2_ev(HV2_HOOK_ITEM, 0i32, 0i32, 0i32, 0i32, mesh.FACE_NONE, pid, 0u64, h_staff, 0u32, 1u32))
+    provide { marrow.SimHost(s) } {
+        assert on_item_action() == STAFF_ACTION_SUCCESS
+        let .Some((p, _, _)) = marrow.WorldRead.player_pose(pid) else { assert false; return }
+        assert txp_approx(p.y, 65.0f64, 1.0e-5f64)
+        assert p.z > 20.0f64 && p.z < 28.0f64
+    }
+    marrow.sim_set_event_context(s, marrow.event_context_empty())
+    provide { marrow.SimHost(s) } { on_shutdown() }
+}
+
+test "txp_travel_anchor_elevator_aim_and_cooldown" {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    marrow.sim_set_active_mod_slot(s, HV2_SLOT_EIO)
+    let pid: u32 = 7u32
+    let _ = marrow.sim_add_player(s, pid, 0i32, marrow.Vec3d { x: 0.5f64, y: 65.0f64, z: 0.5f64 })
+    provide { marrow.SimHost(s) } { on_init() }
+
+    assert hv2_place(s, 0i32, 64i32, 0i32, "enderio:travel_anchor")
+    assert hv2_place(s, 0i32, 72i32, 0i32, "enderio:travel_anchor")
+    assert hv2_place(s, 0i32, 80i32, 0i32, "enderio:travel_anchor")
+    assert hv2_place(s, 0i32, 80i32, 20i32, "enderio:travel_anchor")
+
+    // 1. Jump rising edge ascends from y=65 to y=73.
+    txp_set_vitals_flags(s, pid, marrow.PLAYER_FLAG_ON_GROUND | marrow.PLAYER_FLAG_JUMPING)
+    txp_tick_n(s, 1u32)
+    provide { marrow.SimHost(s) } {
+        let .Some((p, _, _)) = marrow.WorldRead.player_pose(pid) else { assert false; return }
+        assert txp_approx(p.y, 73.0f64, 1.0e-5f64)
+    }
+
+    // 2. Holding jump across 8 ticks must not skip to y=81.
+    txp_tick_n(s, 8u32)
+    provide { marrow.SimHost(s) } {
+        let .Some((p, _, _)) = marrow.WorldRead.player_pose(pid) else { assert false; return }
+        assert txp_approx(p.y, 73.0f64, 1.0e-5f64)
+    }
+
+    // 3. Release and press jump again to ascend to y=81.
+    txp_set_vitals_flags(s, pid, marrow.PLAYER_FLAG_ON_GROUND)
+    txp_tick_n(s, 1u32)
+    txp_set_vitals_flags(s, pid, marrow.PLAYER_FLAG_ON_GROUND | marrow.PLAYER_FLAG_JUMPING)
+    txp_tick_n(s, 1u32)
+    provide { marrow.SimHost(s) } {
+        let .Some((p, _, _)) = marrow.WorldRead.player_pose(pid) else { assert false; return }
+        assert txp_approx(p.y, 81.0f64, 1.0e-5f64)
+    }
+
+    // 4. Immediate sneak inside the 4-tick cooldown is blocked (no ping-pong).
+    txp_set_vitals_flags(s, pid, marrow.PLAYER_FLAG_ON_GROUND | marrow.PLAYER_FLAG_SNEAKING)
+    txp_tick_n(s, 1u32)
+    provide { marrow.SimHost(s) } {
+        let .Some((p, _, _)) = marrow.WorldRead.player_pose(pid) else { assert false; return }
+        assert txp_approx(p.y, 81.0f64, 1.0e-5f64)
+    }
+
+    // 5. After cooldown, release and sneak to descend back to y=73.
+    txp_set_vitals_flags(s, pid, marrow.PLAYER_FLAG_ON_GROUND)
+    txp_tick_n(s, 5u32)
+    txp_set_vitals_flags(s, pid, marrow.PLAYER_FLAG_ON_GROUND | marrow.PLAYER_FLAG_SNEAKING)
+    txp_tick_n(s, 1u32)
+    provide { marrow.SimHost(s) } {
+        let .Some((p, _, _)) = marrow.WorldRead.player_pose(pid) else { assert false; return }
+        assert txp_approx(p.y, 73.0f64, 1.0e-5f64)
+    }
+
+    // 6. From top anchor (0, 80, 0) looking +Z at (0, 80, 20), jump aim-teleports across.
+    txp_set_vitals_flags(s, pid, marrow.PLAYER_FLAG_ON_GROUND)
+    txp_tick_n(s, 6u32)
+    txp_set_pose(s, pid, 0i32, 0.5f64, 81.0f64, 0.5f64, 0.0f32, 5.0f32)
+    txp_set_vitals_flags(s, pid, marrow.PLAYER_FLAG_ON_GROUND | marrow.PLAYER_FLAG_JUMPING)
+    txp_tick_n(s, 1u32)
+    provide { marrow.SimHost(s) } {
+        let .Some((p, _, _)) = marrow.WorldRead.player_pose(pid) else { assert false; return }
+        assert txp_approx(p.y, 81.0f64, 1.0e-5f64)
+        assert txp_approx(p.z, 20.5f64, 1.0e-5f64)
+    }
+
+    // 7. Player leave evicts the tracked anchor_travel entry.
+    marrow.sim_set_event_context(s, hv2_ev(10u16, 0i32, 0i32, 0i32, 0i32, 0u8, pid, 0u64, 0u64, 0u32, 0u32))
+    provide { marrow.SimHost(s) } { let _: bool = on_player_leave() }
+    marrow.sim_set_event_context(s, marrow.event_context_empty())
+    let h: u64 = hv2_read_box_handle(s)
+    match ehk_test_try_claim(h) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.anchor_travel.len() == 0u64
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h, move bv)
+        },
+        _ => { assert false; return },
+    }
+    provide { marrow.SimHost(s) } { on_shutdown() }
+}
+
+test "txp_c2s_teleport_and_xp_obelisk_validation_and_rollback" {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    marrow.sim_set_active_mod_slot(s, HV2_SLOT_EIO)
+    let pid: u32 = 7u32
+    let _ = marrow.sim_add_player(s, pid, 0i32, marrow.Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 })
+    provide { marrow.SimHost(s) } { on_init() }
+
+    assert hv2_place(s, 0i32, 64i32, 2i32, "enderio:xp_obelisk")
+    assert hv2_place(s, 10i32, 64i32, 0i32, "enderio:travel_anchor")
+    assert hv2_place(s, 10i32, 64i32, 30i32, "enderio:travel_anchor")
+    let dst_id: u32 = match ehk_test_try_claim(hv2_read_box_handle(s)) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let id: u32 = bv.live.state.travel_anchors[1u64].id
+            let _: Option<EhkLiveBox> = ehk_test_try_put(hv2_read_box_handle(s), move bv)
+            id
+        },
+        _ => { assert false; return },
+    }
+
+    let ch: u64 = eio_c2s_channel_hash()
+    let ob_pos: u64 = graph.pack_pos(0i32, 64i32, 2i32)
+    let start_xp: i32 = xp_points_for_level(10i32).to_i32()
+    let score_before: i32 = provide { marrow.SimHost(s) } {
+        let _: i32 = marrow.WorldWrite.player_add_xp(pid, start_xp)
+        marrow.WorldRead.player_score(pid)
+    }
+
+    // 1. Deposit 1 level via on_net_c2s updates player XP and obelisk without changing score.
+    let .Ok(b_dep) = try encode_eio_c2s(.XpObeliskTransfer { screen_rev: 1u32, dim: 0i32, pos: ob_pos, op: .Add1 }) else { assert false; return }
+    marrow.sim_push_packet(s, ch, pid, b_dep.view_of())
+    assert provide { marrow.SimHost(s) } { on_net_c2s() } == 1u32
+    let lv9: i32 = xp_points_for_level(9i32).to_i32()
+    provide { marrow.SimHost(s) } {
+        let (_, _, xp_now): (i32, f32, i32) = marrow.WorldRead.player_xp(pid)
+        assert xp_now == lv9
+        assert marrow.WorldRead.player_score(pid) == score_before
+    }
+    let stored1: i64 = (start_xp - lv9).to_i64()
+    assert txp_machine_xp(s, 0i32, 0i32, 64i32, 2i32) == stored1
+
+    // 2. Host failure (-1) on player_add_xp_ex rolls back the obelisk tank.
+    let .Ok(b_wd) = try encode_eio_c2s(.XpObeliskTransfer { screen_rev: 1u32, dim: 0i32, pos: ob_pos, op: .Sub1 }) else { assert false; return }
+    marrow.sim_push_packet(s, ch, pid, b_wd.view_of())
+    provide { marrow.SimHost(s) } {
+        provide { TxpFaultWorldWrite(false, true) } {
+            let _: u32 = on_net_c2s()
+        }
+        let (_, _, xp_now): (i32, f32, i32) = marrow.WorldRead.player_xp(pid)
+        assert xp_now == lv9
+    }
+    assert txp_machine_xp(s, 0i32, 0i32, 64i32, 2i32) == stored1
+
+    // 3. Withdraw 1 level succeeds and preserves total XP and score.
+    marrow.sim_push_packet(s, ch, pid, b_wd.view_of())
+    assert provide { marrow.SimHost(s) } { on_net_c2s() } == 1u32
+    provide { marrow.SimHost(s) } {
+        let (_, _, xp_now): (i32, f32, i32) = marrow.WorldRead.player_xp(pid)
+        assert xp_now == start_xp
+        assert marrow.WorldRead.player_score(pid) == score_before
+    }
+    assert txp_machine_xp(s, 0i32, 0i32, 64i32, 2i32) == 0i64
+
+    // 4. Out-of-reach and offline senders are rejected.
+    txp_set_pose(s, pid, 0i32, 50.5f64, 64.0f64, 0.5f64, 0.0f32, 0.0f32)
+    marrow.sim_push_packet(s, ch, pid, b_dep.view_of())
+    marrow.sim_push_packet(s, ch, 999u32, b_dep.view_of())
+    assert provide { marrow.SimHost(s) } { on_net_c2s() } == 0u32
+    assert txp_machine_xp(s, 0i32, 0i32, 64i32, 2i32) == 0i64
+
+    // 5. SubAll from an obelisk holding > i32::MAX leaves the exact excess in the obelisk.
+    txp_set_pose(s, pid, 0i32, 0.5f64, 64.0f64, 0.5f64, 0.0f32, 0.0f32)
+    let huge: i64 = 2_500_000_000i64
+    match ehk_test_try_claim(hv2_read_box_handle(s)) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            if eio_machine_index_at(bv.live.state, 0i32, 0i32, 64i32, 2i32) is .Some(i) {
+                bv.live.state.world.machines.xp_points[i] = huge
+            }
+            let _: Option<EhkLiveBox> = ehk_test_try_put(hv2_read_box_handle(s), move bv)
+        },
+        _ => { assert false; return },
+    }
+    let .Ok(b_all) = try encode_eio_c2s(.XpObeliskTransfer { screen_rev: 1u32, dim: 0i32, pos: ob_pos, op: .SubAll }) else { assert false; return }
+    marrow.sim_push_packet(s, ch, pid, b_all.view_of())
+    assert provide { marrow.SimHost(s) } { on_net_c2s() } == 1u32
+    let expected_rem: i64 = huge - (std.i32.MAX.to_i64() - start_xp.to_i64())
+    provide { marrow.SimHost(s) } {
+        let (_, _, xp_now): (i32, f32, i32) = marrow.WorldRead.player_xp(pid)
+        assert xp_now == std.i32.MAX
+    }
+    assert txp_machine_xp(s, 0i32, 0i32, 64i32, 2i32) == expected_rem
+
+    // 6. C2S TravelAnchorTeleport rejects spoofed no-anchor and no-staff packets.
+    let .Ok(b_tp_free) = try encode_eio_c2s(.TravelAnchorTeleport { screen_rev: 1u32, target_anchor_id: dst_id, using_staff: false }) else { assert false; return }
+    let .Ok(b_tp_staff) = try encode_eio_c2s(.TravelAnchorTeleport { screen_rev: 1u32, target_anchor_id: dst_id, using_staff: true }) else { assert false; return }
+    marrow.sim_push_packet(s, ch, pid, b_tp_free.view_of())
+    marrow.sim_push_packet(s, ch, pid, b_tp_staff.view_of())
+    assert provide { marrow.SimHost(s) } { on_net_c2s() } == 0u32
+
+    // 7. Standing on anchor (10, 64, 0) allows using_staff: false teleport to (10.5, 65.0, 30.5).
+    txp_set_pose(s, pid, 0i32, 10.5f64, 65.0f64, 0.5f64, 0.0f32, 0.0f32)
+    marrow.sim_push_packet(s, ch, pid, b_tp_free.view_of())
+    assert provide { marrow.SimHost(s) } { on_net_c2s() } == 1u32
+    provide { marrow.SimHost(s) } {
+        let .Some((p, _, _)) = marrow.WorldRead.player_pose(pid) else { assert false; return }
+        assert txp_approx(p.x, 10.5f64, 1.0e-5f64)
+        assert txp_approx(p.y, 65.0f64, 1.0e-5f64)
+        assert txp_approx(p.z, 30.5f64, 1.0e-5f64)
+    }
+
+    // 8. Holding a charged staff allows using_staff: true teleport and drains FE.
+    txp_set_pose(s, pid, 0i32, 0.5f64, 64.0f64, 0.5f64, 0.0f32, 0.0f32)
+    let mid_s: u32 = hv2_equip_staff_with_fe(s, pid, 0u16, 50_000i64, false)
+    marrow.sim_push_packet(s, ch, pid, b_tp_staff.view_of())
+    assert provide { marrow.SimHost(s) } { on_net_c2s() } == 1u32
+    provide { marrow.SimHost(s) } {
+        let .Some((p, _, _)) = marrow.WorldRead.player_pose(pid) else { assert false; return }
+        assert txp_approx(p.z, 30.5f64, 1.0e-5f64)
+        assert marrow.WorldRead.player_slot_get(pid, 0u16).aux_val != mid_s.to_u64()
+    }
+    provide { marrow.SimHost(s) } { on_shutdown() }
+}
+
+test "txp_gui_pending_xp_ops_soul_binder_and_enchanter" {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    marrow.sim_set_active_mod_slot(s, HV2_SLOT_EIO)
+    let pid: u32 = 7u32
+    let _ = marrow.sim_add_player(s, pid, 0i32, marrow.Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 })
+    provide { marrow.SimHost(s) } { on_init() }
+
+    assert hv2_place(s, 0i32, 64i32, 2i32, "enderio:xp_obelisk")
+    assert hv2_place(s, 2i32, 64i32, 0i32, "enderio:soul_binder")
+    assert hv2_place(s, -2i32, 64i32, 0i32, "enderio:enchanter")
+
+    let start_xp: i32 = xp_points_for_level(5i32).to_i32()
+    provide { marrow.SimHost(s) } {
+        let _: i32 = marrow.WorldWrite.player_add_xp(pid, start_xp)
+    }
+
+    // Queue XP Obelisk deposit (1 level), Soul Binder deposit (1 level), and invalid Soul Binder withdraw.
+    match ehk_test_try_claim(hv2_read_box_handle(s)) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            bv.pending_srv_xp_ops.push(EhkPendingXpOp { player_id: pid, dim: 0i32, x: 0i32, y: 64i32, z: 2i32, deposit: true, levels: 1u8 })
+            bv.pending_srv_xp_ops.push(EhkPendingXpOp { player_id: pid, dim: 0i32, x: 2i32, y: 64i32, z: 0i32, deposit: true, levels: 1u8 })
+            bv.pending_srv_xp_ops.push(EhkPendingXpOp { player_id: pid, dim: 0i32, x: 2i32, y: 64i32, z: 0i32, deposit: false, levels: 1u8 })
+            let _: Option<EhkLiveBox> = ehk_test_try_put(hv2_read_box_handle(s), move bv)
+        },
+        _ => { assert false; return },
+    }
+    txp_tick_n(s, 1u32)
+    let lv4: i32 = xp_points_for_level(4i32).to_i32()
+    let lv3: i32 = xp_points_for_level(3i32).to_i32()
+    provide { marrow.SimHost(s) } {
+        let (_, _, xp_now): (i32, f32, i32) = marrow.WorldRead.player_xp(pid)
+        assert xp_now == lv3
+    }
+    assert txp_machine_xp(s, 0i32, 0i32, 64i32, 2i32) == (start_xp - lv4).to_i64()
+    assert txp_machine_xp(s, 0i32, 2i32, 64i32, 0i32) == (lv4 - lv3).to_i64()
+
+    // Open Enchanter with a matching 2-level recipe deducts 2 levels of XP from the viewing player.
+    let k_in: resource.ResourceKey = resource.key_new(.Item, 7001u32, 0u32)
+    let k_out: resource.ResourceKey = resource.key_new(.Item, 7002u32, 0u32)
+    match ehk_test_try_claim(hv2_read_box_handle(s)) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let ins: [craft.Ingredient; 1] = [craft.Ingredient.item(k_in.bits, 1i64)]
+            let outs: [craft.Output; 1] = [craft.Output.guaranteed(k_out.bits, 1i64)]
+            let rid: u32 = 9901u32
+            let _: u32 = craft.RecipeIndex.add_recipe(
+                mut bv.live.state.recipes, rid, .Processing, RECIPE_ENCHANTER, 1u32, 0i64, 0i16, ins, outs, "txp_ench",
+            )
+            craft.RecipeIndex.build(mut bv.live.state.recipes)
+            MachinePool.set_recipe_xp_cost(mut bv.live.state.world.machines, rid, 2i32)
+            if eio_machine_index_at(bv.live.state, 0i32, -2i32, 64i32, 0i32) is .Some(ei) {
+                let _: i64 = MachinePool.insert_input(mut bv.live.state.world.machines, ei, 0u64, k_in, 1i64, false)
+            }
+            let _: Option<EhkLiveBox> = ehk_test_try_put(hv2_read_box_handle(s), move bv)
+        },
+        _ => { assert false; return },
+    }
+    provide { marrow.SimHost(s) } {
+        ehk_write_active_session(EioActiveSessionRecord {
+            player_id: pid.to_u64(),
+            dim: 0i32,
+            x: -2i32,
+            y: 64i32,
+            z: 0i32,
+            screen_id: EIO_SCREEN_ENCHANTER,
+            screen_rev: 1u32,
+            active: true,
+        })
+    }
+    // Tick 1 validates recipe and funds XP from player; tick 2 completes the craft.
+    txp_tick_n(s, 2u32)
+    let cost2: i32 = xp_points_for_level(2i32).to_i32()
+    provide { marrow.SimHost(s) } {
+        let (_, _, xp_now): (i32, f32, i32) = marrow.WorldRead.player_xp(pid)
+        assert xp_now == lv3 - cost2
+    }
+    provide { marrow.SimHost(s) } { on_shutdown() }
+}

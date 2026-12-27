@@ -42,10 +42,6 @@ pub const ID_BLOCK_INHIBITOR_OBELISK: u32 = 222u32
 pub const ID_BLOCK_RELOCATOR_OBELISK: u32 = 223u32
 /// Canonical block ID: Attractor Obelisk (`ObeliskKind.Attractor`).
 pub const ID_BLOCK_ATTRACTOR_OBELISK: u32 = 224u32
-/// Registry path for the hidden Inhibitor Obelisk status effect (`EFF_FLAG_PREVENT_TELEPORT`).
-pub const EIO_EFFECT_TELEPORT_INHIBITED_PATH: str = "teleport_inhibited"
-/// Full namespaced ID for the hidden Inhibitor Obelisk status effect (`enderio:teleport_inhibited`).
-pub const EIO_EFFECT_TELEPORT_INHIBITED: str = "enderio:teleport_inhibited"
 
 /// Canonical block ID: Impulse Hopper.
 pub const ID_BLOCK_IMPULSE_HOPPER: u32 = 230u32
@@ -1702,24 +1698,6 @@ pub fn register_enderio_meta(mut b: content.ContentPackBuilder) {
     // Keybinds (2): matches the 2 rising-edge keybinds polled in `hooks.blood`.
     ed_add_keybind(mut b, "toggle_magnet", EIO_KEY_TOGGLE_MAGNET, 0u16, content.KEYCTX_INGAME)
     ed_add_keybind(mut b, "travel_staff", EIO_KEY_TRAVEL_STAFF, 0u16, content.KEYCTX_INGAME)
-
-    // Hidden neutral status effect pulsed by active Inhibitor Obelisks to veto
-    // Enderman, Shulker, Ender Pearl, and chorus-fruit teleports in range.
-    content.ContentPackBuilder.add_effect(
-        mut b,
-        EIO_MOD_ID,
-        EIO_EFFECT_TELEPORT_INHIBITED_PATH,
-        content.EffectDef {
-            id_hash: 0u64,
-            name_off: 0u32,
-            name_len: 0u32,
-            color_rgba: 0x2F6E_66FFu32,
-            category: content.EFF_NEUTRAL,
-            is_instant: false,
-            tick_interval: 0u32,
-            flags: content.EFF_FLAG_PREVENT_TELEPORT,
-        },
-    )
 }
 
 priv fn ed_add_keybind(

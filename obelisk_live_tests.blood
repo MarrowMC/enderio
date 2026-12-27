@@ -4,8 +4,8 @@ namespace enderio
 // - Aversion Obelisk spawn suppression via `on_entity_spawn` (`HOOK_ENTITY_SPAWN`)
 // - Attractor Obelisk mob pathfinding (`entity_move_to`) and velocity fallback
 // - Relocator Obelisk mob teleportation (`entity_teleport`), safe-stand, and Inhibitor veto
-// - Inhibitor Obelisk hidden `enderio:teleport_inhibited` (`EFF_FLAG_PREVENT_TELEPORT`) pulse
-// - Weather Obelisk activation refusal (no silent catalyst/firework loss without `WorldWrite.set_weather`)
+// - Inhibitor Obelisk instant inbound/outbound/cross-mod cancel via `on_entity_teleport` (`.EntityTeleport`)
+// - Weather Obelisk `WorldWrite.set_world_weather` activation (GUI queue + C2S `start_pulse`) and Nether/End no-consume
 // - Auto-activation, idle zero-drain without Soul Vials, unpowered stop, and break cleanup
 
 priv const EOLT_SLOT_EIO: u16 = 8u16
@@ -169,38 +169,42 @@ priv fn eolt_fire_spawn(
         on_entity_spawn()
     }
     marrow.sim_set_entity_spawn_event(s, .None)
-    std.sync.Shared.with_mutex<marrow.SimState, bool>(s, |mut st: marrow.SimState| -> bool {
-        st.event_cancelled
-    })
+    marrow.sim_event_cancelled(s)
 }
 
-priv fn eolt_has_effect_ex(
+priv fn eolt_fire_teleport(
     s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
-    eid: ai.EntityId,
-    effect_hash: u64,
+    entity: ai.EntityId,
+    dim: i32,
+    cause: u8,
+    from: marrow.Vec3d,
+    to: marrow.Vec3d,
 ) -> bool {
-    std.sync.Shared.with_mutex<marrow.SimState, bool>(s, |mut st: marrow.SimState| -> bool {
-        let i: u64 = 0u64
-        while i < st.entity_combat.entity_effects_ex.len() {
-            let cur: marrow.SimEntityEffectEx = st.entity_combat.entity_effects_ex[i]
-            if cur.entity_id == eid.bits && cur.effect_hash == effect_hash && cur.duration_ticks > 0i32 {
-                return true
-            }
-            i += 1u64
-        }
-        false
+    let ev: marrow.EntityTeleportEvent = marrow.EntityTeleportEvent {
+        entity: entity,
+        dim: dim,
+        cause: cause,
+        from: from,
+        to: to,
+    }
+    marrow.sim_raise_entity_teleport(s, ev)
+    provide { marrow.SimHost(s) } {
+        on_entity_teleport(ev)
+    }
+    let cancelled: bool = marrow.sim_event_cancelled(s)
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+        st.current_event = marrow.event_context_empty()
     })
+    cancelled
 }
 
-test "eolt_teleport_inhibited_effect_registered_in_mcnt" {
-    let pack: Vec<u8> = build_enderio_content_pack()
-    let raw: [u8] = pack.view_of()
-    assert content.count_of(raw, content.TBL_EFFECT) == 1u32
-    let .Some(eff) = content.effect_at(raw, 0u32) else { assert false; return }
-    assert eff.id_hash == content.id_hash_full(EIO_EFFECT_TELEPORT_INHIBITED)
-    assert eff.category == content.EFF_NEUTRAL
-    assert !eff.is_instant
-    assert (eff.flags & content.EFF_FLAG_PREVENT_TELEPORT) != 0u32
+priv fn eolt_firework_stack(count: i32) -> storage.SlotStack {
+    storage.SlotStack {
+        item_hash: content.id_hash("minecraft", "firework_rocket"),
+        count: count,
+        max_stack: 64i32,
+        meta_id: component.META_ID_EMPTY,
+    }
 }
 
 test "eolt_aversion_obelisk_cancels_matching_spawns_and_stops_when_unpowered_or_broken" {
@@ -335,87 +339,175 @@ test "eolt_relocator_obelisk_teleports_matching_mobs_and_respects_inhibitor" {
     })
     assert tp_after == 1u64
 
-    // Inhibitor also pulsed `enderio:teleport_inhibited` onto living entities in range.
-    let eff_hash: u64 = content.id_hash_full(EIO_EFFECT_TELEPORT_INHIBITED)
-    assert eolt_has_effect_ex(s, endy, eff_hash)
-    assert eolt_has_effect_ex(s, zombie, eff_hash)
+    // Inhibitor no longer pulses any status effect; it vetoes via `.EntityTeleport`.
+    let eff_count: u64 = std.sync.Shared.with_mutex<marrow.SimState, u64>(s, |mut st: marrow.SimState| -> u64 {
+        st.entity_combat.entity_effects_ex.len()
+    })
+    assert eff_count == 0u64
 
     provide { marrow.SimHost(s) } { on_shutdown() }
 }
 
-test "eolt_inhibitor_obelisk_skips_out_of_range_and_non_living_and_hides_icon" {
+test "eolt_inhibitor_obelisk_cancels_inbound_outbound_and_stops_instantly" {
+    let pack: Vec<u8> = build_enderio_content_pack()
+    assert content.count_of(pack.view_of(), content.TBL_EFFECT) == 0u32
+
     let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
     defer marrow.sim_close(move s)
     marrow.sim_set_active_mod_slot(s, EOLT_SLOT_EIO)
     provide { marrow.SimHost(s) } { on_init() }
 
     assert eolt_place(s, 0i32, 0i32, 64i32, 0i32, "enderio:inhibitor_obelisk")
+    let eid: ai.EntityId = ai.EntityId { bits: 0x0000_0001_0000_0042u64 }
+    let inside: marrow.Vec3d = marrow.Vec3d { x: 5.5f64, y: 64.0f64, z: -3.5f64 }
+    let inside2: marrow.Vec3d = marrow.Vec3d { x: -4.5f64, y: 66.0f64, z: 2.5f64 }
+    let outside: marrow.Vec3d = marrow.Vec3d { x: 80.5f64, y: 64.0f64, z: 0.5f64 }
+    let outside2: marrow.Vec3d = marrow.Vec3d { x: -80.5f64, y: 64.0f64, z: 0.5f64 }
+
+    // Unpowered Inhibitor does not cancel.
+    assert !eolt_fire_teleport(s, eid, 0i32, marrow.TELEPORT_CAUSE_ENDERMAN, inside, outside)
+
+    // Power and tick once: activates immediately with zero 10-tick entry window.
     eolt_configure_obelisk(s, 0i32, 0i32, 64i32, 0i32, 1_000i64, "")
-
-    let inside: ai.EntityId = marrow.sim_add_entity(s, "minecraft:enderman", 0i32, marrow.Vec3d { x: 5.5f64, y: 64.0f64, z: 0.5f64 }, 0.3f32, 2.9f32, 40.0f32)
-    let plr: ai.EntityId = marrow.sim_add_entity(s, "minecraft:player", 0i32, marrow.Vec3d { x: -3.5f64, y: 64.0f64, z: 0.5f64 }, 0.3f32, 1.8f32, 20.0f32)
-    let outside: ai.EntityId = marrow.sim_add_entity(s, "minecraft:enderman", 0i32, marrow.Vec3d { x: 60.5f64, y: 64.0f64, z: 0.5f64 }, 0.3f32, 2.9f32, 40.0f32)
-    let item: ai.EntityId = marrow.sim_add_entity(s, "minecraft:item", 0i32, marrow.Vec3d { x: 1.5f64, y: 64.0f64, z: 0.5f64 }, 0.125f32, 0.25f32, 0.0f32)
-    marrow.sim_set_entity_flags(s, inside, marrow.ENTITY_FLAG_LIVING | marrow.ENTITY_FLAG_MOB)
-    marrow.sim_set_entity_flags(s, plr, marrow.ENTITY_FLAG_LIVING | marrow.ENTITY_FLAG_PLAYER)
-    marrow.sim_set_entity_flags(s, outside, marrow.ENTITY_FLAG_LIVING | marrow.ENTITY_FLAG_MOB)
-    marrow.sim_set_entity_flags(s, item, 0u32)
-
     provide { marrow.SimHost(s) } { let _: u64 = on_server_tick() }
 
-    let eff_hash: u64 = content.id_hash_full(EIO_EFFECT_TELEPORT_INHIBITED)
-    assert eolt_has_effect_ex(s, inside, eff_hash)
-    assert eolt_has_effect_ex(s, plr, eff_hash)
-    assert !eolt_has_effect_ex(s, outside, eff_hash)
-    assert !eolt_has_effect_ex(s, item, eff_hash)
+    // Outbound, inbound, internal, and cross-mod / all causes are cancelled.
+    assert eolt_fire_teleport(s, eid, 0i32, marrow.TELEPORT_CAUSE_ENDERMAN, inside, outside)
+    assert eolt_fire_teleport(s, eid, 0i32, marrow.TELEPORT_CAUSE_ENDER_PEARL, outside, inside)
+    assert eolt_fire_teleport(s, eid, 0i32, marrow.TELEPORT_CAUSE_SHULKER, inside, inside2)
+    assert eolt_fire_teleport(s, eid, 0i32, marrow.TELEPORT_CAUSE_CHORUS, outside, inside2)
+    assert eolt_fire_teleport(s, eid, 0i32, marrow.TELEPORT_CAUSE_MOD, outside, inside)
+    assert eolt_fire_teleport(s, eid, 0i32, marrow.TELEPORT_CAUSE_OTHER, inside, outside2)
 
-    std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
-        let i: u64 = 0u64
-        while i < st.entity_combat.entity_effects_ex.len() {
-            let cur: marrow.SimEntityEffectEx = st.entity_combat.entity_effects_ex[i]
-            if cur.effect_hash == eff_hash {
-                assert (cur.flags & marrow.EFFECT_APPLY_SHOW_PARTICLES) == 0u8
-                assert (cur.flags & marrow.EFFECT_APPLY_SHOW_ICON) == 0u8
-                assert (cur.flags & marrow.EFFECT_APPLY_AMBIENT) != 0u8
-                assert cur.duration_ticks == EIO_OBELISK_INHIBIT_DURATION_TICKS
-            }
-            i += 1u64
-        }
-    })
+    // Both endpoints outside range or different dimension are allowed.
+    assert !eolt_fire_teleport(s, eid, 0i32, marrow.TELEPORT_CAUSE_ENDER_PEARL, outside, outside2)
+    assert !eolt_fire_teleport(s, eid, -1i32, marrow.TELEPORT_CAUSE_ENDERMAN, inside, outside)
+
+    // Drain FE to 0: stops blocking instantly (zero 30-tick tail).
+    eolt_configure_obelisk(s, 0i32, 0i32, 64i32, 0i32, 0i64, "")
+    assert !eolt_fire_teleport(s, eid, 0i32, marrow.TELEPORT_CAUSE_ENDERMAN, inside, outside)
+    assert !eolt_fire_teleport(s, eid, 0i32, marrow.TELEPORT_CAUSE_ENDER_PEARL, outside, inside)
+
+    // Re-power, tick, verify active, then break: stops blocking instantly.
+    eolt_configure_obelisk(s, 0i32, 0i32, 64i32, 0i32, 1_000i64, "")
+    provide { marrow.SimHost(s) } { let _: u64 = on_server_tick() }
+    assert eolt_fire_teleport(s, eid, 0i32, marrow.TELEPORT_CAUSE_ENDER_PEARL, outside, inside)
+    assert eolt_break(s, 0i32, 0i32, 64i32, 0i32)
+    assert !eolt_fire_teleport(s, eid, 0i32, marrow.TELEPORT_CAUSE_ENDER_PEARL, outside, inside)
 
     provide { marrow.SimHost(s) } { on_shutdown() }
 }
 
-test "eolt_weather_obelisk_does_not_waste_catalyst_without_world_write_weather_api" {
-    let st: EnderIoModState = EnderIoModState.new()
-    let host: EioLiveScreenHost = EioLiveScreenHost.new()
-    let ui_st: EioGuiSdkState = EioGuiSdkState.new()
-    let rcache: EioRenderCache = EioRenderCache.new()
-    assert eio_place_obelisk_at(mut st, 0i32, 0i32, 64i32, 0i32, .Weather).is_some()
-    assert eio_live_open_screen(mut host, mut st, 1u64, EIO_SCREEN_WEATHER_OBELISK, 0i32, 0i32, 64i32, 0i32)
-    host.obelisk.catalyst_mb = 2_000i64
-    host.obelisk.weather_target = .Thunder
-    host.obelisk.has_firework = true
-    assert weather_obelisk_can_activate(host.obelisk)
+test "eolt_weather_obelisk_sets_world_weather_and_preserves_inputs_in_nether_and_end" {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    marrow.sim_set_active_mod_slot(s, EOLT_SLOT_EIO)
+    marrow.sim_set_world_info(s, 0i32, marrow.world_info_empty())
+    marrow.sim_set_world_info(s, -1i32, marrow.world_info_empty())
+    marrow.sim_set_world_info(s, 1i32, marrow.world_info_empty())
+    let _peid: ai.EntityId = marrow.sim_add_player(s, 1u32, 0i32, marrow.Vec3d { x: 0.5f64, y: 64.0f64, z: 1.5f64 })
+    provide { marrow.SimHost(s) } { on_init() }
 
-    // Live GUI action must refuse instead of silently consuming catalyst fluid and firework.
-    let changed: bool = eio_gui_sdk_apply_action(
-        mut host, mut st, mut ui_st, mut rcache,
-        0i32, 0i32, 64i32, 0i32,
-        .ActivateWeatherObelisk,
-    )
-    assert !changed
-    assert host.obelisk.catalyst_mb == 2_000i64
-    assert host.obelisk.has_firework
-    assert host.obelisk.weather_target == .Thunder
+    assert eolt_place(s, 0i32, 0i32, 64i32, 0i32, "enderio:weather_obelisk")
+    assert eolt_place(s, -1i32, 0i32, 64i32, 0i32, "enderio:weather_obelisk")
+    assert eolt_place(s, 1i32, 0i32, 64i32, 0i32, "enderio:weather_obelisk")
 
-    // Live C2S start_pulse must also refuse instead of silently consuming catalyst/firework.
+    // 1. Overworld via queued GUI request (`pending_srv_weather` -> `on_server_tick`) with 2 fireworks in slot 0.
+    let h: u64 = epbt_box_handle(s)
+    match ehk_test_try_claim(h) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let slots: [storage.SlotStack; 13] = [storage.SlotStack.empty(); 13]
+            slots[0u64] = eolt_firework_stack(2i32)
+            eio_set_obelisk_slots(mut bv.live.state.obelisk_slots, 0i32, graph.pack_pos(0i32, 64i32, 0i32), slots)
+            assert eio_live_open_screen(mut bv.live.host, mut bv.live.state, 1u64, EIO_SCREEN_WEATHER_OBELISK, 0i32, 0i32, 64i32, 0i32)
+            bv.live.host.obelisk.catalyst_mb = 2_000i64
+            bv.live.host.obelisk.weather_target = .Thunder
+            assert weather_obelisk_can_activate(bv.live.host.obelisk)
+            bv.pending_srv_weather = .Some((1u32, 0i32, 0i32, 64i32, 0i32))
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h, move bv)
+        },
+        _ => { assert false; return },
+    }
+    provide { marrow.SimHost(s) } {
+        let _: u64 = on_server_tick()
+        let .Some(wi) = marrow.WorldRead.world_info(0i32) else { assert false; return }
+        assert wi.rain == 1.0f32 && wi.thunder == 1.0f32
+    }
+
+    // 2. Second activation in Overworld via `eio_live_apply_sync_c2s_world` (Rain) consumes remaining 1,000 mB and last firework.
     let .Ok(odef) = try { ObeliskSync.new()? } else { assert false; return }
-    let (c2s_chg, c2s_fired): (bool, bool) = eio_live_apply_sync_c2s(
-        mut host, mut st, 1u64, 0i32, 0.5f64, 65.0f64, 1.5f64,
-        net.SyncAction { field_id: odef.start_pulse.id, screen_rev: 0u32, value: .Bool(true) },
-    )
-    assert !c2s_chg && !c2s_fired
-    assert host.obelisk.catalyst_mb == 2_000i64
-    assert host.obelisk.has_firework
+    match ehk_test_try_claim(h) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.live.host.obelisk.catalyst_mb == 1_000i64
+            assert bv.live.host.obelisk.has_firework
+            let .Some(si) = eio_find_obelisk_slots(bv.live.state.obelisk_slots.view_of(), 0i32, graph.pack_pos(0i32, 64i32, 0i32)) else { assert false; return }
+            assert bv.live.state.obelisk_slots[si].slots[0u64].count == 1i32
+            assert storage.ContainerSession.get_slot(bv.live.host.base.container, 0u16).count == 1i32
+
+            bv.live.host.obelisk.weather_target = .Rain
+            let (chg, fired): (bool, bool) = provide { marrow.SimHost(s) } {
+                eio_live_apply_sync_c2s_world(
+                    mut bv.live.host, mut bv.live.state, 1u64, 0i32, 0.5f64, 64.0f64, 1.5f64,
+                    net.SyncAction { field_id: odef.start_pulse.id, screen_rev: 0u32, value: .Bool(true) },
+                )
+            }
+            assert chg && fired
+            assert bv.live.host.obelisk.catalyst_mb == 0i64
+            assert bv.live.host.obelisk.weather_target == .None
+            assert !bv.live.host.obelisk.has_firework
+            assert storage.SlotStack.is_empty(storage.ContainerSession.get_slot(bv.live.host.base.container, 0u16))
+
+            // 3. Clear skies in Overworld resets rain and thunder to 0.0.
+            bv.live.host.obelisk.catalyst_mb = 1_000i64
+            bv.live.host.obelisk.weather_target = .Clear
+            bv.live.host.obelisk.has_firework = true
+            let cleared: bool = provide { marrow.SimHost(s) } {
+                let .Some(wi_rain) = marrow.WorldRead.world_info(0i32) else { assert false; return }
+                assert wi_rain.rain == 1.0f32 && wi_rain.thunder == 0.0f32
+                eio_activate_weather_obelisk_world(mut bv.live.host, mut bv.live.state, 0i32, 0i32, 64i32, 0i32)
+            }
+            assert cleared
+            assert bv.live.host.obelisk.catalyst_mb == 0i64 && !bv.live.host.obelisk.has_firework
+
+            // 4. Nether (-1) and End (1): `set_world_weather` returns false; catalyst and firework are NOT consumed.
+            let bad_dims: [i32; 2] = [-1i32, 1i32]
+            let di: u64 = 0u64
+            while di < 2u64 {
+                let bd: i32 = bad_dims[di]
+                let bslots: [storage.SlotStack; 13] = [storage.SlotStack.empty(); 13]
+                bslots[0u64] = eolt_firework_stack(1i32)
+                eio_set_obelisk_slots(mut bv.live.state.obelisk_slots, bd, graph.pack_pos(0i32, 64i32, 0i32), bslots)
+                assert eio_live_open_screen(mut bv.live.host, mut bv.live.state, 1u64, EIO_SCREEN_WEATHER_OBELISK, bd, 0i32, 64i32, 0i32)
+                bv.live.host.obelisk.catalyst_mb = 2_000i64
+                bv.live.host.obelisk.weather_target = .Rain
+                let (bchg, bfired): (bool, bool) = provide { marrow.SimHost(s) } {
+                    eio_live_apply_sync_c2s_world(
+                        mut bv.live.host, mut bv.live.state, 1u64, bd, 0.5f64, 64.0f64, 1.5f64,
+                        net.SyncAction { field_id: odef.start_pulse.id, screen_rev: 0u32, value: .Bool(true) },
+                    )
+                }
+                assert !bchg && !bfired
+                assert bv.live.host.obelisk.catalyst_mb == 2_000i64
+                assert bv.live.host.obelisk.weather_target == .Rain
+                assert bv.live.host.obelisk.has_firework
+                let .Some(bsi) = eio_find_obelisk_slots(bv.live.state.obelisk_slots.view_of(), bd, graph.pack_pos(0i32, 64i32, 0i32)) else { assert false; return }
+                assert bv.live.state.obelisk_slots[bsi].slots[0u64].count == 1i32
+                di += 1u64
+            }
+
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h, move bv)
+        },
+        _ => { assert false; return },
+    }
+    provide { marrow.SimHost(s) } {
+        let .Some(wi_clr) = marrow.WorldRead.world_info(0i32) else { assert false; return }
+        assert wi_clr.rain == 0.0f32 && wi_clr.thunder == 0.0f32
+        let .Some(wi_n) = marrow.WorldRead.world_info(-1i32) else { assert false; return }
+        assert wi_n.rain == 0.0f32 && wi_n.thunder == 0.0f32
+        let .Some(wi_e) = marrow.WorldRead.world_info(1i32) else { assert false; return }
+        assert wi_e.rain == 0.0f32 && wi_e.thunder == 0.0f32
+        on_shutdown()
+    }
 }

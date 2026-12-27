@@ -3915,7 +3915,15 @@ priv fn elh_ext_apply_c2s(kind: EioExtScreenKind, mut host: EioLiveScreenHost, a
         },
         .AttractorObelisk | .AversionObelisk | .InhibitorObelisk | .RelocatorObelisk | .WeatherObelisk => {
             match try { ObeliskSync.new()? } {
-                .Ok(def) => obelisk_apply_c2s(def, mut host.obelisk, act),
+                .Ok(def) => {
+                    // Refuse live weather activation until Marrow exposes WorldWrite.set_weather
+                    // so catalyst fluid and fireworks are not consumed without changing weather.
+                    if kind == .WeatherObelisk && act.field_id == def.start_pulse.id {
+                        (false, false)
+                    } else {
+                        obelisk_apply_c2s(def, mut host.obelisk, act)
+                    }
+                },
                 .Err(_) => (false, false),
             }
         },

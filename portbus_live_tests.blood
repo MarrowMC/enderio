@@ -954,7 +954,8 @@ test "epbt_obelisks_portbus_registration_push_pull_reload_and_break" {
             let .Some(i_re) = ehk_find_obelisk_index_at(bv.live.state, 0i32, 8i32, 64i32, 0i32) else { assert false; return }
             let .Some(i_at) = ehk_find_obelisk_index_at(bv.live.state, 0i32, 12i32, 64i32, 0i32) else { assert false; return }
             assert bv.live.state.obelisks.obelisks[i_av].energy == OBELISK_DEFAULT_ENERGY_CAP
-            assert bv.live.state.obelisks.obelisks[i_in].energy == 2_500i64 + DEFAULT_MACHINE_MAX_IO
+            // Inhibitor Obelisk needs no Soul Vial, so it activates and pays 1 tick of upkeep.
+            assert bv.live.state.obelisks.obelisks[i_in].energy == 2_500i64 + DEFAULT_MACHINE_MAX_IO - obelisk_upkeep_fe_t(.Inhibitor)
             assert bv.live.state.obelisks.obelisks[i_re].energy == 3_500i64
             assert bv.live.state.obelisks.obelisks[i_at].energy == OBELISK_DEFAULT_ENERGY_CAP
 

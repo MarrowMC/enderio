@@ -23,6 +23,7 @@ Mod {
         .WorldRenderInstanced,
         .CombatDamage,
         .ItemAction,
+        .EntitySpawn,
         .Hud2d,
         .Input,
         .NetC2s,

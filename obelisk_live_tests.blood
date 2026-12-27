@@ -1,0 +1,421 @@
+namespace enderio
+
+// Live `marrow.SimHost` tests for Ender IO Obelisk world effects (#37):
+// - Aversion Obelisk spawn suppression via `on_entity_spawn` (`HOOK_ENTITY_SPAWN`)
+// - Attractor Obelisk mob pathfinding (`entity_move_to`) and velocity fallback
+// - Relocator Obelisk mob teleportation (`entity_teleport`), safe-stand, and Inhibitor veto
+// - Inhibitor Obelisk hidden `enderio:teleport_inhibited` (`EFF_FLAG_PREVENT_TELEPORT`) pulse
+// - Weather Obelisk activation refusal (no silent catalyst/firework loss without `WorldWrite.set_weather`)
+// - Auto-activation, idle zero-drain without Soul Vials, unpowered stop, and break cleanup
+
+priv const EOLT_SLOT_EIO: u16 = 8u16
+
+priv fn eolt_stage_blob(
+    s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    key: u64,
+    data: [u8],
+) {
+    let copied: Vec<u8> = Vec.with_capacity<u8>(data.len())
+    let i: u64 = 0u64
+    while i < data.len() {
+        copied.push(data[i])
+        i += 1u64
+    }
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+        st.save_blobs.insert(key, move copied)
+    })
+}
+
+priv fn eolt_place(
+    s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    block_id: str,
+) -> bool {
+    let ev: EioBlockEvent = EioBlockEvent {
+        op: EIO_BLOCK_OP_PLACE,
+        player_id: 1u64,
+        block_hash: content.id_hash_full(block_id),
+        held_item_hash: 0u64,
+        dim: dim,
+        x: x,
+        y: y,
+        z: z,
+        player_dim: dim,
+        clicked_face: FACE_UP,
+        sneaking: false,
+        px: x.to_f64() + 0.5f64,
+        py: y.to_f64() + 1.0f64,
+        pz: z.to_f64() + 1.5f64,
+    }
+    let buf: [u8; 80] = [0u8; 80]
+    assert eio_encode_block_event(ev, mut buf)
+    eolt_stage_blob(s, EIO_SAVE_KEY_BLOCK_EVENT, buf)
+    provide { marrow.SimHost(s) } {
+        on_block_place()
+    }
+}
+
+priv fn eolt_break(
+    s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> bool {
+    let ev: EioBlockEvent = EioBlockEvent {
+        op: EIO_BLOCK_OP_BREAK,
+        player_id: 1u64,
+        block_hash: 0u64,
+        held_item_hash: 0u64,
+        dim: dim,
+        x: x,
+        y: y,
+        z: z,
+        player_dim: dim,
+        clicked_face: FACE_UP,
+        sneaking: false,
+        px: x.to_f64() + 0.5f64,
+        py: y.to_f64() + 1.0f64,
+        pz: z.to_f64() + 1.5f64,
+    }
+    let buf: [u8; 80] = [0u8; 80]
+    assert eio_encode_block_event(ev, mut buf)
+    eolt_stage_blob(s, EIO_SAVE_KEY_BLOCK_EVENT, buf)
+    provide { marrow.SimHost(s) } {
+        on_block_break()
+    }
+}
+
+priv fn eolt_configure_obelisk(
+    s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    energy: i64,
+    vial_entity: str,
+) {
+    let h: u64 = epbt_box_handle(s)
+    match ehk_test_try_claim(h) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let .Some(oi) = ehk_find_obelisk_index_at(bv.live.state, dim, x, y, z) else {
+                let _: Option<EhkLiveBox> = ehk_test_try_put(h, move bv)
+                assert false
+                return
+            }
+            bv.live.state.obelisks.obelisks[oi].energy = energy
+            if vial_entity.len() > 0u64 {
+                let .Some(payload) = SoulVialPayload.new(vial_entity, 20.0f32, "") else {
+                    let _: Option<EhkLiveBox> = ehk_test_try_put(h, move bv)
+                    assert false
+                    return
+                }
+                let .Some(raw) = encode_soul_vial_mcp1(payload) else {
+                    let _: Option<EhkLiveBox> = ehk_test_try_put(h, move bv)
+                    assert false
+                    return
+                }
+                let .Some(mid) = eio_intern_mcp1_patch(mut bv.live.host.components, raw.view_of()) else {
+                    let _: Option<EhkLiveBox> = ehk_test_try_put(h, move bv)
+                    assert false
+                    return
+                }
+                let slots: [storage.SlotStack; 13] = [storage.SlotStack.empty(); 13]
+                slots[1u64] = storage.SlotStack {
+                    item_hash: content.CanonicalKey.item("enderio", SOUL_ITEM_FILLED_VIAL).id_hash,
+                    count: 1i32,
+                    max_stack: 1i32,
+                    meta_id: mid,
+                }
+                eio_set_obelisk_slots(mut bv.live.state.obelisk_slots, dim, graph.pack_pos(x, y, z), slots)
+            }
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h, move bv)
+        },
+        _ => assert false,
+    }
+}
+
+priv fn eolt_fire_spawn(
+    s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    kind: u8,
+    reason: u8,
+    dim: i32,
+    entity_type: str,
+    x: f64,
+    y: f64,
+    z: f64,
+) -> bool {
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+        st.event_cancelled = false
+    })
+    marrow.sim_set_entity_spawn_event(s, .Some(marrow.EntitySpawnEvent {
+        kind: kind,
+        reason: reason,
+        category: marrow.MOB_CAT_MONSTER,
+        flags: 0u8,
+        dim: dim,
+        player_id: 0u32,
+        pad: 0u32,
+        entity_type_hash: content.id_hash_full(entity_type),
+        x: x,
+        y: y,
+        z: z,
+    }))
+    provide { marrow.SimHost(s) } {
+        on_entity_spawn()
+    }
+    marrow.sim_set_entity_spawn_event(s, .None)
+    std.sync.Shared.with_mutex<marrow.SimState, bool>(s, |mut st: marrow.SimState| -> bool {
+        st.event_cancelled
+    })
+}
+
+priv fn eolt_has_effect_ex(
+    s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    eid: ai.EntityId,
+    effect_hash: u64,
+) -> bool {
+    std.sync.Shared.with_mutex<marrow.SimState, bool>(s, |mut st: marrow.SimState| -> bool {
+        let i: u64 = 0u64
+        while i < st.entity_combat.entity_effects_ex.len() {
+            let cur: marrow.SimEntityEffectEx = st.entity_combat.entity_effects_ex[i]
+            if cur.entity_id == eid.bits && cur.effect_hash == effect_hash && cur.duration_ticks > 0i32 {
+                return true
+            }
+            i += 1u64
+        }
+        false
+    })
+}
+
+test "eolt_teleport_inhibited_effect_registered_in_mcnt" {
+    let pack: Vec<u8> = build_enderio_content_pack()
+    let raw: [u8] = pack.view_of()
+    assert content.count_of(raw, content.TBL_EFFECT) == 1u32
+    let .Some(eff) = content.effect_at(raw, 0u32) else { assert false; return }
+    assert eff.id_hash == content.id_hash_full(EIO_EFFECT_TELEPORT_INHIBITED)
+    assert eff.category == content.EFF_NEUTRAL
+    assert !eff.is_instant
+    assert (eff.flags & content.EFF_FLAG_PREVENT_TELEPORT) != 0u32
+}
+
+test "eolt_aversion_obelisk_cancels_matching_spawns_and_stops_when_unpowered_or_broken" {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    marrow.sim_set_active_mod_slot(s, EOLT_SLOT_EIO)
+    provide { marrow.SimHost(s) } { on_init() }
+
+    assert eolt_place(s, 0i32, 0i32, 64i32, 0i32, "enderio:aversion_obelisk")
+
+    // Powered without a Soul Vial: stays idle and does not waste FE.
+    eolt_configure_obelisk(s, 0i32, 0i32, 64i32, 0i32, 500i64, "")
+    provide { marrow.SimHost(s) } { let _: u64 = on_server_tick() }
+    assert !eolt_fire_spawn(s, marrow.SPAWN_KIND_CHECK, marrow.SPAWN_REASON_NATURAL, 0i32, "minecraft:zombie", 4.5f64, 64.0f64, 0.5f64)
+    match ehk_test_try_claim(epbt_box_handle(s)) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.live.state.obelisks.obelisks[0u64].energy == 500i64
+            assert !bv.live.state.obelisks.obelisks[0u64].active
+            let _: Option<EhkLiveBox> = ehk_test_try_put(epbt_box_handle(s), move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    // Insert a Zombie Soul Vial and tick: activates, pays 80 FE upkeep, cancels matching spawns in range.
+    eolt_configure_obelisk(s, 0i32, 0i32, 64i32, 0i32, 500i64, "minecraft:zombie")
+    provide { marrow.SimHost(s) } { let _: u64 = on_server_tick() }
+    assert eolt_fire_spawn(s, marrow.SPAWN_KIND_CHECK, marrow.SPAWN_REASON_NATURAL, 0i32, "minecraft:zombie", 4.5f64, 64.0f64, 0.5f64)
+    assert eolt_fire_spawn(s, marrow.SPAWN_KIND_CHECK, marrow.SPAWN_REASON_SPAWNER, 0i32, "minecraft:zombie", -10.0f64, 64.0f64, 10.0f64)
+    // Non-matching mob, out-of-range, wrong dim, finalize, load, and command spawns are allowed.
+    assert !eolt_fire_spawn(s, marrow.SPAWN_KIND_CHECK, marrow.SPAWN_REASON_NATURAL, 0i32, "minecraft:skeleton", 4.5f64, 64.0f64, 0.5f64)
+    assert !eolt_fire_spawn(s, marrow.SPAWN_KIND_CHECK, marrow.SPAWN_REASON_NATURAL, 0i32, "minecraft:zombie", 80.0f64, 64.0f64, 0.5f64)
+    assert !eolt_fire_spawn(s, marrow.SPAWN_KIND_CHECK, marrow.SPAWN_REASON_NATURAL, -1i32, "minecraft:zombie", 4.5f64, 64.0f64, 0.5f64)
+    assert !eolt_fire_spawn(s, marrow.SPAWN_KIND_FINALIZE, marrow.SPAWN_REASON_NATURAL, 0i32, "minecraft:zombie", 4.5f64, 64.0f64, 0.5f64)
+    assert !eolt_fire_spawn(s, marrow.SPAWN_KIND_CHECK, marrow.SPAWN_REASON_LOAD, 0i32, "minecraft:zombie", 4.5f64, 64.0f64, 0.5f64)
+    assert !eolt_fire_spawn(s, marrow.SPAWN_KIND_CHECK, marrow.SPAWN_REASON_COMMAND, 0i32, "minecraft:zombie", 4.5f64, 64.0f64, 0.5f64)
+
+    // Drain FE below upkeep: deactivates and stops blocking.
+    eolt_configure_obelisk(s, 0i32, 0i32, 64i32, 0i32, 10i64, "")
+    provide { marrow.SimHost(s) } { let _: u64 = on_server_tick() }
+    assert !eolt_fire_spawn(s, marrow.SPAWN_KIND_CHECK, marrow.SPAWN_REASON_NATURAL, 0i32, "minecraft:zombie", 4.5f64, 64.0f64, 0.5f64)
+
+    // Re-power then break: stops blocking after break.
+    eolt_configure_obelisk(s, 0i32, 0i32, 64i32, 0i32, 500i64, "")
+    provide { marrow.SimHost(s) } { let _: u64 = on_server_tick() }
+    assert eolt_fire_spawn(s, marrow.SPAWN_KIND_CHECK, marrow.SPAWN_REASON_NATURAL, 0i32, "minecraft:zombie", 4.5f64, 64.0f64, 0.5f64)
+    assert eolt_break(s, 0i32, 0i32, 64i32, 0i32)
+    assert !eolt_fire_spawn(s, marrow.SPAWN_KIND_CHECK, marrow.SPAWN_REASON_NATURAL, 0i32, "minecraft:zombie", 4.5f64, 64.0f64, 0.5f64)
+
+    provide { marrow.SimHost(s) } { on_shutdown() }
+}
+
+test "eolt_attractor_obelisk_paths_and_pulls_matching_mobs_only" {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    marrow.sim_set_active_mod_slot(s, EOLT_SLOT_EIO)
+    provide { marrow.SimHost(s) } { on_init() }
+
+    assert eolt_place(s, 0i32, 0i32, 64i32, 0i32, "enderio:attractor_obelisk")
+    eolt_configure_obelisk(s, 0i32, 0i32, 64i32, 0i32, 1_000i64, "minecraft:cow")
+
+    // Pathable cow (ENTITY_FLAG_MOB), non-pathing cow (velocity fallback), nearby cow, pig, and player.
+    let cow_mob: ai.EntityId = marrow.sim_add_entity(s, "minecraft:cow", 0i32, marrow.Vec3d { x: 8.5f64, y: 64.0f64, z: 0.5f64 }, 0.45f32, 1.4f32, 10.0f32)
+    let cow_vel: ai.EntityId = marrow.sim_add_entity(s, "minecraft:cow", 0i32, marrow.Vec3d { x: 0.5f64, y: 64.0f64, z: 8.5f64 }, 0.45f32, 1.4f32, 10.0f32)
+    let cow_near: ai.EntityId = marrow.sim_add_entity(s, "minecraft:cow", 0i32, marrow.Vec3d { x: 1.0f64, y: 64.0f64, z: 0.5f64 }, 0.45f32, 1.4f32, 10.0f32)
+    let pig: ai.EntityId = marrow.sim_add_entity(s, "minecraft:pig", 0i32, marrow.Vec3d { x: -6.5f64, y: 64.0f64, z: 0.5f64 }, 0.45f32, 0.9f32, 10.0f32)
+    let plr: ai.EntityId = marrow.sim_add_entity(s, "minecraft:cow", 0i32, marrow.Vec3d { x: -8.5f64, y: 64.0f64, z: 0.5f64 }, 0.3f32, 1.8f32, 20.0f32)
+    marrow.sim_set_entity_flags(s, cow_mob, marrow.ENTITY_FLAG_LIVING | marrow.ENTITY_FLAG_MOB)
+    marrow.sim_set_entity_flags(s, cow_vel, marrow.ENTITY_FLAG_LIVING)
+    marrow.sim_set_entity_flags(s, cow_near, marrow.ENTITY_FLAG_LIVING | marrow.ENTITY_FLAG_MOB)
+    marrow.sim_set_entity_flags(s, pig, marrow.ENTITY_FLAG_LIVING | marrow.ENTITY_FLAG_MOB)
+    marrow.sim_set_entity_flags(s, plr, marrow.ENTITY_FLAG_LIVING | marrow.ENTITY_FLAG_PLAYER)
+
+    provide { marrow.SimHost(s) } { let _: u64 = on_server_tick() }
+
+    let .Some(nav) = marrow.sim_entity_nav_target(s, cow_mob) else { assert false; return }
+    assert nav.pos.x == 0.5f64 && nav.pos.y == 64.5f64 && nav.pos.z == 0.5f64
+    assert nav.speed == EIO_OBELISK_ATTRACT_SPEED
+
+    // Fallback velocity pulls cow_vel along -Z toward z=0.5.
+    assert marrow.sim_entity_nav_target(s, cow_vel).is_none()
+    let .Some((_vx, _vy, vz)) = marrow.sim_entity_velocity(s, cow_vel) else { assert false; return }
+    assert vz < -0.1f32
+
+    assert marrow.sim_entity_nav_target(s, cow_near).is_none()
+    assert marrow.sim_entity_nav_target(s, pig).is_none()
+    assert marrow.sim_entity_nav_target(s, plr).is_none()
+
+    provide { marrow.SimHost(s) } { on_shutdown() }
+}
+
+test "eolt_relocator_obelisk_teleports_matching_mobs_and_respects_inhibitor" {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    marrow.sim_set_active_mod_slot(s, EOLT_SLOT_EIO)
+    provide { marrow.SimHost(s) } { on_init() }
+
+    assert eolt_place(s, 0i32, 10i32, 64i32, 10i32, "enderio:relocator_obelisk")
+    eolt_configure_obelisk(s, 0i32, 10i32, 64i32, 10i32, 1_000i64, "minecraft:enderman")
+
+    let endy: ai.EntityId = marrow.sim_add_entity(s, "minecraft:enderman", 0i32, marrow.Vec3d { x: 18.5f64, y: 64.0f64, z: 10.5f64 }, 0.3f32, 2.9f32, 40.0f32)
+    let endy_here: ai.EntityId = marrow.sim_add_entity(s, "minecraft:enderman", 0i32, marrow.Vec3d { x: 10.5f64, y: 65.0f64, z: 10.5f64 }, 0.3f32, 2.9f32, 40.0f32)
+    let zombie: ai.EntityId = marrow.sim_add_entity(s, "minecraft:zombie", 0i32, marrow.Vec3d { x: 16.5f64, y: 64.0f64, z: 10.5f64 }, 0.3f32, 1.95f32, 20.0f32)
+    marrow.sim_set_entity_flags(s, endy, marrow.ENTITY_FLAG_LIVING | marrow.ENTITY_FLAG_MOB)
+    marrow.sim_set_entity_flags(s, endy_here, marrow.ENTITY_FLAG_LIVING | marrow.ENTITY_FLAG_MOB)
+    marrow.sim_set_entity_flags(s, zombie, marrow.ENTITY_FLAG_LIVING | marrow.ENTITY_FLAG_MOB)
+
+    provide { marrow.SimHost(s) } { let _: u64 = on_server_tick() }
+
+    let tp_count: u64 = std.sync.Shared.with_mutex<marrow.SimState, u64>(s, |mut st: marrow.SimState| -> u64 {
+        if st.automation.teleport_calls.len() == 1u64 {
+            let c: marrow.SimEntityTeleportCall = st.automation.teleport_calls[0u64]
+            assert c.entity.bits == endy.bits
+            assert c.dim == 0i32
+            assert c.pos.x == 10.5f64 && c.pos.y == 65.0f64 && c.pos.z == 10.5f64
+        }
+        st.automation.teleport_calls.len()
+    })
+    assert tp_count == 1u64
+
+    // Place a powered Inhibitor Obelisk covering the Relocator: next pulse must not teleport.
+    assert eolt_place(s, 0i32, 12i32, 64i32, 10i32, "enderio:inhibitor_obelisk")
+    eolt_configure_obelisk(s, 0i32, 12i32, 64i32, 10i32, 5_000i64, "")
+    eolt_configure_obelisk(s, 0i32, 10i32, 64i32, 10i32, 5_000i64, "")
+    let t: u64 = 0u64
+    while t < EIO_OBELISK_PULSE_TICKS {
+        provide { marrow.SimHost(s) } { let _: u64 = on_server_tick() }
+        t += 1u64
+    }
+    let tp_after: u64 = std.sync.Shared.with_mutex<marrow.SimState, u64>(s, |mut st: marrow.SimState| -> u64 {
+        st.automation.teleport_calls.len()
+    })
+    assert tp_after == 1u64
+
+    // Inhibitor also pulsed `enderio:teleport_inhibited` onto living entities in range.
+    let eff_hash: u64 = content.id_hash_full(EIO_EFFECT_TELEPORT_INHIBITED)
+    assert eolt_has_effect_ex(s, endy, eff_hash)
+    assert eolt_has_effect_ex(s, zombie, eff_hash)
+
+    provide { marrow.SimHost(s) } { on_shutdown() }
+}
+
+test "eolt_inhibitor_obelisk_skips_out_of_range_and_non_living_and_hides_icon" {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    marrow.sim_set_active_mod_slot(s, EOLT_SLOT_EIO)
+    provide { marrow.SimHost(s) } { on_init() }
+
+    assert eolt_place(s, 0i32, 0i32, 64i32, 0i32, "enderio:inhibitor_obelisk")
+    eolt_configure_obelisk(s, 0i32, 0i32, 64i32, 0i32, 1_000i64, "")
+
+    let inside: ai.EntityId = marrow.sim_add_entity(s, "minecraft:enderman", 0i32, marrow.Vec3d { x: 5.5f64, y: 64.0f64, z: 0.5f64 }, 0.3f32, 2.9f32, 40.0f32)
+    let plr: ai.EntityId = marrow.sim_add_entity(s, "minecraft:player", 0i32, marrow.Vec3d { x: -3.5f64, y: 64.0f64, z: 0.5f64 }, 0.3f32, 1.8f32, 20.0f32)
+    let outside: ai.EntityId = marrow.sim_add_entity(s, "minecraft:enderman", 0i32, marrow.Vec3d { x: 60.5f64, y: 64.0f64, z: 0.5f64 }, 0.3f32, 2.9f32, 40.0f32)
+    let item: ai.EntityId = marrow.sim_add_entity(s, "minecraft:item", 0i32, marrow.Vec3d { x: 1.5f64, y: 64.0f64, z: 0.5f64 }, 0.125f32, 0.25f32, 0.0f32)
+    marrow.sim_set_entity_flags(s, inside, marrow.ENTITY_FLAG_LIVING | marrow.ENTITY_FLAG_MOB)
+    marrow.sim_set_entity_flags(s, plr, marrow.ENTITY_FLAG_LIVING | marrow.ENTITY_FLAG_PLAYER)
+    marrow.sim_set_entity_flags(s, outside, marrow.ENTITY_FLAG_LIVING | marrow.ENTITY_FLAG_MOB)
+    marrow.sim_set_entity_flags(s, item, 0u32)
+
+    provide { marrow.SimHost(s) } { let _: u64 = on_server_tick() }
+
+    let eff_hash: u64 = content.id_hash_full(EIO_EFFECT_TELEPORT_INHIBITED)
+    assert eolt_has_effect_ex(s, inside, eff_hash)
+    assert eolt_has_effect_ex(s, plr, eff_hash)
+    assert !eolt_has_effect_ex(s, outside, eff_hash)
+    assert !eolt_has_effect_ex(s, item, eff_hash)
+
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+        let i: u64 = 0u64
+        while i < st.entity_combat.entity_effects_ex.len() {
+            let cur: marrow.SimEntityEffectEx = st.entity_combat.entity_effects_ex[i]
+            if cur.effect_hash == eff_hash {
+                assert (cur.flags & marrow.EFFECT_APPLY_SHOW_PARTICLES) == 0u8
+                assert (cur.flags & marrow.EFFECT_APPLY_SHOW_ICON) == 0u8
+                assert (cur.flags & marrow.EFFECT_APPLY_AMBIENT) != 0u8
+                assert cur.duration_ticks == EIO_OBELISK_INHIBIT_DURATION_TICKS
+            }
+            i += 1u64
+        }
+    })
+
+    provide { marrow.SimHost(s) } { on_shutdown() }
+}
+
+test "eolt_weather_obelisk_does_not_waste_catalyst_without_world_write_weather_api" {
+    let st: EnderIoModState = EnderIoModState.new()
+    let host: EioLiveScreenHost = EioLiveScreenHost.new()
+    let ui_st: EioGuiSdkState = EioGuiSdkState.new()
+    let rcache: EioRenderCache = EioRenderCache.new()
+    assert eio_place_obelisk_at(mut st, 0i32, 0i32, 64i32, 0i32, .Weather).is_some()
+    assert eio_live_open_screen(mut host, mut st, 1u64, EIO_SCREEN_WEATHER_OBELISK, 0i32, 0i32, 64i32, 0i32)
+    host.obelisk.catalyst_mb = 2_000i64
+    host.obelisk.weather_target = .Thunder
+    host.obelisk.has_firework = true
+    assert weather_obelisk_can_activate(host.obelisk)
+
+    // Live GUI action must refuse instead of silently consuming catalyst fluid and firework.
+    let changed: bool = eio_gui_sdk_apply_action(
+        mut host, mut st, mut ui_st, mut rcache,
+        0i32, 0i32, 64i32, 0i32,
+        .ActivateWeatherObelisk,
+    )
+    assert !changed
+    assert host.obelisk.catalyst_mb == 2_000i64
+    assert host.obelisk.has_firework
+    assert host.obelisk.weather_target == .Thunder
+
+    // Live C2S start_pulse must also refuse instead of silently consuming catalyst/firework.
+    let .Ok(odef) = try { ObeliskSync.new()? } else { assert false; return }
+    let (c2s_chg, c2s_fired): (bool, bool) = eio_live_apply_sync_c2s(
+        mut host, mut st, 1u64, 0i32, 0.5f64, 65.0f64, 1.5f64,
+        net.SyncAction { field_id: odef.start_pulse.id, screen_rev: 0u32, value: .Bool(true) },
+    )
+    assert !c2s_chg && !c2s_fired
+    assert host.obelisk.catalyst_mb == 2_000i64
+    assert host.obelisk.has_firework
+}

@@ -1644,3 +1644,558 @@ test "epbt_conduit_bridge_transceiver_and_obelisk_unit_invariants" {
     assert st_mask.world.machines.energy[0u64] == 0i64
     assert st_mask.conduits.bundles[0u64].energy_buf == 500i64
 }
+
+priv fn epbt_interact(
+    s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    block_id: str,
+) -> bool {
+    let ev: EioBlockEvent = EioBlockEvent {
+        op: EIO_BLOCK_OP_INTERACT,
+        player_id: 1u64,
+        block_hash: content.id_hash_full(block_id),
+        held_item_hash: 0u64,
+        dim: dim,
+        x: x,
+        y: y,
+        z: z,
+        player_dim: dim,
+        clicked_face: FACE_UP,
+        sneaking: false,
+        px: x.to_f64() + 0.5f64,
+        py: y.to_f64() + 1.0f64,
+        pz: z.to_f64() + 1.5f64,
+    }
+    let buf: [u8; 80] = [0u8; 80]
+    assert eio_encode_block_event(ev, mut buf)
+    epbt_stage_blob(s, EIO_SAVE_KEY_BLOCK_EVENT, buf)
+    provide { marrow.SimHost(s) } {
+        on_block_interact()
+    }
+}
+
+priv struct EpbtPortLog {
+    // `(op, x, domain)` where `op == 1` is `port_sync_state` (reclaim), `op == 2` is `port_unregister`.
+    pub ops: Vec<(u8, i32, u64)>
+}
+
+priv layer EpbtPortLogWorldWrite(
+    s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    log: std.sync.Shared<std.sync.Mutex<EpbtPortLog>>,
+): marrow.WorldWrite needs { marrow.WorldWrite } {
+    fn port_sync_state(dim: i32, x: i32, y: i32, z: i32, face: u8, domain: u64, resource_hash: u64, meta_id: u32, amount: i64) -> bool {
+        if face == mesh.FACE_NONE {
+            std.sync.Shared.with_mutex<EpbtPortLog, ()>(log, |mut l: EpbtPortLog| {
+                l.ops.push((1u8, x, domain))
+            })
+        }
+        provide { marrow.SimHost(s) } {
+            marrow.WorldWrite.port_sync_state(dim, x, y, z, face, domain, resource_hash, meta_id, amount)
+        }
+    }
+    fn port_unregister(dim: i32, x: i32, y: i32, z: i32, face: u8, domain: u64) -> bool {
+        if face == mesh.FACE_NONE {
+            std.sync.Shared.with_mutex<EpbtPortLog, ()>(log, |mut l: EpbtPortLog| {
+                l.ops.push((2u8, x, domain))
+            })
+        }
+        provide { marrow.SimHost(s) } {
+            marrow.WorldWrite.port_unregister(dim, x, y, z, face, domain)
+        }
+    }
+
+    ..
+}
+
+priv fn epbt_saw_reclaim_before_unreg(
+    log: std.sync.Shared<std.sync.Mutex<EpbtPortLog>>,
+    x: i32,
+    domain: u64,
+) -> bool {
+    std.sync.Shared.with_mutex<EpbtPortLog, bool>(log, |mut l: EpbtPortLog| -> bool {
+        let sync_i: Option<u64> = .None
+        let unreg_i: Option<u64> = .None
+        let i: u64 = 0u64
+        while i < l.ops.len() {
+            let (op, ox, od): (u8, i32, u64) = l.ops[i]
+            if ox == x && od == domain {
+                if op == 1u8 && sync_i.is_none() { sync_i = .Some(i) }
+                if op == 2u8 && unreg_i.is_none() { unreg_i = .Some(i) }
+            }
+            i += 1u64
+        }
+        if sync_i is .Some(si) {
+            if unreg_i is .Some(ui) {
+                return si < ui
+            }
+        }
+        false
+    })
+}
+
+priv struct EpbtDynSrcState {
+    pub x: i32
+    pub slots: Vec<marrow.PortSlotView>
+    pub transferred_hash: u64
+    pub transferred_meta: u32
+    pub transferred_amt: i64
+}
+
+priv layer EpbtDynPortWorldWrite(
+    s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    dyn_st: std.sync.Shared<std.sync.Mutex<EpbtDynSrcState>>,
+): marrow.WorldWrite needs { marrow.WorldWrite } {
+    fn port_transfer(
+        src_dim: i32, sx: i32, sy: i32, sz: i32, sface: u8,
+        dst_dim: i32, dx: i32, dy: i32, dz: i32, dface: u8,
+        domain: u64, resource_hash: u64, meta_id: u32, max_amount: i64,
+    ) -> i64 {
+        let is_dyn_src: bool = std.sync.Shared.with_mutex<EpbtDynSrcState, bool>(dyn_st, |mut ds: EpbtDynSrcState| -> bool {
+            src_dim == 0i32 && sx == ds.x && sy == 64i32 && sz == 0i32 && domain == marrow.PORT_DOMAIN_ITEM
+        })
+        if !is_dyn_src {
+            return provide { marrow.SimHost(s) } {
+                marrow.WorldWrite.port_transfer(src_dim, sx, sy, sz, sface, dst_dim, dx, dy, dz, dface, domain, resource_hash, meta_id, max_amount)
+            }
+        }
+        let avail: i64 = std.sync.Shared.with_mutex<EpbtDynSrcState, i64>(dyn_st, |mut ds: EpbtDynSrcState| -> i64 {
+            let i: u64 = 0u64
+            while i < ds.slots.len() {
+                let sl: marrow.PortSlotView = ds.slots[i]
+                if sl.resource_hash == resource_hash && sl.meta_id == meta_id && (sl.flags & marrow.PORT_FLAG_LOCKED) == 0u32 && sl.amount > 0i64 {
+                    return sl.amount
+                }
+                i += 1u64
+            }
+            0i64
+        })
+        let want: i64 = ehk_min_i64(avail, max_amount)
+        if want <= 0i64 {
+            return 0i64
+        }
+        let put: i64 = provide { marrow.SimHost(s) } {
+            marrow.WorldWrite.port_insert(dst_dim, dx, dy, dz, dface, domain, resource_hash, meta_id, want, false)
+        }
+        if put > 0i64 {
+            std.sync.Shared.with_mutex<EpbtDynSrcState, ()>(dyn_st, |mut ds: EpbtDynSrcState| {
+                let i: u64 = 0u64
+                while i < ds.slots.len() {
+                    if ds.slots[i].resource_hash == resource_hash && ds.slots[i].meta_id == meta_id && ds.slots[i].amount >= put {
+                        ds.slots[i].amount -= put
+                        break
+                    }
+                    i += 1u64
+                }
+                ds.transferred_hash = resource_hash
+                ds.transferred_meta = meta_id
+                ds.transferred_amt += put
+            })
+        }
+        put
+    }
+
+    ..
+}
+
+test "epbt_issue45_ext_reclaim_on_gui_open_and_break" {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    marrow.sim_set_active_mod_slot(s, EPBT_SLOT_EIO)
+    provide { marrow.SimHost(s) } { on_init() }
+
+    let fe_key: u64 = eio_port_energy_key()
+    let fuel_key: u64 = eio_fluid_key(ID_FLUID_HOOTCH).bits
+    let seed_h: u64 = content.id_hash_full("minecraft:wheat_seeds")
+
+    assert epbt_place(s, 0i32, 0i32, 64i32, 0i32, "enderio:soul_engine")
+    assert epbt_place(s, 0i32, 4i32, 64i32, 0i32, "enderio:drain")
+    assert epbt_place(s, 0i32, 8i32, 64i32, 0i32, "enderio:niard")
+    assert epbt_place(s, 0i32, 12i32, 64i32, 0i32, "enderio:wireless_charger")
+    assert epbt_place(s, 0i32, 16i32, 64i32, 0i32, "enderio:mind_killer")
+    assert epbt_place(s, 0i32, 20i32, 64i32, 0i32, "enderio:farming_station")
+
+    // Seed unsided FACE_NONE buffers directly (including 40 sub-mB droplets on Niard).
+    marrow.sim_set_active_mod_slot(s, EPBT_SLOT_OTHER)
+    provide { marrow.SimHost(s) } {
+        assert marrow.WorldWrite.port_insert(0i32, 0i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_FLUID, fuel_key, 0u32, 5i64 * EPBT_DROPLETS_PER_MB, false) == 5i64 * EPBT_DROPLETS_PER_MB
+        assert marrow.WorldWrite.port_insert(0i32, 4i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, 300i64, false) == 300i64
+        assert marrow.WorldWrite.port_insert(0i32, 8i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, 400i64, false) == 400i64
+        assert marrow.WorldWrite.port_insert(0i32, 8i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_FLUID, fuel_key, 0u32, 10i64 * EPBT_DROPLETS_PER_MB + 40i64, false) == 10i64 * EPBT_DROPLETS_PER_MB + 40i64
+        assert marrow.WorldWrite.port_insert(0i32, 12i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, 500i64, false) == 500i64
+        assert marrow.WorldWrite.port_insert(0i32, 16i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, 600i64, false) == 600i64
+        assert marrow.WorldWrite.port_insert(0i32, 20i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, 700i64, false) == 700i64
+        assert marrow.WorldWrite.port_insert(0i32, 20i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ITEM, seed_h, 0u32, 12i64, false) == 12i64
+    }
+
+    // Opening each GUI reclaims buffered energy/fluid/items without waiting for a server tick.
+    marrow.sim_set_active_mod_slot(s, EPBT_SLOT_EIO)
+    assert epbt_interact(s, 0i32, 0i32, 64i32, 0i32, "enderio:soul_engine")
+    assert epbt_interact(s, 0i32, 4i32, 64i32, 0i32, "enderio:drain")
+    assert epbt_interact(s, 0i32, 8i32, 64i32, 0i32, "enderio:niard")
+    assert epbt_interact(s, 0i32, 12i32, 64i32, 0i32, "enderio:wireless_charger")
+    assert epbt_interact(s, 0i32, 16i32, 64i32, 0i32, "enderio:mind_killer")
+    assert epbt_interact(s, 0i32, 20i32, 64i32, 0i32, "enderio:farming_station")
+
+    let h: u64 = epbt_box_handle(s)
+    match ehk_test_try_claim(h) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.ext.soul_engines[0u64].fluid_amt == 5i64
+            assert bv.ext.drains[0u64].energy == 300i64
+            assert bv.ext.niards[0u64].energy == 400i64
+            assert bv.ext.niards[0u64].fluid_amt == 10i64
+            assert bv.ext.wchargers[0u64].energy == 500i64
+            assert bv.ext.mind_killers[0u64].energy == 600i64
+            assert bv.ext.farms[0u64].energy == 700i64
+            assert bv.ext.farms[0u64].seeds[0u64].count == 12i32
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h, move bv)
+        },
+        _ => { assert false; return },
+    }
+    // Sub-mB droplet remainder (40 < 81) stays conserved on Niard's fluid port.
+    assert epbt_port_amount(s, marrow.port_endpoint_key(0i32, 8i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_FLUID)) == 40i64
+
+    // Re-seed all 6 machines and verify break reclaims (port_sync_state) before port_unregister.
+    marrow.sim_set_active_mod_slot(s, EPBT_SLOT_OTHER)
+    provide { marrow.SimHost(s) } {
+        assert marrow.WorldWrite.port_insert(0i32, 0i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_FLUID, fuel_key, 0u32, 2i64 * EPBT_DROPLETS_PER_MB, false) == 2i64 * EPBT_DROPLETS_PER_MB
+        assert marrow.WorldWrite.port_insert(0i32, 4i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, 100i64, false) == 100i64
+        assert marrow.WorldWrite.port_insert(0i32, 8i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, 100i64, false) == 100i64
+        assert marrow.WorldWrite.port_insert(0i32, 8i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_FLUID, fuel_key, 0u32, 2i64 * EPBT_DROPLETS_PER_MB, false) == 2i64 * EPBT_DROPLETS_PER_MB
+        assert marrow.WorldWrite.port_insert(0i32, 12i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, 100i64, false) == 100i64
+        assert marrow.WorldWrite.port_insert(0i32, 16i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, 100i64, false) == 100i64
+        assert marrow.WorldWrite.port_insert(0i32, 20i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, 100i64, false) == 100i64
+        assert marrow.WorldWrite.port_insert(0i32, 20i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ITEM, seed_h, 0u32, 3i64, false) == 3i64
+    }
+    marrow.sim_set_active_mod_slot(s, EPBT_SLOT_EIO)
+    let log: std.sync.Shared<std.sync.Mutex<EpbtPortLog>> = std.sync.Shared.new_mutex<EpbtPortLog>(
+        EpbtPortLog { ops: Vec.new<(u8, i32, u64)>() },
+    )
+    defer std.sync.Shared.release_mutex(move log)
+    let xs: [i32; 6] = [0i32, 4i32, 8i32, 12i32, 16i32, 20i32]
+    let xi: u64 = 0u64
+    while xi < 6u64 {
+        let bx: i32 = xs[xi]
+        let ev: EioBlockEvent = EioBlockEvent {
+            op: EIO_BLOCK_OP_BREAK, player_id: 1u64, block_hash: 0u64, held_item_hash: 0u64,
+            dim: 0i32, x: bx, y: 64i32, z: 0i32, player_dim: 0i32, clicked_face: FACE_UP, sneaking: false,
+            px: bx.to_f64() + 0.5f64, py: 65.0f64, pz: 1.5f64,
+        }
+        let buf: [u8; 80] = [0u8; 80]
+        assert eio_encode_block_event(ev, mut buf)
+        epbt_stage_blob(s, EIO_SAVE_KEY_BLOCK_EVENT, buf)
+        let ok: bool = provide { marrow.SimHost(s) } {
+            provide { EpbtPortLogWorldWrite(s, log) } {
+                on_block_break()
+            }
+        }
+        assert ok
+        assert marrow.sim_port_get(s, marrow.port_endpoint_key(0i32, bx, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ENERGY)) is .None
+        assert marrow.sim_port_get(s, marrow.port_endpoint_key(0i32, bx, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_FLUID)) is .None
+        assert marrow.sim_port_get(s, marrow.port_endpoint_key(0i32, bx, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ITEM)) is .None
+        xi += 1u64
+    }
+    assert epbt_saw_reclaim_before_unreg(log, 0i32, marrow.PORT_DOMAIN_FLUID)
+    assert epbt_saw_reclaim_before_unreg(log, 4i32, marrow.PORT_DOMAIN_ENERGY)
+    assert epbt_saw_reclaim_before_unreg(log, 8i32, marrow.PORT_DOMAIN_ENERGY)
+    assert epbt_saw_reclaim_before_unreg(log, 8i32, marrow.PORT_DOMAIN_FLUID)
+    assert epbt_saw_reclaim_before_unreg(log, 12i32, marrow.PORT_DOMAIN_ENERGY)
+    assert epbt_saw_reclaim_before_unreg(log, 16i32, marrow.PORT_DOMAIN_ENERGY)
+    assert epbt_saw_reclaim_before_unreg(log, 20i32, marrow.PORT_DOMAIN_ENERGY)
+    assert epbt_saw_reclaim_before_unreg(log, 20i32, marrow.PORT_DOMAIN_ITEM)
+
+    provide { marrow.SimHost(s) } { on_shutdown() }
+}
+
+test "epbt_issue45_face_none_generic_reclaim_and_unregister" {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    marrow.sim_set_active_mod_slot(s, EPBT_SLOT_EIO)
+    provide { marrow.SimHost(s) } { on_init() }
+
+    assert epbt_place(s, 0i32, 0i32, 64i32, 0i32, "enderio:alloy_smelter")
+    let fe_key: u64 = eio_port_energy_key()
+    let stone_h: u64 = content.id_hash_full("minecraft:stone")
+    let ke_none: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 0i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ENERGY)
+    let ki_none: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 5i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ITEM)
+    let h: u64 = epbt_box_handle(s)
+
+    match ehk_test_try_claim(h) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            MachinePool.set_capacitor(mut bv.live.state.world.machines, 0u64, CapacitorSlot.from_kind(.Basic))
+            provide { marrow.SimHost(s) } {
+                // Leave FACE_EAST registered while clearing FACE_UP so ehk_query_unsided_port must scan past FACE_EAST.
+                let _: bool = marrow.WorldWrite.port_unregister(0i32, 0i32, 64i32, 0i32, FACE_UP, marrow.PORT_DOMAIN_ENERGY)
+                ehk_port_upsert(mut bv, ke_none, 10_000i64, EHK_PORT_SRC_MACHINE, EHK_PORT_FLAG_PULL, 0u8, 1_000i64, 0u32)
+                ehk_port_upsert(mut bv, ki_none, 64i64, EHK_PORT_SRC_CONDUIT, EHK_PORT_FLAG_PULL, COND_ITEM, 64i64, 0u32)
+                assert ehk_port_owner_set(ke_none, fe_key, 0u32, 250i64)
+                assert ehk_port_owner_set(ki_none, stone_h, 0u32, 7i64)
+                assert ehk_port_view_self(ke_none).amount == 250i64
+                assert ehk_portbus_has_buffered_energy_at(bv, 0i32, 0i32, 64i32, 0i32)
+                assert ehk_portbus_reclaim_at_mode(mut bv, 0i32, 0i32, 64i32, 0i32, true)
+                assert bv.live.state.world.machines.energy[0u64] == 250i64
+                assert ehk_port_view_self(ke_none).amount == 0i64
+                assert !ehk_portbus_has_buffered_energy_at(bv, 0i32, 0i32, 64i32, 0i32)
+
+                let drops: Vec<(u64, i32)> = ehk_portbus_reclaim_and_unregister_at(mut bv, 0i32, 5i32, 64i32, 0i32)
+                let total_d: i32 = 0i32
+                let di: u64 = 0u64
+                while di < drops.len() {
+                    total_d += drops[di].1
+                    di += 1u64
+                }
+                assert total_d == 7i32
+                assert ehk_port_find(bv, ki_none) is .None
+                let _: Vec<(u64, i32)> = ehk_portbus_reclaim_and_unregister_at(mut bv, 0i32, 0i32, 64i32, 0i32)
+                assert ehk_port_find(bv, ke_none) is .None
+            }
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h, move bv)
+        },
+        _ => { assert false; return },
+    }
+    assert marrow.sim_port_get(s, ke_none) is .None
+    assert marrow.sim_port_get(s, ki_none) is .None
+    provide { marrow.SimHost(s) } { on_shutdown() }
+}
+
+test "epbt_issue45_stoneworks_no_neighbor_staging_and_gui_reclaim" {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    marrow.sim_set_active_mod_slot(s, EPBT_SLOT_EIO)
+    provide { marrow.SimHost(s) } { on_init() }
+
+    assert epbt_place(s, 0i32, 0i32, 64i32, 0i32, STONEWORKS_FACTORY_BLOCK_ID)
+    let k_sw_i: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 0i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ITEM)
+    let k_sw_e: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 0i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ENERGY)
+    let h: u64 = epbt_box_handle(s)
+
+    // With no adjacent PORT_DOMAIN_ITEM neighbor, output stays in the internal buffer.
+    match ehk_test_try_claim(h) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let cobble: u64 = bv.stoneworks[0u64].hashes.cobblestone
+            bv.stoneworks[0u64].auto_eject_mask = 0u8
+            bv.stoneworks[0u64].out_hash[0u64] = cobble
+            bv.stoneworks[0u64].out_count[0u64] = 16i64
+            let (_, moved0): (i64, i64) = provide { marrow.SimHost(s) } {
+                step_stoneworks_portbus(mut bv.stoneworks[0u64], 0i32, 0i32, 64i32, 0i32)
+            }
+            assert moved0 == 0i64
+            assert bv.stoneworks[0u64].out_count[0u64] == 16i64
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h, move bv)
+        },
+        _ => { assert false; return },
+    }
+    assert epbt_port_amount(s, k_sw_i) == 0i64
+
+    // Register an adjacent pull-based item neighbor on FACE_EAST; now Phase 3 stages output.
+    let k_nb: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 1i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ITEM)
+    assert marrow.sim_port_register_full(s, k_nb, EPBT_SLOT_OTHER, marrow.PORT_ACCESS_BOTH, 0u64, 0u32, 0i64, 64i64, 0u32)
+    match ehk_test_try_claim(h) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let (_, moved1): (i64, i64) = provide { marrow.SimHost(s) } {
+                step_stoneworks_portbus(mut bv.stoneworks[0u64], 0i32, 0i32, 64i32, 0i32)
+            }
+            assert moved1 == 16i64
+            assert bv.stoneworks[0u64].out_count[0u64] == 0i64
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h, move bv)
+        },
+        _ => { assert false; return },
+    }
+    assert epbt_port_amount(s, k_sw_i) == 16i64
+
+    // Seed buffered energy too, then open the Stoneworks GUI: both items and FE reclaim immediately.
+    marrow.sim_set_active_mod_slot(s, EPBT_SLOT_OTHER)
+    provide { marrow.SimHost(s) } {
+        assert marrow.WorldWrite.port_insert(0i32, 0i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ENERGY, eio_port_energy_key(), 0u32, 120i64, false) == 120i64
+    }
+    marrow.sim_set_active_mod_slot(s, EPBT_SLOT_EIO)
+    assert epbt_interact(s, 0i32, 0i32, 64i32, 0i32, STONEWORKS_FACTORY_BLOCK_ID)
+    assert epbt_port_amount(s, k_sw_i) == 0i64
+    assert epbt_port_amount(s, k_sw_e) == 0i64
+    match ehk_test_try_claim(h) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.stoneworks[0u64].out_count[0u64] == 16i64
+            assert bv.stoneworks[0u64].fe_stored == 120i64
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h, move bv)
+        },
+        _ => { assert false; return },
+    }
+
+    // Once the neighbor is removed, subsequent server ticks keep output inside the factory.
+    marrow.sim_set_active_mod_slot(s, EPBT_SLOT_OTHER)
+    provide { marrow.SimHost(s) } {
+        assert marrow.WorldWrite.port_unregister(0i32, 1i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ITEM)
+    }
+    marrow.sim_set_active_mod_slot(s, EPBT_SLOT_EIO)
+    epbt_tick_n(s, 1u32)
+    assert epbt_port_amount(s, k_sw_i) == 0i64
+
+    provide { marrow.SimHost(s) } { on_shutdown() }
+}
+
+test "epbt_issue45_storage_transfer_ex_stateful_and_loot_guard" {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    marrow.sim_set_active_mod_slot(s, EPBT_SLOT_EIO)
+    provide { marrow.SimHost(s) } { on_init() }
+
+    let h_sword: u64 = content.id_hash_full("minecraft:diamond_sword")
+    let h_iron: u64 = content.id_hash_full("minecraft:iron_ingot")
+    // Normal 2-slot container (slot 0 max_stack=1, slot 1 max_stack=64) and unopened loot chest.
+    marrow.sim_set_container(s, 0i32, 2i32, 64i32, 0i32, 2u32, marrow.CONTAINER_FLAG_CAN_OPEN, "")
+    marrow.sim_set_container_slot(s, 0i32, 2i32, 64i32, 0i32, 0u16, marrow.stack_handle_empty(), "", 1i64, true, true)
+    marrow.sim_set_container_slot(s, 0i32, 2i32, 64i32, 0i32, 1u16, marrow.stack_handle_empty(), "", 64i64, true, true)
+    marrow.sim_set_container(s, 0i32, 4i32, 64i32, 0i32, 27u32, marrow.CONTAINER_FLAG_CAN_OPEN, "minecraft:chests/simple_dungeon")
+
+    let cfg: std.sync.Shared<std.sync.Mutex<EvctFaultCfg>> = std.sync.Shared.new_mutex<EvctFaultCfg>(evct_fault_new())
+    defer std.sync.Shared.release_mutex(move cfg)
+    let h: u64 = epbt_box_handle(s)
+    match ehk_test_try_claim(h) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let .Some(sword_meta) = eio_intern_energy_meta(mut bv.live.host.components, 7_500i64) else { assert false; return }
+            assert sword_meta != 0u32 && sword_meta != EHK_META_ID_INVALID
+            let .Some(packed_bits) = content.canonical_to_resource_key_bits(
+                content.CanonicalKey.new(content.RES_KIND_ITEM, h_sword),
+                sword_meta,
+            ) else { assert false; return }
+            let k_sword: resource.ResourceKey = resource.key_from_bits(packed_bits)
+
+            // Unopened loot chest stays opaque for presence, plain insert, and stateful insert.
+            provide { marrow.SimHost(s) } {
+                assert !ehk_vanilla_port_present(bv.live.state.raw_item_hashes, 0i32, 4i32, 64i32, 0i32, FACE_WEST)
+                assert ehk_vanilla_port_insert_item(bv.live.state.raw_item_hashes, bv.live.host.components, 0i32, 4i32, 64i32, 0i32, FACE_WEST, h_iron, 0u32, 4i64, 64i64, false) == 0i64
+                assert ehk_vanilla_port_insert_item(bv.live.state.raw_item_hashes, bv.live.host.components, 0i32, 4i32, 64i32, 0i32, FACE_WEST, h_sword, sword_meta, 1i64, 1i64, false) == 0i64
+                // Invalid meta fails closed on normal container.
+                assert ehk_vanilla_port_insert_item(bv.live.state.raw_item_hashes, bv.live.host.components, 0i32, 2i32, 64i32, 0i32, FACE_WEST, h_sword, EHK_META_ID_INVALID, 1i64, 1i64, false) == 0i64
+                // Simulate succeeds without mutating container.
+                assert ehk_vanilla_port_present(bv.live.state.raw_item_hashes, 0i32, 2i32, 64i32, 0i32, FACE_WEST)
+                assert ehk_vanilla_port_insert_item(bv.live.state.raw_item_hashes, bv.live.host.components, 0i32, 2i32, 64i32, 0i32, FACE_WEST, h_sword, sword_meta, 1i64, 1i64, true) == 1i64
+                assert marrow.stack_handle_is_empty(marrow.WorldRead.container_slot_get(0i32, 2i32, 64i32, 0i32, 0u16))
+            }
+
+            // Deny component_intern -> stateful commit fails closed.
+            std.sync.Shared.with_mutex<EvctFaultCfg, ()>(cfg, |mut c: EvctFaultCfg| { c.deny_intern = true })
+            provide { marrow.SimHost(s) } {
+                provide { EvctFaultWorldWrite(s, cfg) } {
+                    assert ehk_vanilla_port_insert_item(bv.live.state.raw_item_hashes, bv.live.host.components, 0i32, 2i32, 64i32, 0i32, FACE_WEST, h_sword, sword_meta, 1i64, 1i64, false) == 0i64
+                }
+                assert marrow.stack_handle_is_empty(marrow.WorldRead.container_slot_get(0i32, 2i32, 64i32, 0i32, 0u16))
+            }
+
+            // Allow component_intern -> stateful insert commits via storage_transfer_ex with exact meta_id.
+            std.sync.Shared.with_mutex<EvctFaultCfg, ()>(cfg, |mut c: EvctFaultCfg| {
+                c.deny_intern = false
+                c.events.clear()
+            })
+            provide { marrow.SimHost(s) } {
+                provide { EvctFaultWorldWrite(s, cfg) } {
+                    assert ehk_vanilla_port_insert_item(bv.live.state.raw_item_hashes, bv.live.host.components, 0i32, 2i32, 64i32, 0i32, FACE_WEST, h_sword, sword_meta, 1i64, 1i64, false) == 1i64
+                }
+                let got_s0: marrow.StackHandle = marrow.WorldRead.container_slot_get(0i32, 2i32, 64i32, 0i32, 0u16)
+                assert got_s0.key.bits == h_sword && got_s0.amount == 1i64 && (got_s0.aux_val & 0xFFFF_FFFFu64).to_u32() == sword_meta
+                // Wrong meta_id cannot extract the stateful sword; matching meta_id extracts it.
+                assert ehk_vanilla_port_extract_item_ex(0i32, 2i32, 64i32, 0i32, FACE_WEST, k_sword, h_sword, sword_meta + 1u32, 1i64, false) == 0i64
+                assert ehk_vanilla_port_extract_item_ex(0i32, 2i32, 64i32, 0i32, FACE_WEST, k_sword, h_sword, sword_meta, 1i64, false) == 1i64
+                assert marrow.stack_handle_is_empty(marrow.WorldRead.container_slot_get(0i32, 2i32, 64i32, 0i32, 0u16))
+                // Rollback returns the stateful sword via storage_transfer_ex.
+                let sk: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 1i32, 64i32, 0i32, FACE_EAST, marrow.PORT_DOMAIN_ITEM)
+                let snp: world_pool.DimPos = world_pool.DimPos.new(0i32, 2i32, 64i32, 0i32)
+                assert ehk_vanilla_port_return_or_stash(mut bv, sk, snp, FACE_WEST, k_sword, h_sword, sword_meta, 1i64) == 1i64
+                let ret_s0: marrow.StackHandle = marrow.WorldRead.container_slot_get(0i32, 2i32, 64i32, 0i32, 0u16)
+                assert ret_s0.key.bits == h_sword && ret_s0.amount == 1i64 && (ret_s0.aux_val & 0xFFFF_FFFFu64).to_u32() == sword_meta
+                // Plain insert into slot 1 also succeeds via storage_transfer_ex.
+                assert ehk_vanilla_port_insert_item(bv.live.state.raw_item_hashes, bv.live.host.components, 0i32, 2i32, 64i32, 0i32, FACE_WEST, h_iron, 0u32, 9i64, 64i64, false) == 9i64
+                assert marrow.WorldRead.container_slot_get(0i32, 2i32, 64i32, 0i32, 1u16).amount == 9i64
+            }
+            assert evct_find_event(cfg, EVCT_EV_INTERN) is .Some(_)
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h, move bv)
+        },
+        _ => { assert false; return },
+    }
+    provide { marrow.SimHost(s) } { on_shutdown() }
+}
+
+test "epbt_issue45_dynamic_port_slots_query_and_energy_hash" {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    let canon_fe: u64 = marrow.channel_hash("marrow:energy")
+    assert eio_port_energy_key() == canon_fe
+    assert creative_power_energy_hash() == canon_fe
+
+    // ehk_push_energy_to_neighbors uses canonical hash on empty unfiltered neighbors and adopts
+    // non-zero resource_hash + meta_id on populated/filtered neighbors.
+    let k_emp: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 11i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ENERGY)
+    let k_flt: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 9i32, 64i32, 0i32, FACE_EAST, marrow.PORT_DOMAIN_ENERGY)
+    let custom_fe: u64 = 0x1234_5678_9ABC_DEF0u64
+    assert marrow.sim_port_register_full(s, k_emp, EPBT_SLOT_OTHER, marrow.PORT_ACCESS_INSERT, 0u64, 0u32, 0i64, 1_000i64, 0u32)
+    assert marrow.sim_port_register_full(s, k_flt, EPBT_SLOT_OTHER, marrow.PORT_ACCESS_INSERT, custom_fe, 3u32, 0i64, 1_000i64, marrow.PORT_FLAG_FILTERED)
+    marrow.sim_set_active_mod_slot(s, EPBT_SLOT_EIO)
+    provide { marrow.SimHost(s) } {
+        let pool_fe: i64 = 2_000i64
+        let sent: i64 = ehk_push_energy_to_neighbors(0i32, 10i32, 64i32, 0i32, mut pool_fe, 2_000i64)
+        assert sent == 2_000i64 && pool_fe == 0i64
+    }
+    let .Some(ve) = marrow.sim_port_get(s, k_emp) else { assert false; return }
+    let .Some(vf) = marrow.sim_port_get(s, k_flt) else { assert false; return }
+    assert ve.amount == 1_000i64 && ve.resource_hash == canon_fe && ve.meta_id == 0u32
+    assert vf.amount == 1_000i64 && vf.resource_hash == custom_fe && vf.meta_id == 3u32
+
+    // Dynamic multi-slot source at (0, 64, 0) with 18 slots (crosses 16-slot page boundary).
+    let h_iron: u64 = content.id_hash_full("minecraft:iron_ingot")
+    let h_gold: u64 = content.id_hash_full("minecraft:gold_ingot")
+    let k_dyn: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 0i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ITEM)
+    let k_dst: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 2i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ITEM)
+    assert marrow.sim_port_register_full(s, k_dyn, EPBT_SLOT_OTHER, marrow.PORT_ACCESS_EXTRACT, 0u64, 0u32, 0i64, 0i64, marrow.PORT_FLAG_DYNAMIC)
+    assert marrow.sim_port_register_full(s, k_dst, EPBT_SLOT_OTHER, marrow.PORT_ACCESS_INSERT, h_gold, 7u32, 0i64, 64i64, marrow.PORT_FLAG_FILTERED)
+
+    let slots: Vec<marrow.PortSlotView> = Vec.filled<marrow.PortSlotView>(18u64, marrow.port_slot_view_empty())
+    // Slot 0: empty; Slot 1: locked gold (must be skipped); Slot 2: iron (rejected by filtered dst);
+    // Slot 17 (page 2): unlocked gold with meta_id = 7.
+    slots[1u64] = marrow.PortSlotView { resource_hash: h_gold, amount: 5i64, capacity: 64i64, meta_id: 7u32, flags: marrow.PORT_FLAG_DYNAMIC | marrow.PORT_FLAG_LOCKED }
+    slots[2u64] = marrow.PortSlotView { resource_hash: h_iron, amount: 10i64, capacity: 64i64, meta_id: 0u32, flags: marrow.PORT_FLAG_DYNAMIC }
+    slots[17u64] = marrow.PortSlotView { resource_hash: h_gold, amount: 3i64, capacity: 64i64, meta_id: 7u32, flags: marrow.PORT_FLAG_DYNAMIC }
+    marrow.sim_set_dynamic_port_slots(s, 0i32, 0i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ITEM, slots.view_of())
+
+    let dyn_st: std.sync.Shared<std.sync.Mutex<EpbtDynSrcState>> = std.sync.Shared.new_mutex<EpbtDynSrcState>(
+        EpbtDynSrcState {
+            x: 0i32, slots: move slots, transferred_hash: 0u64, transferred_meta: 0u32, transferred_amt: 0i64,
+        },
+    )
+    defer std.sync.Shared.release_mutex(move dyn_st)
+
+    provide { marrow.SimHost(s) } { on_init() }
+    let h: u64 = epbt_box_handle(s)
+    match ehk_test_try_claim(h) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let .Some(b0) = ConduitWorld.add_conduit(mut bv.live.state.conduits, 0i32, graph.pack_pos(1i32, 64i32, 0i32), COND_ITEM, COND_TIER_BASIC) else { assert false; return }
+            let kw: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 1i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ITEM)
+            let ke: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 1i32, 64i32, 0i32, FACE_EAST, marrow.PORT_DOMAIN_ITEM)
+            provide { marrow.SimHost(s) } {
+                ehk_port_upsert(mut bv, kw, 64i64, EHK_PORT_SRC_CONDUIT, EHK_PORT_FLAG_PULL | EHK_PORT_FLAG_ACTIVE_PULL, COND_ITEM, 16i64, b0)
+                ehk_port_upsert(mut bv, ke, 64i64, EHK_PORT_SRC_CONDUIT, EHK_PORT_FLAG_PUSH | EHK_PORT_FLAG_ACTIVE_PUSH, COND_ITEM, 16i64, b0)
+                provide { EpbtDynPortWorldWrite(s, dyn_st) } {
+                    ehk_portbus_conduit_relay(mut bv, marrow.PORT_DOMAIN_ITEM, COND_ITEM)
+                }
+            }
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h, move bv)
+        },
+        _ => { assert false; return },
+    }
+    let .Some(vd) = marrow.sim_port_get(s, k_dst) else { assert false; return }
+    assert vd.amount == 3i64 && vd.resource_hash == h_gold && vd.meta_id == 7u32
+    let (th, tm, ta): (u64, u32, i64) = std.sync.Shared.with_mutex<EpbtDynSrcState, (u64, u32, i64)>(dyn_st, |mut ds: EpbtDynSrcState| -> (u64, u32, i64) {
+        (ds.transferred_hash, ds.transferred_meta, ds.transferred_amt)
+    })
+    assert th == h_gold && tm == 7u32 && ta == 3i64
+
+    provide { marrow.SimHost(s) } { on_shutdown() }
+}

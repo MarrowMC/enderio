@@ -23,16 +23,16 @@ pub const CREATIVE_POWER_DEFAULT_FACE_MASK: u8 = prim.FACE_ALL_MASK
 /// Canonical `PortBus` energy namespace (`"marrow"`).
 pub const CREATIVE_POWER_ENERGY_NS: str = "marrow"
 
-/// Canonical `PortBus` energy path (`"fe"`).
-pub const CREATIVE_POWER_ENERGY_PATH: str = "fe"
+/// Canonical `PortBus` energy path (`"energy"`).
+pub const CREATIVE_POWER_ENERGY_PATH: str = "energy"
 
 priv const ECP_SPATIAL_KIND: u16 = 1u16
 
-/// Returns the canonical packed `resource.ResourceKey.bits` (`resource.key_new(.Energy, 1, 0).bits`,
-/// `0x3000_0001_0000_0000`) used when pushing FE into an empty, unfiltered `PORT_DOMAIN_ENERGY`
-/// `PortBus` endpoint, matching `eio_port_energy_key`, LaserIO, and Mekanism.
+/// Returns the canonical `PortBus` `resource_hash` (`marrow.channel_hash("marrow:energy")`)
+/// used when pushing FE into an empty, unfiltered `PORT_DOMAIN_ENERGY` endpoint,
+/// matching `eio_port_energy_key`.
 pub fn creative_power_energy_hash() -> u64 {
-    resource.key_new(.Energy, 1u32, 0u32).bits
+    marrow.channel_hash("marrow:energy")
 }
 
 /// Flat SoA pool of placed Creative Power and Creative Capacitor Bank blocks,

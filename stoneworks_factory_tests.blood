@@ -525,10 +525,10 @@ test "creative power pool CRUD portbus filters neighbor pull and direct machines
     let .Some(vn) = marrow.sim_port_get(s, k_north) else { assert false; return }
     let .Some(vs) = marrow.sim_port_get(s, k_south) else { assert false; return }
     let .Some(vd) = marrow.sim_port_get(s, k_down) else { assert false; return }
-    assert creative_power_energy_hash() == resource.key_new(.Energy, 1u32, 0u32).bits
-    assert creative_power_energy_hash() == 0x3000_0001_0000_0000u64
+    let canon_fe: u64 = marrow.channel_hash("marrow:energy")
+    assert creative_power_energy_hash() == canon_fe
     assert creative_power_energy_hash() == eio_port_energy_key()
-    assert ve.amount == 1_000_000_000i64 && ve.resource_hash == 0x3000_0001_0000_0000u64
+    assert ve.amount == 1_000_000_000i64 && ve.resource_hash == canon_fe
     assert vw.amount == 500i64 && vw.resource_hash == custom_fe
     assert vu.amount == 0i64 && vn.amount == 0i64 && vs.amount == 0i64 && vd.amount == 0i64
 
@@ -649,7 +649,7 @@ test "stoneworks portbus canonical wire keys and creative power populated adopti
     let .Some(vp) = marrow.sim_port_get(s, k_pop) else { assert false; return }
     let .Some(ve) = marrow.sim_port_get(s, k_emp) else { assert false; return }
     assert vp.amount == 600i64 && vp.resource_hash == pop_hash && vp.meta_id == 5u32
-    assert ve.amount == 500i64 && ve.resource_hash == 0x3000_0001_0000_0000u64 && ve.meta_id == 0u32
+    assert ve.amount == 500i64 && ve.resource_hash == marrow.channel_hash("marrow:energy") && ve.meta_id == 0u32
 
     // Stoneworks auto-eject adopts packed ResourceKey.bits when pushing into a filtered packed-key neighbor.
     let sw_p: StoneworksFactory = StoneworksFactory.new()

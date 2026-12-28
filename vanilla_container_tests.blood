@@ -549,24 +549,25 @@ test "evct_04_stoneworks_factory_to_chest_and_staged_backlog" {
     let (_, moved): (i64, i64) = provide { marrow.SimHost(s) } {
         step_stoneworks_portbus(mut sw, 0i32, 0i32, 64i32, 0i32)
     }
-    // 7 cobble + 6 glass went to chest; remaining 3 cobble staged onto own FACE_NONE port in Phase 3.
-    assert moved == 16i64
+    // 7 cobble + 6 glass went to chest; with no PortBus neighbor, remaining 3 cobble stay internal.
+    assert moved == 13i64
     assert evct_chest_count(s, 1i32, 64i32, 0i32, FACE_WEST, k_cobble) == 12i64
     assert evct_chest_count(s, 1i32, 64i32, 0i32, FACE_WEST, k_glass) == 7i64
     let k_self: marrow.PortEndpointKey = marrow.port_endpoint_key(0i32, 0i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ITEM)
     let .Some(sv_after) = marrow.sim_port_get(s, k_self) else { assert false; return }
-    assert sv_after.amount == 3i64 && sv_after.resource_hash == k_cobble.bits
-    assert sw.out_count[0u64] == 0i64 && sw.out_count[1u64] == 0i64
-    assert sw.extracted_cobble_equiv == 16i64
+    assert sv_after.amount == 0i64
+    assert sw.out_count[0u64] == 3i64 && sw.out_count[1u64] == 0i64
+    assert sw.extracted_cobble_equiv == 13i64
 
-    // Full chest: another step moves 0 and keeps all 3 staged cobblestone intact.
+    // Full chest: another step moves 0 and keeps all 3 internal cobblestone intact.
     let (_, moved2): (i64, i64) = provide { marrow.SimHost(s) } {
         step_stoneworks_portbus(mut sw, 0i32, 0i32, 64i32, 0i32)
     }
     assert moved2 == 0i64
     assert evct_chest_count(s, 1i32, 64i32, 0i32, FACE_WEST, k_cobble) == 12i64
     let .Some(sv_after2) = marrow.sim_port_get(s, k_self) else { assert false; return }
-    assert sv_after2.amount == 3i64
+    assert sv_after2.amount == 0i64
+    assert sw.out_count[0u64] == 3i64
 }
 
 test "evct_05_conduit_filters_channels_stateful_meta_and_invalid_skip" {
@@ -885,8 +886,10 @@ test "evct_06_full_chest_partial_zero_moved_and_live_raw_key_conservation" {
             let _: (i64, i64) = step_stoneworks_portbus(mut sw, 0i32, 40i32, 64i32, 0i32)
         }
     }
-    assert evct_chest_count(sim, 41i32, 64i32, 0i32, FACE_WEST, k_sw_c) == 2i64
-    assert epbt_port_amount(sim, k_sw_self) + sw.out_count[0u64] == 8i64
+    // With no PortBus neighbor, 4 stayed staged and 6 stayed internal; insert_cap = 2 allows
+    // 2 from the staged backlog plus 2 from the internal output slot (4 moved, 6 remaining).
+    assert evct_chest_count(sim, 41i32, 64i32, 0i32, FACE_WEST, k_sw_c) == 4i64
+    assert epbt_port_amount(sim, k_sw_self) + sw.out_count[0u64] == 6i64
 
     // 6. Live-style raw `xxh64` host: emits canonical raw 64-bit hash (for both top nibble >= 8
     //    and top nibble 0..7) and refuses to fall back to a folded 28-bit key when the live host

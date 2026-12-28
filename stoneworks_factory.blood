@@ -1087,7 +1087,8 @@ priv fn swf_forward_staged_to_vanilla(
 /// 2. Pushes output items (and any backlog staged on `sw`'s own exposed item port)
 ///    into adjacent `PORT_DOMAIN_ITEM` neighbors enabled in `sw.auto_eject_mask`,
 ///    falling back to `WorldWrite.storage_transfer` when no `PortBus` neighbor is present.
-/// 3. Exposes remaining output items onto `sw`'s own registered `PORT_DOMAIN_ITEM`
+/// 3. When an adjacent `PORT_DOMAIN_ITEM` `PortBus` neighbor is present, exposes
+///    remaining output items onto `sw`'s own registered `PORT_DOMAIN_ITEM`
 ///    endpoint(s) so pull-based neighbors (RS2 Importer, Ender IO Item Conduit,
 ///    LaserIO Node) can extract them directly.
 ///
@@ -1296,31 +1297,58 @@ priv fn swf_step_portbus_with_ctx(
     }
 
     // Phase 3: Expose remaining output items onto our own registered item port(s)
-    // so pull-based consumers can extract them directly.
-    let checked_self_i_unsided: bool = false
+    // only when an adjacent `PORT_DOMAIN_ITEM` neighbor is present, so standalone
+    // factories keep their output inside the internal buffer instead of stranding it.
+    let item_nb_mask: u8 = 0u8
     f = 0u8
     while f < FACE_COUNT {
-        if world_pool.DimPos.offset(origin, f) is .Some(np) {
-            let sv: marrow.PortView = marrow.WorldRead.port_query_neighbor(
-                np.dim,
-                np.x,
-                np.y,
-                np.z,
-                f ^ 1u8,
+        if world_pool.DimPos.offset(origin, f).is_some() {
+            let nb: marrow.PortView = marrow.WorldRead.port_query_neighbor(
+                dim,
+                x,
+                y,
+                z,
+                f,
                 marrow.PORT_DOMAIN_ITEM,
             )
-            let skip: bool = sv.present && sv.face == mesh.FACE_NONE && checked_self_i_unsided
-            if sv.present && sv.face == mesh.FACE_NONE {
-                checked_self_i_unsided = true
-            }
-            if !skip {
-                let staged: i64 = swf_push_output_to_endpoint(mut sw, dim, x, y, z, sv)
-                if staged > 0i64 {
-                    items_moved = resource.sat_add_i64(items_moved, staged)
-                }
+            if nb.present {
+                item_nb_mask = item_nb_mask | (1u8 << f)
             }
         }
         f += 1u8
+    }
+    if item_nb_mask != 0u8 {
+        let checked_self_i_unsided: bool = false
+        f = 0u8
+        while f < FACE_COUNT {
+            if world_pool.DimPos.offset(origin, f) is .Some(np) {
+                let sv: marrow.PortView = marrow.WorldRead.port_query_neighbor(
+                    np.dim,
+                    np.x,
+                    np.y,
+                    np.z,
+                    f ^ 1u8,
+                    marrow.PORT_DOMAIN_ITEM,
+                )
+                let is_unsided: bool = sv.present && sv.face == mesh.FACE_NONE
+                let has_nb: bool = if is_unsided {
+                    true
+                } else {
+                    (item_nb_mask & (1u8 << f)) != 0u8
+                }
+                let skip: bool = (is_unsided && checked_self_i_unsided) || !has_nb
+                if is_unsided {
+                    checked_self_i_unsided = true
+                }
+                if !skip {
+                    let staged: i64 = swf_push_output_to_endpoint(mut sw, dim, x, y, z, sv)
+                    if staged > 0i64 {
+                        items_moved = resource.sat_add_i64(items_moved, staged)
+                    }
+                }
+            }
+            f += 1u8
+        }
     }
 
     (fe_pulled, items_moved)

@@ -2043,6 +2043,7 @@ test "epbt_issue45_stoneworks_no_neighbor_staging_and_gui_reclaim" {
 test "epbt_issue45_storage_transfer_ex_stateful_and_loot_guard" {
     let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
     defer marrow.sim_close(move s)
+    marrow.sim_set_chunks_loaded(s, 0i32, -1i32, -1i32, 1i32, 1i32, true)
     marrow.sim_set_active_mod_slot(s, EPBT_SLOT_EIO)
     provide { marrow.SimHost(s) } { on_init() }
 

@@ -1077,18 +1077,19 @@ pub fn register_enderio_blocks(mut b: content.ContentPackBuilder) {
     ed_add_obelisk(mut b, ID_BLOCK_RELOCATOR_OBELISK, "relocator_obelisk", 0x5C3E6EFFu32)
     ed_add_obelisk(mut b, ID_BLOCK_ATTRACTOR_OBELISK, "attractor_obelisk", 0x6E643EFFu32)
 
-    // 3 capacitor banks (`ids.blood` 101..=103).
+    // 3 capacitor banks (`ids.blood` 101..=103). `tier` comes from the `enderio:tier` enum
+    // linked via `MBSP` below, not the built-in integer `STATE_TIER` (0..3).
     let cb_flags: u32 = content.BLK_REQUIRES_TOOL | content.BLK_OPAQUE | content.BLK_EMITS_REDSTONE
-    ed_add_block_and_item(mut b, "basic_capacitor_bank", ed_block_def(ID_CAPBANK_BASIC, 5.0f32, 10.0f32, 0u8, 2u8, content.RENDER_SOLID, cb_flags, content.STATE_TIER, 0x4A5258FFu32), content.RARITY_COMMON, 0u32, ED_TAB_MACHINES)
-    ed_add_block_and_item(mut b, "advanced_capacitor_bank", ed_block_def(ID_CAPBANK_ACTIVATED, 5.0f32, 15.0f32, 2u8, 3u8, content.RENDER_SOLID, cb_flags, content.STATE_TIER, 0x586248FFu32), content.RARITY_UNCOMMON, 0u32, ED_TAB_MACHINES)
-    ed_add_block_and_item(mut b, "vibrant_capacitor_bank", ed_block_def(ID_CAPBANK_VIBRANT, 6.0f32, 25.0f32, 4u8, 3u8, content.RENDER_SOLID, cb_flags, content.STATE_TIER, 0x4E7A3EFFu32), content.RARITY_RARE, 0u32, ED_TAB_MACHINES)
+    ed_add_block_and_item(mut b, "basic_capacitor_bank", ed_block_def(ID_CAPBANK_BASIC, 5.0f32, 10.0f32, 0u8, 2u8, content.RENDER_SOLID, cb_flags, 0u16, 0x4A5258FFu32), content.RARITY_COMMON, 0u32, ED_TAB_MACHINES)
+    ed_add_block_and_item(mut b, "advanced_capacitor_bank", ed_block_def(ID_CAPBANK_ACTIVATED, 5.0f32, 15.0f32, 2u8, 3u8, content.RENDER_SOLID, cb_flags, 0u16, 0x586248FFu32), content.RARITY_UNCOMMON, 0u32, ED_TAB_MACHINES)
+    ed_add_block_and_item(mut b, "vibrant_capacitor_bank", ed_block_def(ID_CAPBANK_VIBRANT, 6.0f32, 25.0f32, 4u8, 3u8, content.RENDER_SOLID, cb_flags, 0u16, 0x4E7A3EFFu32), content.RARITY_RARE, 0u32, ED_TAB_MACHINES)
 
-    // 4 photovoltaic cells (`ids.blood` 201..=204).
+    // 4 photovoltaic cells (`ids.blood` 201..=204). `tier` comes from `enderio:tier` via `MBSP`.
     let pv_flags: u32 = content.BLK_REQUIRES_TOOL | content.BLK_SUB_BOX_SHAPE
-    ed_add_block_and_item(mut b, "simple_photovoltaic_cell", ed_block_def(ID_PV_SIMPLE, 2.0f32, 4.0f32, 0u8, 1u8, content.RENDER_SOLID, pv_flags, content.STATE_TIER, 0x2F3F5CFFu32), content.RARITY_COMMON, 0u32, ED_TAB_MACHINES)
-    ed_add_block_and_item(mut b, "basic_photovoltaic_cell", ed_block_def(ID_PV_BASIC, 2.5f32, 5.0f32, 0u8, 2u8, content.RENDER_SOLID, pv_flags, content.STATE_TIER, 0x2B4A73FFu32), content.RARITY_COMMON, 0u32, ED_TAB_MACHINES)
-    ed_add_block_and_item(mut b, "advanced_photovoltaic_cell", ed_block_def(ID_PV_ADVANCED, 3.0f32, 6.0f32, 0u8, 2u8, content.RENDER_SOLID, pv_flags, content.STATE_TIER, 0x245C7AFFu32), content.RARITY_UNCOMMON, 0u32, ED_TAB_MACHINES)
-    ed_add_block_and_item(mut b, "vibrant_photovoltaic_cell", ed_block_def(ID_PV_VIBRANT, 3.5f32, 8.0f32, 0u8, 3u8, content.RENDER_SOLID, pv_flags, content.STATE_TIER, 0x2E7360FFu32), content.RARITY_RARE, 0u32, ED_TAB_MACHINES)
+    ed_add_block_and_item(mut b, "simple_photovoltaic_cell", ed_block_def(ID_PV_SIMPLE, 2.0f32, 4.0f32, 0u8, 1u8, content.RENDER_SOLID, pv_flags, 0u16, 0x2F3F5CFFu32), content.RARITY_COMMON, 0u32, ED_TAB_MACHINES)
+    ed_add_block_and_item(mut b, "basic_photovoltaic_cell", ed_block_def(ID_PV_BASIC, 2.5f32, 5.0f32, 0u8, 2u8, content.RENDER_SOLID, pv_flags, 0u16, 0x2B4A73FFu32), content.RARITY_COMMON, 0u32, ED_TAB_MACHINES)
+    ed_add_block_and_item(mut b, "advanced_photovoltaic_cell", ed_block_def(ID_PV_ADVANCED, 3.0f32, 6.0f32, 0u8, 2u8, content.RENDER_SOLID, pv_flags, 0u16, 0x245C7AFFu32), content.RARITY_UNCOMMON, 0u32, ED_TAB_MACHINES)
+    ed_add_block_and_item(mut b, "vibrant_photovoltaic_cell", ed_block_def(ID_PV_VIBRANT, 3.5f32, 8.0f32, 0u8, 3u8, content.RENDER_SOLID, pv_flags, 0u16, 0x2E7360FFu32), content.RARITY_RARE, 0u32, ED_TAB_MACHINES)
 
     // Bundled conduit container block (no standalone `ITEM_BLOCK_ITEM`; placed via conduit items).
     let bundle_def: content.BlockDef = ed_block_def(

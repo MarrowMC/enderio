@@ -1678,3 +1678,39 @@ test "enderio_defs_creative_tabs_icons_hidden_and_merge" {
     assert dbi.tab_id == d_beta
     assert dh.tab_id == content.CREATIVE_TAB_HIDDEN
 }
+
+test "issue_49_capbanks_and_pv_cells_use_single_enum_tier_prop" {
+    let pack: Vec<u8> = build_enderio_extended_content_pack()
+    let raw: [u8] = pack.view_of()
+
+    let .Some(sp_tier) = content.find_state_prop(raw, eio_id("tier")) else {
+        assert false
+        return
+    }
+    assert sp_tier.kind == content.PROP_ENUM && sp_tier.value_count == 4u16
+
+    let banks: [str; 3] = ["basic_capacitor_bank", "advanced_capacitor_bank", "vibrant_capacitor_bank"]
+    let i: u64 = 0u64
+    while i < banks.len() {
+        let h: u64 = eio_id(banks[i])
+        let .Some(bd) = content.find_block(raw, h) else { assert false; return }
+        assert (bd.state_bits & content.STATE_TIER) == 0u16
+        let .Some(span) = content.find_block_state_props(raw, h) else { assert false; return }
+        assert span.prop_count == 2u8
+        i += 1u64
+    }
+
+    let cells: [str; 4] = [
+        "simple_photovoltaic_cell", "basic_photovoltaic_cell",
+        "advanced_photovoltaic_cell", "vibrant_photovoltaic_cell",
+    ]
+    i = 0u64
+    while i < cells.len() {
+        let h: u64 = eio_id(cells[i])
+        let .Some(bd) = content.find_block(raw, h) else { assert false; return }
+        assert (bd.state_bits & content.STATE_TIER) == 0u16
+        let .Some(span) = content.find_block_state_props(raw, h) else { assert false; return }
+        assert span.prop_count == 1u8
+        i += 1u64
+    }
+}

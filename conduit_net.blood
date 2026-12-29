@@ -2560,7 +2560,7 @@ priv fn cn_refresh_router_enabled(mut w: ConduitWorld, cond_type: u64, comp_idx:
             false
         }
         // Toggle through `set_endpoint`: it drops the router's cached fast path, which would
-        // otherwise keep routing into endpoints that redstone has just switched off.
+        // otherwise keep planning routes to endpoints that redstone has just switched off.
         let rep: graph.Endpoint = w.router_banks[cond_type].comps[comp_idx].router.endpoints[i]
         if rep.enabled != live {
             rep.enabled = live

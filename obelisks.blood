@@ -11,7 +11,7 @@ pub const IMPULSE_HOPPER_SLOTS: u64 = 6u64
 pub const IMPULSE_HOPPER_SLOT_LIMIT: i64 = 64i64
 
 /// Default Forge Energy storage capacity for an `ImpulseHopper`.
-pub const IMPULSE_HOPPER_DEFAULT_ENERGY_CAP: i64 = 100_000i64
+pub const IMPULSE_HOPPER_DEFAULT_ENERGY_CAP: i64 = 64_000i64
 
 /// Default Forge Energy consumed per atomic lockstep batch transfer.
 pub const IMPULSE_HOPPER_DEFAULT_FE_PER_BATCH: i64 = 160i64

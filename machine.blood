@@ -20,20 +20,20 @@ pub const VACUUM_RANGE_MIN: u8 = 1u8
 /// Maximum collection radius (blocks) for `VacuumChest` and `XpVacuum`.
 pub const VACUUM_RANGE_MAX: u8 = 6u8
 
-/// Base energy buffer (FE) for standard powered processing machines with a Basic capacitor.
-pub const DEFAULT_MACHINE_ENERGY_CAP: i64 = 100_000i64
+/// Base energy buffer (FE) for standard powered processing machines with a Basic capacitor (upstream `8.2.12-beta`).
+pub const DEFAULT_MACHINE_ENERGY_CAP: i64 = 64_000i64
 /// Base max I/O (FE/t) for `WiredCharger` and standard machines with a Basic capacitor.
 pub const DEFAULT_MACHINE_MAX_IO: i64 = 1_000i64
 /// Base Stirling Generator output (FE/t) at Basic (`1.0`) capacitor level and `1.0x` efficiency.
 pub const STIRLING_BASE_FE_T: f32 = 40.0f32
 /// Default Powered Spawner progress target per mob spawn.
 pub const SPAWNER_DEFAULT_PROGRESS_MAX: i32 = 200i32
-/// Base Powered Spawner energy draw (FE/t) at Basic capacitor level.
-pub const SPAWNER_BASE_FE_T: f32 = 160.0f32
+/// Base Powered Spawner energy draw (FE/t) at Basic capacitor level (upstream `8.2.12-beta`).
+pub const SPAWNER_BASE_FE_T: f32 = 20.0f32
 /// Default XP level cost for a Soul Binder recipe when no per-recipe cost is registered.
 pub const SOUL_BINDER_DEFAULT_XP_LEVELS: i32 = 8i32
-/// Default Crafter energy cost (FE) when a recipe specifies `energy_cost == 0`.
-pub const CRAFTER_DEFAULT_FE: i64 = 2_500i64
+/// Default Crafter energy cost (FE) when a recipe specifies `energy_cost == 0` (upstream `8.2.12-beta`).
+pub const CRAFTER_DEFAULT_FE: i64 = 3_200i64
 /// Default internal energy buffer (FE) for a Photovoltaic Cell.
 pub const SOLAR_DEFAULT_ENERGY_CAP: i64 = 20_000i64
 
@@ -746,10 +746,15 @@ priv fn emch_kind_base_use(kind: MachineKind) -> f32 {
         .VacuumChest => 0.0f32,
         .XpVacuum => 0.0f32,
         .Enchanter => 0.0f32,
+        .AlloySmelter => 20.0f32,
+        .SagMill => 20.0f32,
+        .SliceNSplice => 30.0f32,
+        .SoulBinder => 60.0f32,
+        .PaintingMachine => 30.0f32,
+        .Crafter => 80.0f32,
         .PoweredSpawner => SPAWNER_BASE_FE_T,
         .StirlingGenerator => STIRLING_BASE_FE_T,
-        .WiredCharger => DEFAULT_MACHINE_MAX_IO.to_f32(),
-        _ => DEFAULT_MACHINE_ENERGY_USE,
+        .WiredCharger => 60.0f32,
     }
 }
 
@@ -852,9 +857,15 @@ priv fn kind_default_base_cap(kind: MachineKind) -> i64 {
         .VacuumChest => 0i64,
         .XpVacuum => 0i64,
         .Enchanter => 0i64,
-        .WiredCharger => 200_000i64,
-        .PoweredSpawner => 200_000i64,
-        _ => DEFAULT_MACHINE_ENERGY_CAP,
+        .AlloySmelter => 64_000i64,
+        .SagMill => 64_000i64,
+        .StirlingGenerator => 64_000i64,
+        .PaintingMachine => 64_000i64,
+        .Crafter => 64_000i64,
+        .SliceNSplice => 100_000i64,
+        .PoweredSpawner => 100_000i64,
+        .SoulBinder => 128_000i64,
+        .WiredCharger => 128_000i64,
     }
 }
 
@@ -4041,7 +4052,7 @@ priv fn step_wired_charger(mut pool: MachinePool, idx: u64) {
     }
     let cur_fe: i64 = if pool.aux_i64[idx] < 0i64 { 0i64 } else { pool.aux_i64[idx] }
     if cur_fe < max_fe {
-        let rate: i64 = emch_scale_intake_i64(pool.base_max_io[idx], pool.cap_slot[idx])
+        let rate: i64 = MachinePool.energy_use_per_tick(pool, idx)
         let need: i64 = max_fe - cur_fe
         let avail: i64 = pool.energy[idx]
         let lim: i64 = if rate < need { rate } else { need }

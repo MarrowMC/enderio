@@ -2143,7 +2143,7 @@ test "eiat_live_factory_p0_key_bridge_cap_clamp_conduit_place_and_carried_refund
             bv.live.state.selected_block_pos = graph.pack_pos(2i32, 64i32, 0i32)
             eio_push_session_to_state(mut bv.live.state, EIO_SCREEN_ALLOY_SMELTER, s_alloy)
             if eio_machine_index_at(bv.live.state, 0i32, 2i32, 64i32, 0i32) is .Some(aidx) {
-                bv.live.state.world.machines.energy[aidx] = 100_000i64
+                bv.live.state.world.machines.energy[aidx] = 64_000i64
             }
             let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
         },
@@ -2215,7 +2215,7 @@ test "eiat_live_factory_p0_key_bridge_cap_clamp_conduit_place_and_carried_refund
             assert bv.live.state.world.machines.energy[sidx] > 0i64
             // Also verify Stirling refilled Alloy Smelter after smelting 1 Vibrant Alloy (4,800 FE).
             if eio_machine_index_at(bv.live.state, 0i32, 2i32, 64i32, 0i32) is .Some(aidx) {
-                assert bv.live.state.world.machines.energy[aidx] > 95_200i64
+                assert bv.live.state.world.machines.energy[aidx] > 59_200i64
             }
             let coal_left: resource.ResourceStack = MachinePool.get_input(bv.live.state.world.machines, sidx, 0u64)
             assert coal_left.amount == 7i64

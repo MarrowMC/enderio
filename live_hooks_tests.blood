@@ -560,10 +560,10 @@ test "elh_real_alloy_smelting_all_9_alloys_end_to_end" {
     assert eio_fluid_key_from_hash(k_water.id_hash) == content.canonical_to_resource_key_bits(k_water, 0u32)
 
     // Smelt all 9 canonical alloys via `eio_step_server_tick` against the 53-recipe index.
-    let e_before: i64 = eio_machine_insert_energy(mut st, dim, ax, ay, az, 100_000i64)
-    assert e_before == 100_000i64
+    let e_before: i64 = eio_machine_insert_energy(mut st, dim, ax, ay, az, 64_000i64)
+    assert e_before == 64_000i64
     elh_test_smelt_alloy(mut st, ax, ay, az, ID_MC_COPPER_INGOT, ID_ITEM_SILICON, 0u32, ID_ITEM_COPPER_ALLOY_INGOT)
-    assert st.world.machines.energy[aidx] < 100_000i64
+    assert st.world.machines.energy[aidx] < 64_000i64
 
     elh_test_smelt_alloy(mut st, ax, ay, az, ID_MC_REDSTONE, ID_ITEM_SILICON, 0u32, ID_ITEM_REDSTONE_ALLOY_INGOT)
     elh_test_smelt_alloy(mut st, ax, ay, az, ID_ITEM_COPPER_ALLOY_INGOT, ID_MC_IRON_INGOT, ID_MC_REDSTONE, ID_ITEM_CONDUCTIVE_ALLOY_INGOT)

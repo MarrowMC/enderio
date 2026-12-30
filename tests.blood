@@ -494,13 +494,13 @@ test "spawner_charger_crafter_painting_and_fluid_tank" {
     // Wired Charger.
     let wc: u64 = MachinePool.add(mut pool, .WiredCharger, CapacitorSlot.from_kind(.Basic), 1i32, 0i32, 0i32, 0i32)
     let _: i64 = MachinePool.insert_energy(mut pool, wc, 5_000i64, false)
-    assert MachinePool.charger_insert_item(mut pool, wc, k_staff, 200i64, 1_500i64)
+    assert MachinePool.charger_insert_item(mut pool, wc, k_staff, 200i64, 300i64)
     step_machines(mut pool, recipes, env, mut rng)
     let (ch1, mx1): (i64, i64) = MachinePool.charger_charge(pool, wc)
-    assert ch1 == 1_200i64 && mx1 == 1_500i64
+    assert ch1 == 260i64 && mx1 == 300i64
     step_machines(mut pool, recipes, env, mut rng)
     let (ch2, _): (i64, i64) = MachinePool.charger_charge(pool, wc)
-    assert ch2 == 1_500i64
+    assert ch2 == 300i64
     assert MachinePool.count_output(pool, wc, k_staff) == 1i64
 
     // Crafter (8 planks across slots -> 1 chest).

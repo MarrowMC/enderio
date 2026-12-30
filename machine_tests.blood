@@ -99,14 +99,14 @@ test "emt_scalable_curves_and_loot_interpolation" {
 
     assert pool.energy_cap[m_none] == 0i64
     assert MachinePool.intake_per_tick(pool, m_none) == 0i64
-    assert pool.energy_cap[m_bas] == 100_000i64 && MachinePool.intake_per_tick(pool, m_bas) == 1_000i64
-    assert pool.energy_cap[m_dbl] == 400_000i64 && MachinePool.intake_per_tick(pool, m_dbl) == 4_000i64
-    assert pool.energy_cap[m_oct] == 900_000i64 && MachinePool.intake_per_tick(pool, m_oct) == 9_000i64
+    assert pool.energy_cap[m_bas] == 64_000i64 && MachinePool.intake_per_tick(pool, m_bas) == 1_000i64
+    assert pool.energy_cap[m_dbl] == 256_000i64 && MachinePool.intake_per_tick(pool, m_dbl) == 4_000i64
+    assert pool.energy_cap[m_oct] == 576_000i64 && MachinePool.intake_per_tick(pool, m_oct) == 9_000i64
 
     let ls: MachineScaledStats = MachinePool.scaled_stats(pool, m_loot)
-    assert ls.energy_buffer == 250_000i64 && pool.energy_cap[m_loot] == 250_000i64
+    assert ls.energy_buffer == 160_000i64 && pool.energy_cap[m_loot] == 160_000i64
     assert ls.intake_per_tick == 2_500i64
-    assert ls.energy_use == 60i64
+    assert ls.energy_use == 30i64
     assert emt_approx(ls.speed, 3.5f32, 0.001f32)
 
     // insert_energy_limited honors intake_per_tick.
@@ -358,7 +358,7 @@ test "emt_soul_binder_spawner_painting_mcp1_and_slicer" {
     step_powered_spawners_with_grid(mut pool, grid, ew)
     assert pool.aux_i64[sp] == 1i64
     let e_after_1: i64 = pool.energy[sp]
-    assert 10_000i64 - e_after_1 == 320i64
+    assert 10_000i64 - e_after_1 == 40i64
     // Second tick: nearby(1) + pending(1) == cap(2) -> paused, 0 FE spent!
     step_powered_spawners_with_grid(mut pool, grid, ew)
     assert pool.aux_i64[sp] == 1i64
@@ -642,7 +642,7 @@ test "emt_fluid_tank_mending_and_xp_obelisk_1_10_all" {
 test "emt_locked_impulse_hopper_6_lane_match_and_lock" {
     let h: LockedImpulseHopper = LockedImpulseHopper.new()
     LockedImpulseHopper.set_capacitor(mut h, CapacitorSlot.from_kind(.DoubleLayer))
-    assert h.inner.energy_cap == 400_000i64
+    assert h.inner.energy_cap == 256_000i64
     h.inner.energy = 10_000i64
 
     let s: u64 = 0u64
@@ -758,4 +758,32 @@ test "emt_spawner_capture_and_range_bit_preserved" {
     assert MachinePool.spawner_mode(pool, sp) == .Capture
     MachinePool.set_spawner_mode(mut pool, sp, .Spawn)
     assert pool.sub_mode[sp] == 0u8
+}
+test "issue_56_machine_base_energy_matches_8212_beta" {
+    let pool: MachinePool = MachinePool.new(12u64)
+    let basic: CapacitorSlot = CapacitorSlot.from_kind(.Basic)
+    let cases: [(MachineKind, i64, i64); 9] = [
+        (.AlloySmelter, 64_000i64, 20i64),
+        (.SagMill, 64_000i64, 20i64),
+        (.SliceNSplice, 100_000i64, 30i64),
+        (.SoulBinder, 128_000i64, 60i64),
+        (.PaintingMachine, 64_000i64, 30i64),
+        (.Crafter, 64_000i64, 80i64),
+        (.PoweredSpawner, 100_000i64, 20i64),
+        (.WiredCharger, 128_000i64, 60i64),
+        (.StirlingGenerator, 64_000i64, 40i64),
+    ]
+    let i: u64 = 0u64
+    while i < cases.len() {
+        let (kind, want_cap, want_use): (MachineKind, i64, i64) = cases[i]
+        let idx: u64 = MachinePool.add(mut pool, kind, basic, i.to_i32(), 64i32, 0i32, 0i32)
+        assert pool.base_energy_cap[idx] == want_cap
+        assert pool.energy_cap[idx] == want_cap
+        assert MachinePool.energy_use_per_tick(pool, idx) == want_use
+        i += 1u64
+    }
+    assert CRAFTER_DEFAULT_FE == 3_200i64
+    assert SPAWNER_BASE_FE_T == 20.0f32
+    assert IMPULSE_HOPPER_DEFAULT_ENERGY_CAP == 64_000i64
+    assert EHK_FLUID_MACH_ENERGY_CAP == 64_000i64
 }

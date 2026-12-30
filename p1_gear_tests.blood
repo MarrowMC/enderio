@@ -1120,7 +1120,8 @@ test "p1g_world_blob_rejects_mismatched_bank_member_counts" {
     }
     assert w_leg.banks.clusters.len() == 1u64
     assert w_leg.banks.clusters[0u64].block_count == 2u32
-    assert w_leg.banks.clusters[0u64].energy == 1_500_000i64
+    // Legacy 1.5M FE on a 2-block Basic cluster clamps to 2 * CAPBANK_BASIC_CAP (1M FE) on load.
+    assert w_leg.banks.clusters[0u64].energy == 1_000_000i64
     assert CapacitorBankPool.member_count(w_leg.banks) == 0u32
 
     // Mixed v2 save: legacy cluster (0 members) alongside a valid coordinate-backed cluster (1 member).

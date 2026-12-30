@@ -140,9 +140,9 @@ test "random placing, breaking and charging never creates or loses capacitor ban
 }
 
 test "a capacitor bank moves at most its limit per tick in each direction" {
-    // 1,000 Vibrant blocks: 25M FE and 25k FE/t each.
+    // 1,000 Vibrant blocks: 4M FE and 25k FE/t each.
     let cube: CapacitorBankCluster = CapacitorBankCluster.new(3u32, .Vibrant, 1_000u32)
-    assert cube.capacity == 25_000_000_000i64
+    assert cube.capacity == 4_000_000_000i64
 
     assert CapacitorBankCluster.insert_energy(mut cube, 40_000_000i64, true) == 25_000_000i64
     assert cube.energy == 0i64 && cube.tick_in == 0i64
@@ -165,7 +165,7 @@ test "a capacitor bank moves at most its limit per tick in each direction" {
     assert CapacitorBankCluster.extract_energy(mut cube, 1i64, false) == 1i64
 
     // The smaller of limit, free space and stored energy wins.
-    let nearly_full: CapacitorBankCluster = CapacitorBankCluster.with_energy(4u32, .Basic, 1u32, 999_990i64)
+    let nearly_full: CapacitorBankCluster = CapacitorBankCluster.with_energy(4u32, .Basic, 1u32, 499_990i64)
     assert CapacitorBankCluster.insert_energy(mut nearly_full, 500i64, false) == 10i64
     let nearly_empty: CapacitorBankCluster = CapacitorBankCluster.with_energy(5u32, .Basic, 1u32, 7i64)
     assert CapacitorBankCluster.extract_energy(mut nearly_empty, 500i64, false) == 7i64
@@ -193,8 +193,8 @@ test "capacitor bank I/O averages cover the last 20 ticks" {
 }
 
 test "merging banks adds energy, limits, this tick's transfers and history" {
-    let a: CapacitorBankCluster = CapacitorBankCluster.with_energy(10u32, .Vibrant, 400u32, 7_777_777_777i64)
-    let b: CapacitorBankCluster = CapacitorBankCluster.with_energy(11u32, .Vibrant, 600u32, 12_222_222_223i64)
+    let a: CapacitorBankCluster = CapacitorBankCluster.with_energy(10u32, .Vibrant, 400u32, 1_111_111_111i64)
+    let b: CapacitorBankCluster = CapacitorBankCluster.with_energy(11u32, .Vibrant, 600u32, 1_888_888_889i64)
     CapacitorBankCluster.set_limits(mut a, 100i64, 40i64)
     CapacitorBankCluster.set_limits(mut b, 200i64, 90i64)
     a.output_rs = .ActiveHigh
@@ -209,8 +209,8 @@ test "merging banks adds energy, limits, this tick's transfers and history" {
     let .Some(merged) = CapacitorBankCluster.merge(a, b) else { assert false; return }
     assert merged.id == 10u32
     assert merged.block_count == 1_000u32
-    assert merged.capacity == 25_000_000_000i64
-    assert merged.energy == 7_777_777_777i64 + 12_222_222_223i64 + 30i64 - 80i64 + 5i64 + 6i64 - 9i64
+    assert merged.capacity == 4_000_000_000i64
+    assert merged.energy == 1_111_111_111i64 + 1_888_888_889i64 + 30i64 - 80i64 + 5i64 + 6i64 - 9i64
     assert merged.max_in == 300i64 && merged.max_out == 130i64
     assert merged.tick_in == 11i64 && merged.tick_out == 9i64
     assert merged.avg_in_fe_t == 30i64 && merged.avg_out_fe_t == 80i64
@@ -319,14 +319,14 @@ test "a bank that would overflow the block counter is refused without side effec
     let gap: world_pool.DimPos = cbt_pos(1i32, 64i32, 0i32)
     let right: world_pool.DimPos = cbt_pos(2i32, 64i32, 0i32)
     let pool: CapacitorBankPool = CapacitorBankPool.new(4u64)
-    let .Some(li) = CapacitorBankPool.place_at(mut pool, left, .Basic, 500_000i64) else { assert false; return }
-    let .Some(ri) = CapacitorBankPool.place_at(mut pool, right, .Basic, 700_000i64) else { assert false; return }
+    let .Some(li) = CapacitorBankPool.place_at(mut pool, left, .Basic, 200_000i64) else { assert false; return }
+    let .Some(ri) = CapacitorBankPool.place_at(mut pool, right, .Basic, 300_000i64) else { assert false; return }
     // Together with the new block this is exactly one more than u32 can count.
     pool.clusters[li].block_count = 0xFFFF_FFFDu32
     pool.clusters[ri].block_count = 2u32
     assert CapacitorBankPool.place_at(mut pool, gap, .Basic, 100_000i64).is_none()
     assert CapacitorBankPool.len(pool) == 2u64
-    assert CapacitorBankPool.total_energy(pool) == 1_200_000i64
+    assert CapacitorBankPool.total_energy(pool) == 500_000i64
     assert CapacitorBankPool.cluster_id_at(pool, gap).is_none()
 }
 
@@ -344,7 +344,12 @@ test "cluster ids skip zero and ids in use when the counter wraps" {
 
 test "banks clamp corrupt energy, limits and counters instead of passing them on" {
     assert CapacitorBankCluster.with_energy(1u32, .Basic, 1u32, -5i64).energy == 0i64
-    assert CapacitorBankCluster.with_energy(1u32, .Basic, 1u32, 2_000_000i64).energy == 1_000_000i64
+    assert CAPBANK_BASIC_CAP == 500_000i64
+    assert CAPBANK_ACTIVATED_CAP == 2_000_000i64
+    assert CAPBANK_VIBRANT_CAP == 4_000_000i64
+    assert CapacitorBankCluster.with_energy(1u32, .Basic, 1u32, 1_000_000i64).energy == 500_000i64
+    assert CapacitorBankCluster.with_energy(2u32, .Activated, 1u32, 5_000_000i64).energy == 2_000_000i64
+    assert CapacitorBankCluster.with_energy(3u32, .Vibrant, 1u32, 25_000_000i64).energy == 4_000_000i64
 
     let bank: CapacitorBankCluster = CapacitorBankCluster.new(1u32, .Basic, 1u32)
     CapacitorBankCluster.set_limits(mut bank, resource.I64_MAX, -1i64)
@@ -367,7 +372,7 @@ test "banks clamp corrupt energy, limits and counters instead of passing them on
     let .Some(ci) = CapacitorBankPool.place_at(mut pool, pos, .Basic, 100i64) else { assert false; return }
     pool.clusters[ci].energy = 9_999_999i64
     let .Some((_, dropped)) = CapacitorBankPool.remove_at(mut pool, pos) else { assert false; return }
-    assert dropped == 1_000_000i64
+    assert dropped == 500_000i64
 
     // A saved member must have the tier of the cluster it claims.
     let .Some(kept) = CapacitorBankPool.place_at(mut pool, pos, .Basic, 0i64) else { assert false; return }

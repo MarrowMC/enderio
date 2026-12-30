@@ -1,36 +1,36 @@
 namespace enderio
 
 // Flat `CapacitorBankCluster` multiblock model collapsing any `N`-block connected
-// capacitor bank cube (e.g. 1,000 Vibrant blocks = 25B FE, 25M FE/t) into a single
+// capacitor bank cube (e.g. 1,000 Vibrant blocks = 4B FE, 25M FE/t) into a single
 // cache-friendly flat record with exact 20-tick rolling I/O averages and exact
 // conservation on merge/split (zero lost or duplicated FE).
 
 /// Rolling window length (in server ticks = 1 second) for `avg_in_fe_t` and `avg_out_fe_t`.
 pub const CAPBANK_AVG_WINDOW: u64 = 20u64
 
-/// Per-block energy capacity for a Basic Capacitor Bank (`1,000,000 FE`).
-pub const CAPBANK_BASIC_CAP: i64 = 1_000_000i64
+/// Per-block energy capacity for a Basic Capacitor Bank (`500,000 FE`, upstream `8.2.12-beta`).
+pub const CAPBANK_BASIC_CAP: i64 = 500_000i64
 /// Per-block max I/O rate for a Basic Capacitor Bank (`1,000 FE/t`).
 pub const CAPBANK_BASIC_IO: i64 = 1_000i64
 
-/// Per-block energy capacity for an Activated Capacitor Bank (`5,000,000 FE`).
-pub const CAPBANK_ACTIVATED_CAP: i64 = 5_000_000i64
+/// Per-block energy capacity for an Activated/Advanced Capacitor Bank (`2,000,000 FE`, upstream `8.2.12-beta`).
+pub const CAPBANK_ACTIVATED_CAP: i64 = 2_000_000i64
 /// Per-block max I/O rate for an Activated Capacitor Bank (`5,000 FE/t`).
 pub const CAPBANK_ACTIVATED_IO: i64 = 5_000i64
 
-/// Per-block energy capacity for a Vibrant Capacitor Bank (`25,000,000 FE`).
-pub const CAPBANK_VIBRANT_CAP: i64 = 25_000_000i64
+/// Per-block energy capacity for a Vibrant Capacitor Bank (`4,000,000 FE`, upstream `8.2.12-beta`).
+pub const CAPBANK_VIBRANT_CAP: i64 = 4_000_000i64
 /// Per-block max I/O rate for a Vibrant Capacitor Bank (`25,000 FE/t`).
 pub const CAPBANK_VIBRANT_IO: i64 = 25_000i64
 
 /// Capacitor Bank tier governing per-block capacity and per-tick I/O ceiling.
 @derive(Copy, Eq)
 pub enum BankTier {
-    /// Basic Capacitor Bank (`1M FE`, `1k FE/t` per block).
+    /// Basic Capacitor Bank (`500k FE`, `1k FE/t` per block).
     Basic,
-    /// Activated Capacitor Bank (`5M FE`, `5k FE/t` per block).
+    /// Activated/Advanced Capacitor Bank (`2M FE`, `5k FE/t` per block).
     Activated,
-    /// Vibrant Capacitor Bank (`25M FE`, `25k FE/t` per block).
+    /// Vibrant Capacitor Bank (`4M FE`, `25k FE/t` per block).
     Vibrant,
 }
 

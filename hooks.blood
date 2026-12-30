@@ -8610,11 +8610,11 @@ priv fn ehk_chargeable_item_spec(key: resource.ResourceKey) -> (i64, bool, bool)
         return (ELECTROMAGNET_ENERGY_CAP, false, false)
     }
     let h_cb1: u64 = content.id_hash_full("enderio:basic_capacitor_bank")
-    if raw == h_cb1 || base == ehk_drop_hash(h_cb1) { return (1_000_000i64, false, false) }
+    if raw == h_cb1 || base == ehk_drop_hash(h_cb1) { return (CAPBANK_BASIC_CAP, false, false) }
     let h_cb2: u64 = content.id_hash_full("enderio:advanced_capacitor_bank")
-    if raw == h_cb2 || base == ehk_drop_hash(h_cb2) { return (5_000_000i64, false, false) }
+    if raw == h_cb2 || base == ehk_drop_hash(h_cb2) { return (CAPBANK_ACTIVATED_CAP, false, false) }
     let h_cb3: u64 = content.id_hash_full("enderio:vibrant_capacitor_bank")
-    if raw == h_cb3 || base == ehk_drop_hash(h_cb3) { return (25_000_000i64, false, false) }
+    if raw == h_cb3 || base == ehk_drop_hash(h_cb3) { return (CAPBANK_VIBRANT_CAP, false, false) }
     let ds_ids: [str; 9] = [
         "enderio:dark_steel_helmet",
         "enderio:dark_steel_chestplate",

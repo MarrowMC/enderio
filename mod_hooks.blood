@@ -334,7 +334,7 @@ pub fn EnderIoModState.with_demo() -> EnderIoModState {
         mut st.world.banks,
         world_pool.DimPos.new(dim, 3i32, 64i32, 0i32),
         .Vibrant,
-        18_000_000i64,
+        3_000_000i64,
     ) is .Some(bank_idx) {
         let _: i64 = CapacitorBankCluster.insert_energy(
             mut st.world.banks.clusters[bank_idx],

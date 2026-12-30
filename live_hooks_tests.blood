@@ -689,20 +689,20 @@ test "elh_block_break_machine_inventory_and_swap_remove_safety" {
     assert elh_test_drop_count(d1.view_of(), eio_item_key(ID_MC_COAL).bits) == 5i64
 
     // Coordinate-backed capacitor bank: placing 2 adjacent blocks merges them; breaking shrinks & removes.
-    let _ = eio_place_capacitor_bank_at(mut st, dim, 30i32, 64i32, 0i32, .Vibrant, 10_000_000i64)
-    let .Some(ci) = eio_place_capacitor_bank_at(mut st, dim, 31i32, 64i32, 0i32, .Vibrant, 10_000_000i64) else {
+    let _ = eio_place_capacitor_bank_at(mut st, dim, 30i32, 64i32, 0i32, .Vibrant, 2_000_000i64)
+    let .Some(ci) = eio_place_capacitor_bank_at(mut st, dim, 31i32, 64i32, 0i32, .Vibrant, 2_000_000i64) else {
         assert false
         return
     }
     assert st.world.banks.clusters.len() == 1u64
     assert st.world.banks.clusters[ci].block_count == 2u32
-    assert st.world.banks.clusters[ci].energy == 20_000_000i64
+    assert st.world.banks.clusters[ci].energy == 4_000_000i64
     let _ = eio_handle_block_interact(mut st, dim, 30i32, 64i32, 0i32, 0u64, 0u64, FACE_UP, false)
     assert st.active_screen == .CapBank
-    assert eio_break_capacitor_bank_at(mut st, dim, 31i32, 64i32, 0i32) == .Some((eio_item_key(ID_CAPBANK_VIBRANT).bits, 1i32, 10_000_000i64))
+    assert eio_break_capacitor_bank_at(mut st, dim, 31i32, 64i32, 0i32) == .Some((eio_item_key(ID_CAPBANK_VIBRANT).bits, 1i32, 2_000_000i64))
     assert st.world.banks.clusters[0u64].block_count == 1u32
     assert st.world.banks.clusters[0u64].capacity == CAPBANK_VIBRANT_CAP
-    assert st.world.banks.clusters[0u64].energy == 10_000_000i64
+    assert st.world.banks.clusters[0u64].energy == 2_000_000i64
     assert st.active_screen == .CapBank
     let d_cb: Vec<(u64, i32)> = eio_handle_block_break(mut st, dim, 30i32, 64i32, 0i32)
     assert elh_test_drop_count(d_cb.view_of(), eio_item_key(ID_CAPBANK_VIBRANT).bits) == 1i64

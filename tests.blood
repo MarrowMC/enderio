@@ -335,29 +335,29 @@ test "stirling_and_photovoltaic_generation" {
     assert pool.energy[s_oct] == 180i64
     assert pool.burn_left[s_oct] == 97i32
 
-    // Photovoltaic clear day.
-    assert pool.energy[pv_s] == 10i64
-    assert pool.energy[pv_b] == 40i64
-    assert pool.energy[pv_a] == 160i64
-    assert pool.energy[pv_v] == 320i64
+    // Photovoltaic clear day (upstream 8.2.12-beta: Energetic 4, Pulsating 16, Vibrant 64; legacy Simple 1).
+    assert pool.energy[pv_s] == 1i64
+    assert pool.energy[pv_b] == 4i64
+    assert pool.energy[pv_a] == 16i64
+    assert pool.energy[pv_v] == 64i64
     assert pool.energy[pv_cave] == 0i64
 
     // Night -> 0 output.
     let night: StepEnv = StepEnv { sky_light: 15u8, raining: false, thundering: false, is_day: false, tick: 2u64 }
     step_machines(mut pool, recipes, night, mut rng)
-    assert pool.energy[pv_v] == 320i64
+    assert pool.energy[pv_v] == 64i64
     assert !pool.active[pv_v]
 
     // Rain -> 0 output.
     let rain: StepEnv = StepEnv { sky_light: 15u8, raining: true, thundering: false, is_day: true, tick: 3u64 }
     step_machines(mut pool, recipes, rain, mut rng)
-    assert pool.energy[pv_v] == 320i64
+    assert pool.energy[pv_v] == 64i64
     assert !pool.active[pv_v]
 
-    // Partial sky light (sky_light = 7): floor(320 * 7 / 15) = 149.
+    // Partial sky light (sky_light = 7): floor(64 * 7 / 15) = 29.
     let shade: StepEnv = StepEnv { sky_light: 7u8, raining: false, thundering: false, is_day: true, tick: 4u64 }
     step_machines(mut pool, recipes, shade, mut rng)
-    assert pool.energy[pv_v] == 320i64 + 149i64
+    assert pool.energy[pv_v] == 64i64 + 29i64
 }
 
 test "slice_n_splice_soul_binder_and_enchanter" {

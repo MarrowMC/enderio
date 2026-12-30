@@ -268,13 +268,13 @@ pub fn machine_kind_id(kind: MachineKind) -> u32 {
 /// Photovoltaic Cell tier controlling peak daytime output in FE/t.
 @derive(Copy, Eq)
 pub enum SolarTier {
-    /// Simple Photovoltaic Cell (`10 FE/t`).
+    /// Simple Photovoltaic Cell (`1 FE/t`; legacy tier, 1/4 of `Basic`/`Energetic`).
     Simple,
-    /// Basic Photovoltaic Cell (`40 FE/t`).
+    /// Basic / Energetic Photovoltaic Cell (`4 FE/t`, upstream `8.2.12-beta`).
     Basic,
-    /// Advanced Photovoltaic Cell (`160 FE/t`).
+    /// Advanced / Pulsating Photovoltaic Cell (`16 FE/t`, upstream `8.2.12-beta`).
     Advanced,
-    /// Vibrant Photovoltaic Cell (`320 FE/t`).
+    /// Vibrant Photovoltaic Cell (`64 FE/t`, upstream `8.2.12-beta`).
     Vibrant,
 }
 
@@ -302,10 +302,10 @@ pub fn solar_tier_from_u8(raw: u8) -> Option<SolarTier> {
 /// Returns the peak clear-day generation rate (FE/t) at `sky_light == 15` for `tier`.
 pub fn solar_tier_rate_fe_t(tier: SolarTier) -> i64 {
     match tier {
-        .Simple => 10i64,
-        .Basic => 40i64,
-        .Advanced => 160i64,
-        .Vibrant => 320i64,
+        .Simple => 1i64,
+        .Basic => 4i64,
+        .Advanced => 16i64,
+        .Vibrant => 64i64,
     }
 }
 

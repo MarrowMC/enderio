@@ -1268,7 +1268,7 @@ test "epbt_wireless_charger_and_ext_sinks_portbus_pull_overflow_and_lazy_hydrate
 
     // One server tick pulls up to each sink's rate cap and skips Stoneworks overflow & Drain's disabled EAST face.
     epbt_tick_n(s, 1u32)
-    assert epbt_port_amount(s, marrow.port_endpoint_key(0i32, 1i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ENERGY)) == 5_000i64 - EHK_WCHARGER_RATE_FE
+    assert epbt_port_amount(s, marrow.port_endpoint_key(0i32, 1i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ENERGY)) == 5_000i64 - DEFAULT_MACHINE_MAX_IO
     assert epbt_port_amount(s, marrow.port_endpoint_key(0i32, 5i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ENERGY)) == 5_000i64 - DEFAULT_MACHINE_MAX_IO
     assert epbt_port_amount(s, marrow.port_endpoint_key(0i32, 9i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ENERGY)) == 5_000i64
     assert epbt_port_amount(s, k_drain_w) == 5_000i64 - DEFAULT_MACHINE_MAX_IO
@@ -1285,7 +1285,7 @@ test "epbt_wireless_charger_and_ext_sinks_portbus_pull_overflow_and_lazy_hydrate
     match ehk_test_try_claim(h0) {
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
-            assert bv.ext.wchargers[0u64].energy == 1_500i64 + EHK_WCHARGER_RATE_FE
+            assert bv.ext.wchargers[0u64].energy == 1_500i64 + DEFAULT_MACHINE_MAX_IO - EHK_WCHARGER_UPKEEP_FE
             assert bv.ext.vats.energy[0u64] == DEFAULT_MACHINE_MAX_IO
             assert bv.ext.drains[0u64].energy == DEFAULT_MACHINE_MAX_IO
             assert bv.ext.niards[0u64].energy == DEFAULT_MACHINE_MAX_IO
@@ -1363,7 +1363,7 @@ test "epbt_wireless_charger_and_ext_sinks_portbus_pull_overflow_and_lazy_hydrate
         .Claimed { value } => {
             let bv: EhkLiveBox = move value
             let .Some(wi2) = ehk_wp_dense_at(bv.ext.wchargers_pos, 0i32, 30i32, 64i32, 0i32) else { assert false; return }
-            assert bv.ext.wchargers[wi2].energy == 3_000i64
+            assert bv.ext.wchargers[wi2].energy == 3_000i64 - EHK_WCHARGER_UPKEEP_FE
             let _: Option<EhkLiveBox> = ehk_test_try_put(h2, move bv)
         },
         _ => { assert false; return },
@@ -1425,6 +1425,20 @@ test "epbt_conduit_energy_delivery_obelisk_transceiver_and_wireless_charger" {
     epbt_save_and_load(s, mut live)
     assert epbt_place(s, 0i32, 3i32, 64i32, 8i32, "enderio:wireless_charger")
     assert epbt_place(s, 0i32, 2i32, 64i32, 12i32, "enderio:wireless_charger")
+    // Disable redstone on both WirelessChargers so passive 2 FE/t upkeep does not skew exact delivery conservation.
+    let h_rs: u64 = epbt_box_handle(s)
+    match ehk_test_try_claim(h_rs) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let wi: u64 = 0u64
+            while wi < bv.ext.wchargers.len() {
+                bv.ext.wchargers[wi].rs_mode = EIO_SDK_RS_NEVER
+                wi += 1u64
+            }
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_rs, move bv)
+        },
+        _ => { assert false; return },
+    }
 
     // Verify auto-connected conduit endpoints appeared for Obelisk, Transceiver, and WirelessCharger.
     assert marrow.sim_port_get(s, marrow.port_endpoint_key(0i32, 1i32, 64i32, 0i32, FACE_EAST, marrow.PORT_DOMAIN_ENERGY)) is .Some(_)

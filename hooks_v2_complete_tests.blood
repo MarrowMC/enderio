@@ -1883,7 +1883,7 @@ test "hv2_promoted_11_extended_machines_lifecycle_and_save" {
             assert bv.ext.vats.out_fluid_amt[0u64] > 0i64
             assert bv.ext.soul_engines[0u64].soul_entity == "minecraft:blaze"
             assert bv.ext.soul_engines[0u64].energy > 0i64
-            assert bv.ext.wchargers[0u64].energy == 0i64
+            assert bv.ext.wchargers[0u64].energy == 10_000i64 - 120i64 * (EHK_WCHARGER_RATE_FE + EHK_WCHARGER_UPKEEP_FE)
             assert bv.ext.detectors[0u64].detected && bv.ext.detectors[0u64].power == 15u8
             let _: Option<EhkLiveBox> = ehk_test_try_put(h0, move bv)
         },
@@ -3899,4 +3899,121 @@ test "hv2_pause_guard_and_rejoin_hotbar_sync" {
     }
     assert sig2 == sig1
     provide { marrow.SimHost(s2) } { on_shutdown() }
+}
+
+test "issue_64_wireless_charger_rate_and_upkeep_semantics" {
+    assert EHK_WCHARGER_RATE_FE == 60i64
+    assert EHK_WCHARGER_UPKEEP_FE == 2i64
+
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    marrow.sim_set_active_mod_slot(s, HV2_SLOT_EIO)
+    let _ = marrow.sim_add_player(s, HV2_PID, 0i32, marrow.Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 })
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| { st.dim = 0i32 })
+    marrow.sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    provide { marrow.SimHost(s) } { on_init() }
+    assert hv2_place(s, 0i32, 64i32, 0i32, "enderio:wireless_charger")
+    let h: u64 = hv2_read_box_handle(s)
+
+    let h_mag: u64 = content.id_hash_full("enderio:electromagnet")
+    provide { marrow.SimHost(s) } {
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 0u16, marrow.StackHandle {
+            key: resource.key_from_bits(h_mag), amount: 1i64, aux_val: 0u64,
+        })
+        assert marrow.WorldWrite.set_player_slot(HV2_PID, 1u16, marrow.StackHandle {
+            key: resource.key_from_bits(h_mag), amount: 1i64, aux_val: 0u64,
+        })
+    }
+
+    // 1. Empty stays at 0 (no underflow).
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+        st.pos = marrow.Vec3d { x: 100.0f64, y: 64.0f64, z: 0.0f64 }
+    })
+    provide { marrow.SimHost(s) } { let _ = on_server_tick() }
+    match ehk_test_try_claim(h) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.ext.wchargers[0u64].energy == 0i64
+            // 2. Seed 100 FE while player is out of range (idle): drains 2 FE/t.
+            bv.ext.wchargers[0u64].energy = 100i64
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h, move bv)
+        },
+        _ => { assert false; return },
+    }
+    provide { marrow.SimHost(s) } { let _ = on_server_tick() }
+    match ehk_test_try_claim(h) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.ext.wchargers[0u64].energy == 98i64
+            // 3. Redstone-disabled (NEVER): drains 0 FE/t even with player in range.
+            bv.ext.wchargers[0u64].rs_mode = EIO_SDK_RS_NEVER
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h, move bv)
+        },
+        _ => { assert false; return },
+    }
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+        st.pos = marrow.Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 }
+    })
+    provide { marrow.SimHost(s) } { let _ = on_server_tick() }
+    match ehk_test_try_claim(h) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.ext.wchargers[0u64].energy == 98i64
+            // 4. Re-enable with 1 FE (< upkeep): clamps to 0 FE and charges nothing.
+            bv.ext.wchargers[0u64].rs_mode = EIO_SDK_RS_ALWAYS
+            bv.ext.wchargers[0u64].energy = 1i64
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h, move bv)
+        },
+        _ => { assert false; return },
+    }
+    provide { marrow.SimHost(s) } { let _ = on_server_tick() }
+    let s0_after_1: u64 = 0u64
+    provide { marrow.SimHost(s) } {
+        s0_after_1 = marrow.WorldRead.player_slot_get(HV2_PID, 0u16).aux_val
+    }
+    assert s0_after_1 == 0u64
+    match ehk_test_try_claim(h) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.ext.wchargers[0u64].energy == 0i64
+            // 5. Active with 100 FE and two uncharged items: pays 2 FE upkeep, then shares 60 FE/t total.
+            bv.ext.wchargers[0u64].energy = 100i64
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h, move bv)
+        },
+        _ => { assert false; return },
+    }
+    provide { marrow.SimHost(s) } { let _ = on_server_tick() }
+    let m0: u32 = 0u32
+    let m1: u32 = 0u32
+    provide { marrow.SimHost(s) } {
+        m0 = (marrow.WorldRead.player_slot_get(HV2_PID, 0u16).aux_val & 0xFFFF_FFFFu64).to_u32()
+        m1 = (marrow.WorldRead.player_slot_get(HV2_PID, 1u16).aux_val & 0xFFFF_FFFFu64).to_u32()
+    }
+    match ehk_test_try_claim(h) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.ext.wchargers[0u64].energy == 38i64
+            let fe0: i64 = ehk_decode_energy_meta(bv.live.host.components, m0)
+            let fe1: i64 = ehk_decode_energy_meta(bv.live.host.components, m1)
+            assert fe0 == 60i64 && fe1 == 0i64
+            // 6. Active with 10 FE: pays 2 FE upkeep first, then charges remaining 8 FE.
+            bv.ext.wchargers[0u64].energy = 10i64
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h, move bv)
+        },
+        _ => { assert false; return },
+    }
+    provide { marrow.SimHost(s) } { let _ = on_server_tick() }
+    provide { marrow.SimHost(s) } {
+        m0 = (marrow.WorldRead.player_slot_get(HV2_PID, 0u16).aux_val & 0xFFFF_FFFFu64).to_u32()
+    }
+    match ehk_test_try_claim(h) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            assert bv.ext.wchargers[0u64].energy == 0i64
+            assert ehk_decode_energy_meta(bv.live.host.components, m0) == 68i64
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h, move bv)
+        },
+        _ => { assert false; return },
+    }
+    provide { marrow.SimHost(s) } { on_shutdown() }
 }

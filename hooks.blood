@@ -253,7 +253,8 @@ priv const EHK_FLUID_MACH_ENERGY_CAP: i64 = 64_000i64
 priv const EHK_FLUID_MACH_TANK_CAP_MB: i64 = 16_000i64
 priv const EHK_FLUID_MACH_DEFAULT_RANGE: u8 = 3u8
 priv const EHK_WCHARGER_ENERGY_CAP: i64 = 128_000i64
-priv const EHK_WCHARGER_RATE_FE: i64 = 2_000i64
+priv const EHK_WCHARGER_RATE_FE: i64 = 60i64
+priv const EHK_WCHARGER_UPKEEP_FE: i64 = 2i64
 priv const EHK_WCHARGER_RANGE_BASE: u8 = 16u8
 priv const EHK_WCHARGER_RANGE_ANT: u8 = 32u8
 priv const EHK_WCHARGER_RANGE_ANT_ADV: u8 = 64u8
@@ -9065,7 +9066,7 @@ priv fn ehk_ext_pull_neighbor_energy(mut box_val: EhkLiveBox) needs { marrow.Wor
         let dp: world_pool.DimPos = box_val.ext.wchargers_pos.dense_pos[i]
         let need: i64 = ehk_energy_free(box_val.ext.wchargers[i].energy, box_val.ext.wchargers[i].energy_cap)
         if need > 0i64 {
-            let ge: i64 = ehk_pull_energy_from_neighbors(box_val, dp.dim, dp.x, dp.y, dp.z, def_io, need, EHK_WCHARGER_RATE_FE)
+            let ge: i64 = ehk_pull_energy_from_neighbors(box_val, dp.dim, dp.x, dp.y, dp.z, def_io, need, DEFAULT_MACHINE_MAX_IO)
             if ge > 0i64 {
                 box_val.ext.wchargers[i].energy += ge
             }
@@ -9958,7 +9959,14 @@ priv fn ehk_ext_tick_all(mut box_val: EhkLiveBox) needs { marrow.WorldRead, marr
             let dp: world_pool.DimPos = box_val.ext.wchargers_pos.dense_pos[i]
             let pwr: bool = marrow.WorldRead.redstone_get(dp.dim, dp.x, dp.y, dp.z) > 0u8
             let charged_now: u32 = 0u32
-            if pos_ok && pcnt > 0u32 && pdim == dp.dim && ehk_rs4_allows(box_val.ext.wchargers[i].rs_mode, pwr) && box_val.ext.wchargers[i].energy > 0i64 {
+            let rs_ok: bool = ehk_rs4_allows(box_val.ext.wchargers[i].rs_mode, pwr)
+            if rs_ok && box_val.ext.wchargers[i].energy > 0i64 {
+                // Upstream WirelessChargerBlockEntity.serverTick: deduct passive upkeep while active
+                // (clamped to stored energy, even when idle) before distributing up to 60 FE/t.
+                let upkeep: i64 = ehk_min_i64(EHK_WCHARGER_UPKEEP_FE, box_val.ext.wchargers[i].energy)
+                box_val.ext.wchargers[i].energy -= upkeep
+            }
+            if pos_ok && pcnt > 0u32 && pdim == dp.dim && rs_ok && box_val.ext.wchargers[i].energy > 0i64 {
                 let (rng_u, _): (u8, u8) = ehk_wcharger_range(box_val.ext, dp.dim, dp.x, dp.y, dp.z)
                 let rf: f64 = rng_u.to_f64()
                 let dx: f64 = ppos.x - (dp.x.to_f64() + 0.5f64)

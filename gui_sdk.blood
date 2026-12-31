@@ -851,6 +851,28 @@ priv fn egs_recessed_well(dark: bool, r: marrow.Rect) needs { marrow.Ui } {
     egs_fill(marrow.rect(sr.x + 1.0f32, sr.y + sr.h - 1.0f32, sr.w - 1.0f32, 1.0f32), lo)
     egs_fill(marrow.rect(sr.x + sr.w - 1.0f32, sr.y + 1.0f32, 1.0f32, sr.h - 2.0f32), lo)
 }
+priv fn egs_text_box(
+    dark: bool,
+    id: str,
+    val: str,
+    placeholder: str,
+    max_bytes: u32,
+    r: marrow.Rect,
+) -> marrow.InputResult needs { marrow.Ui } {
+    let sr: marrow.Rect = kit_vanilla.snap_rect(r)
+    egs_recessed_well(dark, sr)
+    // `Ui.text_edit` with `EDIT_FLAG_BORDERLESS` uses `pad_x = 0.0` and renders the
+    // clipped value, unfocused placeholder, selection, scroll, and caret itself; inset
+    // inside the 1 px recessed well bevel for 3 px horizontal padding.
+    let iw: f32 = if sr.w > 6.0f32 { sr.w - 6.0f32 } else { 0.0f32 }
+    let ih: f32 = if sr.h > 2.0f32 { sr.h - 2.0f32 } else { 0.0f32 }
+    let inner: marrow.Rect = marrow.rect(sr.x + 3.0f32, sr.y + 1.0f32, iw, ih)
+    let ed: marrow.InputResult = marrow.Ui.text_edit(id, val, placeholder, max_bytes, inner, marrow.EDIT_FLAG_BORDERLESS)
+    if ed.hovered || marrow.Ui.hit_test(sr) {
+        marrow.Ui.capture_mouse()
+    }
+    ed
+}
 
 priv fn egs_text(dark: bool, id: str, content_str: str, x: f32, y: f32) needs { marrow.Ui } {
     let col: u32 = if dark { EGS_COL_INK_DARK } else { EGS_COL_INK_LIGHT }
@@ -2484,8 +2506,7 @@ priv fn egs_render_transceiver(
     egs_energy_bar(th, dark, "tx", st.tx_view.energy, st.tx_view.energy_cap, marrow.rect(ox + 8.0f32, oy + 18.0f32, 14.0f32, 118.0f32))
     // Draft channel name input.
     let ed_r: marrow.Rect = marrow.rect(ox + 28.0f32, oy + 38.0f32, 130.0f32, 14.0f32)
-    egs_recessed_well(dark, ed_r)
-    let ed: marrow.InputResult = marrow.Ui.text_edit("eio.tx.draft", st.tx_view.draft_name, "Channel name...", 48u32, ed_r, marrow.EDIT_FLAG_BORDERLESS)
+    let ed: marrow.InputResult = egs_text_box(dark, "eio.tx.draft", st.tx_view.draft_name, "Channel name...", 48u32, ed_r)
     if ed.focused {
         ui_st.text_input_focused = true
     }
@@ -2581,8 +2602,7 @@ priv fn egs_render_travel_anchor(
     }
     let drew: bool = egs_panel(th, dark, "anchor", "Travel Anchor", EIO_SHEET_TRAVEL_ANCHOR, ox, oy, 176u16, 184u16)
     let ed_r: marrow.Rect = marrow.rect(ox + 10.0f32, oy + 20.0f32, 108.0f32, 16.0f32)
-    egs_recessed_well(dark, ed_r)
-    let ed: marrow.InputResult = marrow.Ui.text_edit("eio.anchor.name", cur_label, "Anchor name...", TRAVEL_MAX_LABEL_BYTES.to_u32(), ed_r, marrow.EDIT_FLAG_BORDERLESS)
+    let ed: marrow.InputResult = egs_text_box(dark, "eio.anchor.name", cur_label, "Anchor name...", TRAVEL_MAX_LABEL_BYTES.to_u32(), ed_r)
     if ed.focused {
         ui_st.text_input_focused = true
     }

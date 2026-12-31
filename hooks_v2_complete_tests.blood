@@ -4017,3 +4017,125 @@ test "issue_64_wireless_charger_rate_and_upkeep_semantics" {
     }
     provide { marrow.SimHost(s) } { on_shutdown() }
 }
+
+test "issue_66_conduit_bundle_pick_item_lifecycle" {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    marrow.sim_set_active_mod_slot(s, HV2_SLOT_EIO)
+    let _p: ai.EntityId = marrow.sim_add_player(s, HV2_PID, 0i32, marrow.Vec3d { x: 2.5f64, y: 64.0f64, z: 2.5f64 })
+    marrow.sim_set_camera_pose(s, hv2_cam(0i32, 2.5f64, 65.5f64, 2.5f64, 0.0f32, 0.0f32))
+    marrow.sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    provide { marrow.SimHost(s) } { on_init() }
+
+    let h_carrier: u64 = content.id_hash_full("enderio:conduit")
+    let h_enh_e: u64 = content.id_hash_full("enderio:enhanced_energy_conduit")
+    let h_end_e: u64 = content.id_hash_full("enderio:ender_energy_conduit")
+    let h_fluid: u64 = content.id_hash_full("enderio:fluid_conduit")
+    let h_chem: u64 = content.id_hash_full("enderio:chemical_conduit")
+    let h_wrench: u64 = content.id_hash_full("enderio:yeta_wrench")
+
+    // 1. Raw untyped carrier blocks hold 0 strands and set no pick-item override.
+    assert !hv2_place(s, 1i32, 64i32, 0i32, "enderio:conduit")
+    assert !hv2_place(s, 1i32, 64i32, 1i32, "enderio:conduit_bundle")
+    assert marrow.sim_block_pick_item(s, 0i32, 1i32, 64i32, 0i32) is .None
+    assert marrow.sim_block_pick_item(s, 0i32, 1i32, 64i32, 1i32) is .None
+
+    // 2. Placing a typed conduit via `on_item_action` onto (2, 64, 0) (clicking UP on (2, 63, 0))
+    //    sets the carrier block first and then registers `enhanced_energy_conduit` as pick item.
+    marrow.sim_set_event_context(
+        s,
+        hv2_ev(HV2_HOOK_ITEM, 0i32, 2i32, 63i32, 0i32, FACE_UP, HV2_PID, content.id_hash_full("minecraft:stone"), h_enh_e, 0u32, EHK_EV_FLAG_CREATIVE),
+    )
+    assert provide { marrow.SimHost(s) } { on_item_action() } == DS_ACTION_SUCCESS
+    marrow.sim_set_event_context(s, marrow.event_context_empty())
+    assert marrow.sim_block_pick_item(s, 0i32, 2i32, 64i32, 0i32) == .Some((h_enh_e, 0u32))
+
+    // 3. Upgrading in place via `on_block_interact` updates the pick item to `ender_energy_conduit`.
+    assert eiat_interact_block(s, 2i32, 64i32, 0i32, "enderio:conduit", "enderio:ender_energy_conduit", EHK_EV_FLAG_CREATIVE)
+    assert marrow.sim_block_pick_item(s, 0i32, 2i32, 64i32, 0i32) == .Some((h_end_e, 0u32))
+
+    // 4. Merging a second strand (`fluid_conduit`) keeps the primary (`ender_energy_conduit`),
+    //    and sneak-wrenching removes one strand at a time, updating then clearing the pick item.
+    assert eiat_interact_block(s, 2i32, 64i32, 0i32, "enderio:conduit", "enderio:fluid_conduit", EHK_EV_FLAG_CREATIVE)
+    assert marrow.sim_block_pick_item(s, 0i32, 2i32, 64i32, 0i32) == .Some((h_end_e, 0u32))
+
+    assert eiat_interact_block(s, 2i32, 64i32, 0i32, "enderio:conduit", "enderio:yeta_wrench", EHK_EV_FLAG_SNEAK | EHK_EV_FLAG_CREATIVE)
+    let rem_pick: Option<(u64, u32)> = marrow.sim_block_pick_item(s, 0i32, 2i32, 64i32, 0i32)
+    let h_box: u64 = hv2_read_box_handle(s)
+    let expected_rem: u64 = match ehk_test_try_claim(h_box) {
+        .Claimed { value } => {
+            let bv: EhkLiveBox = move value
+            let want: u64 = match ConduitWorld.bundle_at(bv.live.state.conduits, 0i32, graph.pack_pos(2i32, 64i32, 0i32)) {
+                .Some(b) => {
+                    assert bundle_type_count(b) == 1u8
+                    ehk_bundle_pick_item_hash(b)
+                },
+                .None => 0u64,
+            }
+            let _: Option<EhkLiveBox> = ehk_test_try_put(h_box, move bv)
+            want
+        },
+        _ => 0u64,
+    }
+    assert expected_rem == h_fluid || expected_rem == h_end_e
+    assert rem_pick == .Some((expected_rem, 0u32))
+
+    // Remove the final strand via `on_item_action` Yeta Wrench -> clears pick item.
+    marrow.sim_set_event_context(
+        s,
+        hv2_ev(HV2_HOOK_ITEM, 0i32, 2i32, 64i32, 0i32, FACE_UP, HV2_PID, h_carrier, h_wrench, 0u32, EHK_EV_FLAG_SNEAK | EHK_EV_FLAG_CREATIVE),
+    )
+    assert provide { marrow.SimHost(s) } { on_item_action() } == DS_ACTION_SUCCESS
+    marrow.sim_set_event_context(s, marrow.event_context_empty())
+    assert marrow.sim_block_pick_item(s, 0i32, 2i32, 64i32, 0i32) is .None
+
+    // 5. `on_block_place` with a modded conduit (`chemical_conduit`) and core conduit (`fluid_conduit`),
+    //    then `on_world_save` -> clear -> `on_world_load` restores both, and `on_chunk_load` +
+    //    `on_server_tick` re-applies after a simulated unloaded-chunk miss.
+    marrow.sim_set_event_context(
+        s,
+        hv2_ev(HV2_HOOK_PLACE, 0i32, 3i32, 64i32, 0i32, FACE_UP, HV2_PID, h_carrier, h_chem, 0u32, 0u32),
+    )
+    assert provide { marrow.SimHost(s) } { on_block_place() }
+    marrow.sim_set_event_context(
+        s,
+        hv2_ev(HV2_HOOK_PLACE, 0i32, 4i32, 64i32, 0i32, FACE_UP, HV2_PID, h_carrier, h_fluid, 0u32, 0u32),
+    )
+    assert provide { marrow.SimHost(s) } { on_block_place() }
+    marrow.sim_set_event_context(s, marrow.event_context_empty())
+    assert marrow.sim_block_pick_item(s, 0i32, 3i32, 64i32, 0i32) == .Some((h_chem, 0u32))
+    assert marrow.sim_block_pick_item(s, 0i32, 4i32, 64i32, 0i32) == .Some((h_fluid, 0u32))
+
+    assert provide { marrow.SimHost(s) } { on_world_save() }
+    provide { marrow.SimHost(s) } {
+        assert marrow.WorldWrite.block_set_pick_item(0i32, 3i32, 64i32, 0i32, 0u64, 0u32)
+        assert marrow.WorldWrite.block_set_pick_item(0i32, 4i32, 64i32, 0i32, 0u64, 0u32)
+    }
+    assert marrow.sim_block_pick_item(s, 0i32, 3i32, 64i32, 0i32) is .None
+    assert provide { marrow.SimHost(s) } { on_world_load() }
+    assert marrow.sim_block_pick_item(s, 0i32, 3i32, 64i32, 0i32) == .Some((h_chem, 0u32))
+    assert marrow.sim_block_pick_item(s, 0i32, 4i32, 64i32, 0i32) == .Some((h_fluid, 0u32))
+
+    // Simulate a chunk that was not yet loaded during `on_world_load`.
+    provide { marrow.SimHost(s) } {
+        assert marrow.WorldWrite.block_set_pick_item(0i32, 3i32, 64i32, 0i32, 0u64, 0u32)
+    }
+    let cl: marrow.EventContext = marrow.event_context_empty()
+    cl.hook_id = HV2_HOOK_CHUNK_LOAD
+    cl.dim = 0i32
+    cl.cx = 0i32
+    cl.cz = 0i32
+    marrow.sim_set_event_context(s, cl)
+    assert provide { marrow.SimHost(s) } { on_chunk_load() }
+    marrow.sim_set_event_context(s, marrow.event_context_empty())
+    let _: u64 = provide { marrow.SimHost(s) } { on_server_tick() }
+    assert marrow.sim_block_pick_item(s, 0i32, 3i32, 64i32, 0i32) == .Some((h_chem, 0u32))
+
+    // 6. Breaking in Survival and Creative both clear the pick-item override.
+    assert hv2_break(s, 3i32, 64i32, 0i32)
+    assert marrow.sim_block_pick_item(s, 0i32, 3i32, 64i32, 0i32) is .None
+    assert hv2_break_creative(s, 4i32, 64i32, 0i32)
+    assert marrow.sim_block_pick_item(s, 0i32, 4i32, 64i32, 0i32) is .None
+
+    provide { marrow.SimHost(s) } { on_shutdown() }
+}

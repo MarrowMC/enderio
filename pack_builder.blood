@@ -48,8 +48,9 @@ pub const EIO_IO_OVERLAY_MODEL_COUNT: u32 = 4u32
 
 /// Number of sorted English translation entries emitted in `assets/enderio_marrow/lang/en_us.json`
 /// (612 collision-predicate glass variants, 4 named glass aliases, 10 other blocks,
-/// 17 standalone conduits, 14 other standalone items, and 4 creative tab titles).
-pub const EIO_LANG_OVERLAY_KEY_COUNT: u32 = EIO_GLASS_COLLISION_VARIANT_COUNT + 4u32 + 10u32 + 17u32 + 14u32 + EIO_CREATIVE_TAB_COUNT
+/// 17 standalone conduits, 1 `item.enderio.conduit` sentinel override, 14 other standalone items,
+/// and 4 creative tab titles).
+pub const EIO_LANG_OVERLAY_KEY_COUNT: u32 = EIO_GLASS_COLLISION_VARIANT_COUNT + 4u32 + 10u32 + 17u32 + 1u32 + 14u32 + EIO_CREATIVE_TAB_COUNT
 
 priv const EPB_MOD_VERSION: str = "0.1.0"
 priv const EPB_SIDE_BOTH: u8 = 2u8
@@ -66,6 +67,11 @@ priv const EPB_PACK_MCMETA: str = "{\"pack\":{\"description\":\"Ender IO (Marrow
 // single-conduit and `4..12` multi-conduit `Vertex32` hubs drawn in `HOOK_WORLD_RENDER_INSTANCED`.
 priv const EPB_CONDUIT_EMPTY_MODEL: str = "{\"textures\":{\"all\":\"enderio:block/conduit_connector\",\"particle\":\"enderio:block/conduit_connector\"},\"elements\":[{\"from\":[6,6,6],\"to\":[10,10,10],\"faces\":{\"north\":{\"uv\":[0,0,5,5],\"texture\":\"#all\"},\"east\":{\"uv\":[0,0,5,5],\"texture\":\"#all\"},\"south\":{\"uv\":[0,0,5,5],\"texture\":\"#all\"},\"west\":{\"uv\":[0,0,5,5],\"texture\":\"#all\"},\"up\":{\"uv\":[0,0,5,5],\"texture\":\"#all\"},\"down\":{\"uv\":[0,0,5,5],\"texture\":\"#all\"}}}]}"
 priv const EPB_CONDUIT_BLOCKSTATE: str = "{\"variants\":{\"\":{\"model\":\"enderio:block/conduit_empty\"}}}"
+// Neutral 12x12x12 fallback item model for the untyped `enderio:conduit` carrier (and
+// `marrow_fallback/item/conduit.json` when upstream's `enderio:conduit_item` loader model
+// wins primary VFS precedence). Uses the opaque `[0, 0, 5, 5]` plate of `conduit_connector.png`
+// so non-energy and higher-tier bundles are not misrepresented as a basic Energy Conduit.
+priv const EPB_CONDUIT_CARRIER_ITEM_MODEL: str = "{\"parent\":\"minecraft:block/block\",\"textures\":{\"0\":\"enderio:block/conduit_connector\",\"particle\":\"enderio:block/conduit_connector\"},\"elements\":[{\"from\":[2,2,2],\"to\":[14,14,14],\"faces\":{\"north\":{\"uv\":[0,0,5,5],\"texture\":\"#0\"},\"east\":{\"uv\":[0,0,5,5],\"texture\":\"#0\"},\"south\":{\"uv\":[0,0,5,5],\"texture\":\"#0\"},\"west\":{\"uv\":[0,0,5,5],\"texture\":\"#0\"},\"up\":{\"uv\":[0,0,5,5],\"texture\":\"#0\"},\"down\":{\"uv\":[0,0,5,5],\"texture\":\"#0\"}}}]}"
 
 // Vanilla multipart blockstate for `powered_spawner`. Combining `soul_machine_frame`
 // with `powered_spawner_front` / `powered_spawner_front_on` via vanilla `multipart`
@@ -437,7 +443,7 @@ priv fn epb_add_conduit_and_model_overrides(mut clot: pack.ClotBuilder) {
     epb_add_parent_asset(mut clot, "assets/enderio/models/block/conduit_bundle.json", "enderio:block/conduit_empty")
     clot.add_asset("assets/enderio/blockstates/conduit.json", EPB_CONDUIT_BLOCKSTATE)
     clot.add_asset("assets/enderio/blockstates/conduit_bundle.json", EPB_CONDUIT_BLOCKSTATE)
-    epb_add_conduit_item_model(mut clot, "conduit", "enderio:block/conduit/energy")
+    clot.add_asset("assets/enderio/models/item/conduit.json", EPB_CONDUIT_CARRIER_ITEM_MODEL)
 
     // Vanilla-safe `io_overlay` per-mode face models referencing upstream CC0 overlay PNGs.
     epb_add_io_overlay_model(mut clot, "pull")
@@ -507,6 +513,7 @@ priv fn epb_add_conduit_and_model_overrides(mut clot: pack.ClotBuilder) {
     epb_add_parent_asset(mut clot, "assets/enderio/models/marrow_fallback/item/pressurized_fluid_tank.json", "enderio:block/pressurized_fluid_tank_body")
     clot.add_asset("assets/enderio/models/marrow_fallback/block/conduit.json", EPB_CONDUIT_EMPTY_MODEL)
     clot.add_asset("assets/enderio/models/marrow_fallback/block/conduit_bundle.json", EPB_CONDUIT_EMPTY_MODEL)
+    clot.add_asset("assets/enderio/models/marrow_fallback/item/conduit.json", EPB_CONDUIT_CARRIER_ITEM_MODEL)
     clot.add_asset("assets/enderio/models/marrow_fallback/block/enderman_head.json", EPB_ENDERMAN_HEAD_BLOCK_MODEL)
     clot.add_asset("assets/enderio/models/marrow_fallback/block/wall_enderman_head.json", EPB_WALL_ENDERMAN_HEAD_BLOCK_MODEL)
     clot.add_asset("assets/enderio/models/marrow_fallback/item/enderman_head.json", EPB_ENDERMAN_HEAD_ITEM_MODEL)
@@ -802,8 +809,11 @@ pub fn build_enderio_lang_overlay_en_us() -> str {
     // 612 collision-predicate clear glass and fused quartz variants.
     epb_append_glass_collision_lang(mut entries)
 
-    // 17 standalone conduit items (upstream only defines `conduit.enderio.*`).
+    // 17 standalone conduit items (upstream only defines `conduit.enderio.*`), plus
+    // `item.enderio.conduit` overriding upstream's "<MISSING> Conduit" sentinel for
+    // HUD callers that localize `item.<ns>.<path>` before `block.<ns>.<path>`.
     epb_push_lang(mut entries, "item.enderio.chemical_conduit", "Chemical Conduit")
+    epb_push_lang(mut entries, "item.enderio.conduit", "Conduit Bundle")
     epb_push_lang(mut entries, "item.enderio.dense_me_conduit", "Dense ME Conduit")
     epb_push_lang(mut entries, "item.enderio.ender_chemical_conduit", "Ender Chemical Conduit")
     epb_push_lang(mut entries, "item.enderio.ender_energy_conduit", "Vibrant Energy Conduit")

@@ -281,7 +281,7 @@ test "phase2_obelisks_impulse_hopper_and_soul_vial" {
 
     // Upkeep depletion turns obelisk inactive.
     let mut_ob: Obelisk = obs[0u64]
-    mut_ob.energy = 80i64
+    mut_ob.energy = 20i64
     assert Obelisk.tick_upkeep(mut mut_ob)
     assert mut_ob.energy == 0i64
     assert !Obelisk.tick_upkeep(mut mut_ob)
@@ -789,4 +789,71 @@ test "phase2_edge_cases_and_overflow_guards" {
     assert DimensionalTransceiver.remove_recv_channel(mut net_big.nodes[1u64], ch_e)
     let st_unsub: TransceiverTickStats = TransceiverNetwork.tick(mut net_big)
     assert st_unsub.energy_sent == 0i64
+}
+test "issue_61_wcharger_farm_obelisk_energy_and_save_clamp" {
+    assert EHK_WCHARGER_ENERGY_CAP == 128_000i64
+    assert EHK_FARM_BASE_ENERGY_CAP == 64_000i64
+    assert EHK_FARM_FE_PER_ACTION == 40i64
+    assert OBELISK_DEFAULT_ENERGY_CAP == 64_000i64
+    assert ObeliskScreenState.new(.Aversion).energy_cap == 64_000i64
+    assert obelisk_upkeep_fe_t(.Aversion) == 20i64
+    assert obelisk_upkeep_fe_t(.Inhibitor) == 20i64
+    assert obelisk_upkeep_fe_t(.Relocator) == 20i64
+    assert obelisk_upkeep_fe_t(.Attractor) == 20i64
+    assert obelisk_upkeep_fe_t(.Weather) == 0i64
+    assert obelisk_upkeep_fe_t(.Experience) == 0i64
+    assert eio_port_energy_key() == 0x376D_2AEA_B919_2D8Du64
+
+    // Legacy 100,000 FE obelisk save clamps cleanly to 64,000 FE on decode.
+    let obs: Vec<Obelisk> = Vec.new<Obelisk>()
+    obs.push(Obelisk {
+        kind: .Aversion,
+        dim: 0i32,
+        x: 1i32,
+        y: 64i32,
+        z: 2i32,
+        range: 16u8,
+        energy: 100_000i64,
+        active: true,
+        mob_filter_mask: 1u64,
+    })
+    let ob_st: ObeliskState = ObeliskState {
+        obelisks: move obs,
+        hoppers: Vec.new<ImpulseHopper>(),
+        vials: Vec.new<SoulVial>(),
+    }
+    let ob_blob: Vec<u8> = encode_obelisk_state_blob(ob_st, false)?
+    let ob_dec: ObeliskState = decode_obelisk_state_blob(ob_blob.view_of())?
+    assert ob_dec.obelisks.len() == 1u64 && ob_dec.obelisks[0u64].energy == 64_000i64
+
+    // Legacy 200,000 FE WirelessCharger and 100,000 FE FarmingStation clamp cleanly on decode.
+    let ext: EhkExtMachines = ehk_ext_machines_new()
+    assert world_pool.WorldPool.insert(mut ext.wchargers_pos, world_pool.DimPos.new(0i32, 0i32, 64i32, 0i32), EHK_SPATIAL_KIND_WCHARGER, 0u16).is_some()
+    ext.wchargers.push(EhkWirelessCharger {
+        energy: 200_000i64,
+        energy_cap: 200_000i64,
+        show_range: false,
+        rs_mode: EIO_SDK_RS_ALWAYS,
+        last_charged: 0u32,
+    })
+    assert world_pool.WorldPool.insert(mut ext.farms_pos, world_pool.DimPos.new(0i32, 2i32, 64i32, 0i32), EHK_SPATIAL_KIND_FARM, 0u16).is_some()
+    ext.farms.push(EhkFarmingStation {
+        energy: 100_000i64,
+        energy_cap: 100_000i64,
+        cap: CapacitorSlot.from_kind(.None),
+        tools: [storage.SlotStack.empty(); 2],
+        seeds: [storage.SlotStack.empty(); 4],
+        outputs: [storage.SlotStack.empty(); 6],
+        rs_mode: EIO_SDK_RS_ALWAYS,
+        io_cfg: io_config_default(),
+        show_range: false,
+        scan_cursor: 0u32,
+        active: false,
+        range: 3u8,
+    })
+    let ext_raw: Vec<u8> = ehk_encode_ext_machines(ext)
+    let .Some(ext_dec) = ehk_decode_ext_machines(ext_raw.view_of()) else { assert false; return }
+    assert ext_dec.wchargers[0u64].energy_cap == 128_000i64 && ext_dec.wchargers[0u64].energy == 128_000i64
+    assert ext_dec.farms[0u64].energy_cap == 64_000i64 && ext_dec.farms[0u64].energy == 64_000i64
+    assert ehk_scale_cap_i64(EHK_FARM_BASE_ENERGY_CAP, CapacitorSlot.from_kind(.DoubleLayer)) == 256_000i64
 }

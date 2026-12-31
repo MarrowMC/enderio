@@ -1983,6 +1983,8 @@ priv struct EhkLiveBox {
     pub cold_fire_block_def_id: u32
     /// `true` once `creative_power` and `stoneworks` `PortBus` endpoints have been registered.
     pub extras_ports_ready: bool
+    /// `true` once in-memory `WorldWrite.block_set_pick_item` overrides match alive conduit bundles.
+    priv conduit_pick_items_ready: bool
     /// Per-player `Electromagnet` active toggle `(player_id, enabled)`.
     pub electromagnet_on: Vec<(u32, bool)>
     /// Per-player `ConduitProbe` clipboard `(player_id, copied_endpoint)`.
@@ -2130,6 +2132,7 @@ priv fn ehk_fresh_box(gen: u64) -> EhkLiveBox {
         conduit_block_def_id: 0u32
         cold_fire_block_def_id: 0u32
         extras_ports_ready: true
+        conduit_pick_items_ready: true
         electromagnet_on: Vec.new<(u32, bool)>()
         probe_clip: Vec.new<(u32, FaceConduitEndpoint)>()
         coord_last: Vec.new<(u32, LocationPrintout)>()
@@ -2633,6 +2636,7 @@ priv fn ehk_ensure_world_hydrated(mut box_val: EhkLiveBox) -> bool needs { marro
             .Loaded => {
                 ehk_install_extras(mut box_val, move extras)
                 ehk_mark_alive_bundle_chunks_loaded(mut box_val.live.state.conduits)
+                box_val.conduit_pick_items_ready = false
                 box_val.has_world = true
                 box_val.world_checked = true
                 box_val.world_status = EhkWorldStatus.Loaded
@@ -3025,6 +3029,9 @@ priv fn ehk_handle_chunk_event_body(mut box_val: EhkLiveBox, dim: i32, cx: i32, 
         return false
     }
     EioLiveState.set_chunk_loaded(mut box_val.live, dim, cx, cz, loaded)
+    if loaded && ehk_chunk_has_alive_bundle(box_val.live.state.conduits, dim, cx, cz) {
+        box_val.conduit_pick_items_ready = false
+    }
     box_val.live.dirty = true
     marrow.Save.mark_dirty()
     true
@@ -16615,6 +16622,9 @@ priv fn ehk_on_server_tick_body(mut box_val: EhkLiveBox, host_tick: u64) -> u64 
     if !box_val.extras_ports_ready {
         ehk_register_extras_ports(mut box_val)
     }
+    if !box_val.conduit_pick_items_ready {
+        ehk_sync_all_conduit_pick_items(mut box_val)
+    }
     let _: bool = ehk_portbus_reclaim_all(mut box_val, false)
     if box_val.pending_reclaim.len() > 0u64 {
         let _: bool = ehk_drain_pending_reclaim(mut box_val, true)
@@ -19416,6 +19426,79 @@ priv fn ehk_place_core_block_at(
 }
 
 
+// Returns the canonical typed conduit item hash for the primary (lowest-index)
+// strand in an alive `ConduitBundle`, or `0` when dead or empty.
+@budget(max_heap_allocs: 0)
+priv fn ehk_bundle_pick_item_hash(b: ConduitBundle) -> u64 {
+    if !bundle_is_alive(b) {
+        return 0u64
+    }
+    let ct: u8 = 0u8
+    while ct < COND_TYPE_COUNT {
+        if bundle_has_type(b, ct) {
+            let h: u64 = eio_conduit_item_hash(ct, bundle_get_tier(b, ct))
+            if h != 0u64 {
+                return h
+            }
+        }
+        ct += 1u8
+    }
+    0u64
+}
+
+// Updates (or clears when empty/removed) the server-side per-position pick-block
+// override for the conduit bundle at `(dim, x, y, z)`.
+priv fn ehk_sync_conduit_pick_item_at(
+    cw: ConduitWorld,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> bool needs { marrow.WorldWrite } {
+    let item_hash: u64 = match ConduitWorld.bundle_at(cw, dim, graph.pack_pos(x, y, z)) {
+        .Some(b) => ehk_bundle_pick_item_hash(b),
+        .None => 0u64,
+    }
+    marrow.WorldWrite.block_set_pick_item(dim, x, y, z, item_hash, 0u32)
+}
+
+// Re-applies per-position pick-block overrides for all alive conduit bundles
+// after world load, lazy hydration, or chunk load (overrides are in-memory only
+// and silently return `false` for still-unloaded chunks).
+priv fn ehk_sync_all_conduit_pick_items(mut box_val: EhkLiveBox) needs { marrow.WorldWrite } {
+    let n: u64 = box_val.live.state.conduits.bundles.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b: ConduitBundle = box_val.live.state.conduits.bundles[i]
+        let h: u64 = ehk_bundle_pick_item_hash(b)
+        if h != 0u64 {
+            let (bx, by, bz): (i32, i32, i32) = graph.unpack_pos(b.pos)
+            let _: bool = marrow.WorldWrite.block_set_pick_item(b.dim, bx, by, bz, h, 0u32)
+        }
+        i += 1u64
+    }
+    box_val.conduit_pick_items_ready = true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ehk_chunk_has_alive_bundle(cw: ConduitWorld, dim: i32, cx: i32, cz: i32) -> bool {
+    if cw.alive_bundles == 0u32 {
+        return false
+    }
+    let n: u64 = cw.bundles.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b: ConduitBundle = cw.bundles[i]
+        if bundle_is_alive(b) && b.dim == dim {
+            let (bx, _, bz): (i32, i32, i32) = graph.unpack_pos(b.pos)
+            if graph.block_to_chunk(bx) == cx && graph.block_to_chunk(bz) == cz {
+                return true
+            }
+        }
+        i += 1u64
+    }
+    false
+}
 priv fn ehk_commit_placed_block(
     mut box_val: EhkLiveBox,
     dim: i32,
@@ -19427,6 +19510,11 @@ priv fn ehk_commit_placed_block(
     box_val.world_checked = true
     box_val.world_status = EhkWorldStatus.Loaded
     box_val.live.dirty = true
+    if ConduitWorld.bundle_at(box_val.live.state.conduits, dim, graph.pack_pos(x, y, z)) is .Some(cb) {
+        if bundle_is_alive(cb) {
+            let _: bool = ehk_sync_conduit_pick_item_at(box_val.live.state.conduits, dim, x, y, z)
+        }
+    }
     ehk_portbus_reclaim_neighbors(mut box_val, dim, x, y, z)
     ehk_portbus_sync_endpoints(mut box_val)
     marrow.WorldWrite.mark_section_dirty(dim, x >> 4i32, y >> 4i32, z >> 4i32)
@@ -19841,6 +19929,9 @@ priv fn ehk_block_break_step_body(mut box_val: EhkLiveBox, ev: EioBlockEvent, fr
     if drops.len() > 0u64 || evicted > 0u32 || extra_drops.len() > 0u64 {
         broke = true
     }
+    if had_conduit {
+        let _: bool = ehk_sync_conduit_pick_item_at(box_val.live.state.conduits, ev.dim, ev.x, ev.y, ev.z)
+    }
     if broke {
         box_val.live.dirty = true
         ehk_portbus_reclaim_neighbors(mut box_val, ev.dim, ev.x, ev.y, ev.z)
@@ -20158,6 +20249,7 @@ priv fn ehk_on_block_interact_body(mut box_val: EhkLiveBox, ev: EioBlockEvent, f
                 marrow.WorldWrite.set_block(ev.dim, ev.x, ev.y, ev.z, 0u32)
             }
         }
+        let _: bool = ehk_sync_conduit_pick_item_at(box_val.live.state.conduits, ev.dim, ev.x, ev.y, ev.z)
         marrow.WorldWrite.mark_section_dirty(ev.dim, ev.x >> 4i32, ev.y >> 4i32, ev.z >> 4i32)
     }
     if out.cancel_vanilla {
@@ -20339,6 +20431,7 @@ priv fn ehk_world_load_finish(
     let _: u32 = ehk_hydrate_clot_recipes(mut box_val)
     ehk_register_extras_ports(mut box_val)
     ehk_mark_alive_bundle_chunks_loaded(mut box_val.live.state.conduits)
+    ehk_sync_all_conduit_pick_items(mut box_val)
     ehk_portbus_sync_endpoints(mut box_val)
     if box_val.live.state.conduits.dirty {
         let _: bool = ConduitWorld.rebuild_if_dirty(mut box_val.live.state.conduits)
@@ -20750,6 +20843,7 @@ priv fn ehk_handle_live_item_action_body(mut box_val: EhkLiveBox, ev: marrow.Eve
                         }
                         marrow.WorldWrite.set_block(ev.dim, ev.x, ev.y, ev.z, 0u32)
                     }
+                    let _: bool = ehk_sync_conduit_pick_item_at(box_val.live.state.conduits, ev.dim, ev.x, ev.y, ev.z)
                     marrow.WorldWrite.mark_section_dirty(ev.dim, ev.x >> 4i32, ev.y >> 4i32, ev.z >> 4i32)
                     box_val.live.dirty = true
                     marrow.Save.mark_dirty()

@@ -760,9 +760,9 @@ test "epb_exhaustive_vfs_scan_valid_json_no_loaders_no_textures" {
     let raw: [u8] = clot.view_of()
 
     let n: u64 = pack.asset_count(raw).to_u64()
-    // 1 pack.mcmeta + 1 enderio_marrow en_us.json overlay + 27 blockstates + 30 block models + 13 marrow_fallback models + 61 item models + EIO_TOTAL_ITEM_COUNT client item defs.
+    // 1 pack.mcmeta + 1 enderio_marrow en_us.json overlay + 27 blockstates + 30 block models + 14 marrow_fallback models + 61 item models + EIO_TOTAL_ITEM_COUNT client item defs.
     // Clean-room `sounds.json` and the 5 `.ogg` clips live under `assets/enderio/` (not in the auto-exported `.clot`).
-    assert n == 133u64 + EIO_TOTAL_ITEM_COUNT.to_u64()
+    assert n == 134u64 + EIO_TOTAL_ITEM_COUNT.to_u64()
 
     let sec: [u8] = pack.section_slice(raw, pack.SECT_ASSET_VFS)
     let arena: [u8] = pack.section_slice(raw, pack.SECT_DATA_ARENA)
@@ -847,7 +847,7 @@ test "epb_exhaustive_vfs_scan_valid_json_no_loaders_no_textures" {
 
     assert bs_count == 27u64
     assert bm_count == 30u64
-    assert fb_count == 13u64
+    assert fb_count == 14u64
     assert im_count == 61u64
     assert lang_count == 1u64
     assert item_def_count == EIO_TOTAL_ITEM_COUNT.to_u64()
@@ -1564,7 +1564,7 @@ test "epb_conduit_lang_overlay_covers_all_17_without_shadowing_upstream" {
     assert std.bytes.eq(lang_raw, generated)
     let overlay: Map<str, str> = epb_t_parse_sorted_lang_map(lang_raw)
     assert overlay.len() == EIO_LANG_OVERLAY_KEY_COUNT.to_u64()
-    assert EIO_LANG_OVERLAY_KEY_COUNT == 661u32
+    assert EIO_LANG_OVERLAY_KEY_COUNT == 662u32
 
     // Also verifies `marrow fuse`'s `text.parse_mc_lang_json` compiles every entry into MLOC.
     let mloc: Vec<u8> = text.parse_mc_lang_json(generated).finish()
@@ -1614,13 +1614,17 @@ test "epb_all_registered_defs_have_translation_keys" {
     let overlay: Map<str, str> = epb_t_parse_sorted_lang_map(lang_s)
     let upstream: Set<str> = epb_t_upstream_en_us_keys()
 
-    // Overlay must stay strictly disjoint from upstream `assets/enderio/lang/en_us.json`.
+    // Overlay must stay strictly disjoint from upstream `assets/enderio/lang/en_us.json`,
+    // except `item.enderio.conduit` which overrides upstream's "<MISSING> Conduit" sentinel.
     let ok_keys: [str] = overlay.keys_view()
     let ki: u64 = 0u64
     while ki < ok_keys.len() {
-        assert !upstream.contains(ok_keys[ki])
+        if ok_keys[ki] != "item.enderio.conduit" {
+            assert !upstream.contains(ok_keys[ki])
+        }
         ki += 1u64
     }
+    epb_t_assert_lang_eq(overlay, "item.enderio.conduit", "Conduit Bundle")
 
     // Both core and extended content packs have 100% block, item, tab, and tooltip key coverage.
     let core: Vec<u8> = build_enderio_content_pack()
@@ -1813,4 +1817,46 @@ test "epb_glass_variants_lang_desc_keys_and_collision_tooltips" {
     assert cga_ts.line_count == 1u8
     let .Some(cga_ln) = mv.item_tooltip_at(mraw, cga_ts, 0u8) else { assert false; return }
     assert std.bytes.eq(mv.read_str(mraw, cga_ln.key_off, cga_ln.key_len), "enderio.glass_collision.animals_pass")
+}
+
+test "issue_66_conduit_desc_key_lang_override_and_neutral_carrier_model" {
+    let ext: Vec<u8> = build_enderio_extended_content_pack()
+    let raw: [u8] = ext.view_of()
+    let .Some(be) = content.find_block_extras_by_hash(raw, eio_id("conduit")) else {
+        assert false
+        return
+    }
+    assert std.bytes.eq(content.read_str(raw, be.desc_key_off, be.desc_key_len), "block.enderio.conduit_bundle")
+
+    // Multi-pack merge preserves `MBLX` `desc_key` on `enderio:conduit`.
+    let db: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    db.add_item("dummy_mod", "probe", edt_dummy_item(1u32, content.CREATIVE_TAB_HIDDEN))
+    let inputs: Vec<Vec<u8>> = [db.finish(), ext]
+    let .Ok(merged) = content.merge_content_packs_strict(inputs.view_of()) else { assert false; return }
+    let mraw: [u8] = merged.view_of()
+    let .Some(mbe) = content.find_block_extras_by_hash(mraw, eio_id("conduit")) else {
+        assert false
+        return
+    }
+    assert std.bytes.eq(content.read_str(mraw, mbe.desc_key_off, mbe.desc_key_len), "block.enderio.conduit_bundle")
+
+    // Both `models/item/conduit.json` and `models/marrow_fallback/item/conduit.json` use the
+    // neutral `conduit_connector` opaque `[0,0,5,5]` plate rather than `block/conduit/energy`.
+    let clot: Vec<u8> = build_enderio_mcnt_clot()
+    let craw: [u8] = clot.view_of()
+    let .Some(im_raw) = pack.lookup_asset(craw, "assets/enderio/models/item/conduit.json") else {
+        assert false
+        return
+    }
+    let .Some(fb_raw) = pack.lookup_asset(craw, "assets/enderio/models/marrow_fallback/item/conduit.json") else {
+        assert false
+        return
+    }
+    assert std.bytes.eq(im_raw, fb_raw)
+    assert !epb_t_contains(im_raw, "block/conduit/energy")
+    assert epb_t_contains(im_raw, "\"uv\":[0,0,5,5]")
+    let im: mesh.BlockModel = epb_t_parse_model_ok(im_raw)
+    assert im.has_elements && im.elements.len() == 1u64
+    assert im.textures.get("0")? == "enderio:block/conduit_connector"
+    assert im.textures.get("particle")? == "enderio:block/conduit_connector"
 }

@@ -1904,9 +1904,13 @@ priv fn ed_register_canonical_121_blocks(mut b: content.ContentPackBuilder) {
         content.BLK_SUB_BOX_SHAPE | content.BLK_WATERLOGGABLE | content.BLK_EMITS_REDSTONE,
         0u16, 0x5A5E63FFu32,
     )
-    // Keep the untyped 1.21.1 carrier item ("<MISSING> Conduit") registered for compatibility,
-    // but hide it from creative tabs in favor of the 17 typed conduit items.
+    // Keep the untyped 1.21.1 carrier block/item registered for compatibility, hidden from
+    // creative tabs in favor of the 17 typed conduit items. Point `BlockExtras.desc_key` at
+    // `block.enderio.conduit_bundle` ("Conduit Bundle", inherited by the paired BlockItem).
     content.ContentPackBuilder.add_block(mut b, EIO_MOD_ID, "conduit", bundle_def)
+    let conduit_ex: content.BlockExtras = content.block_extras_default()
+    conduit_ex.desc_key = "block.enderio.conduit_bundle".clone()
+    let _: bool = content.ContentPackBuilder.set_block_extras(mut b, EIO_MOD_ID, "conduit", conduit_ex)
     ed_add_hidden_item(mut b, "conduit", ed_plain_item(ID_BLOCK_CONDUIT, 64u16, 0u32, content.RARITY_COMMON, content.ITEM_BLOCK_ITEM, 0u64, 0u32, ID_BLOCK_CONDUIT))
     let core: [content.QuarterBox; 1] = conduit_bundle_core_quarter_box()
     let _: u32 = ed_register_msh2_all_channels(mut b, "conduit", content.MSH2_STATE_DEFAULT, core)

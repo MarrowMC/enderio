@@ -613,7 +613,7 @@ priv fn est_build_world(seed: u64) -> EnderIoModState {
         y: 64i32,
         z: 0i32,
         range: 24u8,
-        energy: 250_000i64,
+        energy: OBELISK_DEFAULT_ENERGY_CAP,
         active: true,
         mob_filter_mask: 0x05u64,
     })

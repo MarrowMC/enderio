@@ -2438,7 +2438,7 @@ pub fn ObeliskScreenState.new(kind: ObeliskKind) -> ObeliskScreenState {
     ObeliskScreenState {
         kind: kind,
         energy: 0i64,
-        energy_cap: DEFAULT_MACHINE_ENERGY_CAP,
+        energy_cap: OBELISK_DEFAULT_ENERGY_CAP,
         range: default_range,
         vial_slots: obelisk_default_vial_slots(kind),
         active: false,

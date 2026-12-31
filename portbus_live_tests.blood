@@ -917,7 +917,7 @@ test "epbt_obelisks_portbus_registration_push_pull_reload_and_break" {
         assert marrow.WorldWrite.port_extract(0i32, 0i32, 64i32, 0i32, FACE_WEST, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, 100i64, false) == 0i64
         assert marrow.WorldWrite.port_insert(0i32, 4i32, 64i32, 0i32, FACE_NORTH, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, 2_500i64, false) == 2_500i64
         assert marrow.WorldWrite.port_insert(0i32, 8i32, 64i32, 0i32, FACE_DOWN, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, 3_500i64, false) == 3_500i64
-        assert marrow.WorldWrite.port_insert(0i32, 12i32, 64i32, 0i32, FACE_UP, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, 99_500i64, false) == 99_500i64
+        assert marrow.WorldWrite.port_insert(0i32, 12i32, 64i32, 0i32, FACE_UP, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, OBELISK_DEFAULT_ENERGY_CAP - 500i64, false) == OBELISK_DEFAULT_ENERGY_CAP - 500i64
     }
 
     // Also attach a slot-9 extract-only battery next to Inhibitor (4,64,0) at (5,64,0) WEST to verify active pull rate cap.
@@ -927,7 +927,7 @@ test "epbt_obelisks_portbus_registration_push_pull_reload_and_break" {
     epbt_tick_n(s, 1u32)
     assert epbt_port_amount(s, k_bat) == 5_000i64 - DEFAULT_MACHINE_MAX_IO
 
-    // Push 2,000 FE into Attractor (12,64,0) which holds 99,500/100,000 -> 500 absorbed, 1,500 remains buffered.
+    // Push 2,000 FE into Attractor (12,64,0) which holds (cap - 500)/cap -> 500 absorbed, 1,500 remains buffered.
     marrow.sim_set_active_mod_slot(s, EPBT_SLOT_OTHER)
     provide { marrow.SimHost(s) } {
         assert marrow.WorldWrite.port_insert(0i32, 12i32, 64i32, 0i32, FACE_UP, marrow.PORT_DOMAIN_ENERGY, fe_key, 0u32, 2_000i64, false) == 2_000i64
@@ -1291,7 +1291,7 @@ test "epbt_wireless_charger_and_ext_sinks_portbus_pull_overflow_and_lazy_hydrate
             assert bv.ext.niards[0u64].energy == DEFAULT_MACHINE_MAX_IO
             assert bv.ext.mind_killers[0u64].energy == DEFAULT_MACHINE_MAX_IO
             assert bv.ext.farms[0u64].energy == DEFAULT_MACHINE_MAX_IO
-            bv.ext.wchargers[0u64].energy = 190_000i64
+            bv.ext.wchargers[0u64].energy = EHK_WCHARGER_ENERGY_CAP - 10_000i64
             bv.ext.mind_killers[0u64].energy = EHK_MK_ENERGY_CAP
             let _: Option<EhkLiveBox> = ehk_test_try_put(h0, move bv)
         },

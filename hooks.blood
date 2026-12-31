@@ -252,7 +252,7 @@ priv const EHK_SE_FUEL_BATCH_MB: i64 = 100i64
 priv const EHK_FLUID_MACH_ENERGY_CAP: i64 = 64_000i64
 priv const EHK_FLUID_MACH_TANK_CAP_MB: i64 = 16_000i64
 priv const EHK_FLUID_MACH_DEFAULT_RANGE: u8 = 3u8
-priv const EHK_WCHARGER_ENERGY_CAP: i64 = 200_000i64
+priv const EHK_WCHARGER_ENERGY_CAP: i64 = 128_000i64
 priv const EHK_WCHARGER_RATE_FE: i64 = 2_000i64
 priv const EHK_WCHARGER_RANGE_BASE: u8 = 16u8
 priv const EHK_WCHARGER_RANGE_ANT: u8 = 32u8
@@ -267,7 +267,7 @@ priv const EHK_FLUID_MACH_FE_COST: i64 = 100i64
 priv const EHK_FLUID_SCAN_STEPS: u32 = 4u32
 priv const EHK_DRAIN_MAX_DEPTH: i32 = 4i32
 priv const EHK_EFACE_DEFAULT_RANGE: u8 = 8u8
-priv const EHK_FARM_BASE_ENERGY_CAP: i64 = 100_000i64
+priv const EHK_FARM_BASE_ENERGY_CAP: i64 = 64_000i64
 priv const EHK_FARM_FE_PER_ACTION: i64 = 40i64
 priv const EHK_FARM_SCAN_STEPS: u32 = 4u32
 priv const EHK_FARM_MAX_TREE_HEIGHT: i32 = 16i32
@@ -10761,6 +10761,7 @@ priv fn ehk_ext_interact(
             let ncap: CapacitorSlot = CapacitorSlot.from_kind(ck)
             box_val.ext.farms[fi].cap = ncap
             box_val.ext.farms[fi].energy_cap = ehk_scale_cap_i64(EHK_FARM_BASE_ENERGY_CAP, ncap)
+            if box_val.ext.farms[fi].energy > box_val.ext.farms[fi].energy_cap { box_val.ext.farms[fi].energy = box_val.ext.farms[fi].energy_cap }
             box_val.ext.farms[fi].range = ehk_farm_range_for_cap(ncap)
             ehk_drop_cap_slot(mut box_val, ev.dim, ev.x, ev.y, ev.z, old_cap)
             return .Some(true)
@@ -11713,7 +11714,7 @@ priv fn ehk_ext_render_hud(
                 } else if slot_id == 0i32 {
                     if fm.cap.kind != .None {
                         if ehk_give_stack_to_player_with_map(box_val.live.state.raw_item_hashes, mut box_val.pending_srv_slot_writes, sync_pid, ehk_cap_slot_to_stack(fm.cap)) {
-                            fm.cap = CapacitorSlot.from_kind(.None); fm.energy_cap = EHK_FARM_BASE_ENERGY_CAP; fm.range = 3u8; changed = true
+                            fm.cap = CapacitorSlot.from_kind(.None); fm.energy_cap = EHK_FARM_BASE_ENERGY_CAP; if fm.energy > fm.energy_cap { fm.energy = fm.energy_cap }; fm.range = 3u8; changed = true
                         }
                     } else if ehk_take_cap_from_player(mut box_val.pending_srv_slot_writes, sync_pid) is .Some(ck) {
                         fm.cap = CapacitorSlot.from_kind(ck); fm.energy_cap = ehk_scale_cap_i64(EHK_FARM_BASE_ENERGY_CAP, fm.cap); fm.range = ehk_farm_range_for_cap(fm.cap); changed = true
@@ -14816,6 +14817,7 @@ priv fn ehk_clawback_block_at(
         if ehk_clawback_cap(fm.cap, mut ledger) {
             fm.cap = CapacitorSlot.from_kind(.None)
             fm.energy_cap = EHK_FARM_BASE_ENERGY_CAP
+            if fm.energy > fm.energy_cap { fm.energy = fm.energy_cap }
             fm.range = 3u8
             fc = true
         }

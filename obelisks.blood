@@ -31,8 +31,8 @@ priv const OB_EXT_VERSION: u16 = 1u16
 priv const OB_EXT_HDR_BYTES: u64 = 12u64
 priv const OB_EXT_HOPPER_POS_BYTES: u64 = 20u64
 
-/// Default internal Forge Energy capacity used when bridging conduits into an `Obelisk`.
-pub const OBELISK_DEFAULT_ENERGY_CAP: i64 = 100_000i64
+/// Default internal Forge Energy capacity used when bridging conduits into an `Obelisk` (upstream `8.2.12-beta`).
+pub const OBELISK_DEFAULT_ENERGY_CAP: i64 = 64_000i64
 
 /// Functional variant of a placed `Obelisk`.
 @derive(Copy, Eq)
@@ -80,10 +80,10 @@ pub fn obelisk_kind_from_u8(raw: u8) -> Option<ObeliskKind> {
 pub fn obelisk_upkeep_fe_t(kind: ObeliskKind) -> i64 {
     match kind {
         .Weather => 0i64,
-        .Aversion => 80i64,
-        .Inhibitor => 80i64,
-        .Relocator => 120i64,
-        .Attractor => 40i64,
+        .Aversion => 20i64,
+        .Inhibitor => 20i64,
+        .Relocator => 20i64,
+        .Attractor => 20i64,
         .Experience => 0i64,
     }
 }
@@ -833,7 +833,7 @@ pub fn decode_obelisk_state_blob(raw: [u8]) -> ObeliskState fails { save.SaveErr
             y: y,
             z: z,
             range: range,
-            energy: if energy < 0i64 { 0i64 } else { energy },
+            energy: if energy < 0i64 { 0i64 } else if energy > OBELISK_DEFAULT_ENERGY_CAP { OBELISK_DEFAULT_ENERGY_CAP } else { energy },
             active: active,
             mob_filter_mask: mask,
         })

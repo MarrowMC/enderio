@@ -1816,6 +1816,15 @@ priv fn esn_mtlv_decode_machine_row(mut r: save.SaveReader, mut mp: MachinePool)
             max_durability: if gb_max < gb_dur { gb_dur } else { gb_max },
         }
     }
+    if kind == .PhotovoltaicCell {
+        let pv_tier: SolarTier = match solar_tier_from_u8(sm) {
+            .Some(t) => t,
+            .None => .Simple,
+        }
+        let pv_cap: i64 = solar_tier_energy_cap(pv_tier)
+        base_cap = pv_cap
+        energy_cap = pv_cap
+    }
     if energy_cap > 0i64 && energy > energy_cap {
         energy = energy_cap
     }

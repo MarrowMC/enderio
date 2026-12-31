@@ -915,3 +915,45 @@ test "budget_zero_alloc_hot_paths" {
     let bank: CapacitorBankCluster = CapacitorBankCluster.new(1u32, .Vibrant, 1_000u32)
     assert zero_alloc_hot_paths(mut bank, mut pool, recipes)
 }
+
+test "issue_60_photovoltaic_per_tier_energy_cap_and_save_migration" {
+    assert solar_tier_energy_cap(.Simple) == 1_000i64
+    assert solar_tier_energy_cap(.Basic) == 4_000i64
+    assert solar_tier_energy_cap(.Advanced) == 16_000i64
+    assert solar_tier_energy_cap(.Vibrant) == 64_000i64
+    assert SOLAR_DEFAULT_ENERGY_CAP == 4_000i64
+
+    let mp: MachinePool = MachinePool.new(4u64)
+    let ps: u64 = MachinePool.add_photovoltaic(mut mp, .Simple, 0i32, 64i32, 0i32, 0i32)
+    let pb: u64 = MachinePool.add_photovoltaic(mut mp, .Basic, 1i32, 64i32, 0i32, 0i32)
+    let pa: u64 = MachinePool.add_photovoltaic(mut mp, .Advanced, 2i32, 64i32, 0i32, 0i32)
+    let pv: u64 = MachinePool.add_photovoltaic(mut mp, .Vibrant, 3i32, 64i32, 0i32, 0i32)
+    assert mp.base_energy_cap[ps] == 1_000i64 && mp.energy_cap[ps] == 1_000i64
+    assert mp.base_energy_cap[pb] == 4_000i64 && mp.energy_cap[pb] == 4_000i64
+    assert mp.base_energy_cap[pa] == 16_000i64 && mp.energy_cap[pa] == 16_000i64
+    assert mp.base_energy_cap[pv] == 64_000i64 && mp.energy_cap[pv] == 64_000i64
+
+    // Generation clamps cleanly at each tier's buffer.
+    let recipes: craft.RecipeIndex = craft.RecipeIndex.new()
+    craft.RecipeIndex.build(mut recipes)
+    let rng: u64 = 7u64
+    mp.energy[pb] = 3_999i64
+    mp.energy[pv] = 63_990i64
+    step_machines(mut mp, recipes, StepEnv.clear_day(1u64), mut rng)
+    assert mp.energy[pb] == 4_000i64
+    assert mp.energy[pv] == 64_000i64
+
+    // Legacy saves storing the flat 20,000 FE buffer migrate to per-tier caps:
+    // smaller tiers clamp stored energy, while Vibrant grows and preserves 20,000 FE.
+    mp.base_energy_cap[ps] = 20_000i64; mp.energy_cap[ps] = 20_000i64; mp.energy[ps] = 15_000i64
+    mp.base_energy_cap[pb] = 20_000i64; mp.energy_cap[pb] = 20_000i64; mp.energy[pb] = 20_000i64
+    mp.base_energy_cap[pa] = 20_000i64; mp.energy_cap[pa] = 20_000i64; mp.energy[pa] = 18_000i64
+    mp.base_energy_cap[pv] = 20_000i64; mp.energy_cap[pv] = 20_000i64; mp.energy[pv] = 20_000i64
+    let bp: CapacitorBankPool = CapacitorBankPool.new(0u64)
+    let blob: Vec<u8> = encode_world_blob(mp, bp, false)
+    let w: EnderIoWorld = decode_world_blob(blob.view_of())?
+    assert w.machines.energy_cap[0u64] == 1_000i64 && w.machines.base_energy_cap[0u64] == 1_000i64 && w.machines.energy[0u64] == 1_000i64
+    assert w.machines.energy_cap[1u64] == 4_000i64 && w.machines.base_energy_cap[1u64] == 4_000i64 && w.machines.energy[1u64] == 4_000i64
+    assert w.machines.energy_cap[2u64] == 16_000i64 && w.machines.base_energy_cap[2u64] == 16_000i64 && w.machines.energy[2u64] == 16_000i64
+    assert w.machines.energy_cap[3u64] == 64_000i64 && w.machines.base_energy_cap[3u64] == 64_000i64 && w.machines.energy[3u64] == 20_000i64
+}

@@ -309,6 +309,11 @@ pub fn solar_tier_rate_fe_t(tier: SolarTier) -> i64 {
     }
 }
 
+/// Returns the internal energy buffer (FE) for `tier` (`productionRate * 1000`, upstream `8.2.12-beta`).
+pub fn solar_tier_energy_cap(tier: SolarTier) -> i64 {
+    solar_tier_rate_fe_t(tier) * 1_000i64
+}
+
 /// Returns the canonical block ID for `tier`.
 pub fn solar_tier_id(tier: SolarTier) -> u32 {
     match tier {

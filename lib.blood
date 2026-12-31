@@ -572,7 +572,17 @@ pub fn decode_world_blob(raw: [u8]) -> EnderIoWorld fails { save.SaveError } {
                 max_durability: if gb_max < gb_dur { gb_dur } else { gb_max },
             }
         }
+        let clean_bcap: i64 = if base_cap < 0i64 { 0i64 } else { base_cap }
         let clean_ecap: i64 = if energy_cap < 0i64 { 0i64 } else { energy_cap }
+        if kind == .PhotovoltaicCell {
+            let pv_tier: SolarTier = match solar_tier_from_u8(sm) {
+                .Some(t) => t,
+                .None => .Simple,
+            }
+            let pv_cap: i64 = solar_tier_energy_cap(pv_tier)
+            clean_bcap = pv_cap
+            clean_ecap = pv_cap
+        }
         let clean_e: i64 = if energy < 0i64 { 0i64 } else if clean_ecap > 0i64 && energy > clean_ecap { clean_ecap } else { energy }
         let clean_fcap: i64 = if fc < 0i64 { 0i64 } else { fc }
         let raw_fa: i64 = if fa < 0i64 { 0i64 } else if fa > clean_fcap { clean_fcap } else { fa }
@@ -597,7 +607,7 @@ pub fn decode_world_blob(raw: [u8]) -> EnderIoWorld fails { save.SaveError } {
         mp.redstone_powered.push(rs_pow)
         mp.energy.push(clean_e)
         mp.energy_cap.push(clean_ecap)
-        mp.base_energy_cap.push(if base_cap < 0i64 { 0i64 } else { base_cap })
+        mp.base_energy_cap.push(clean_bcap)
         mp.base_max_io.push(if base_io < 0i64 { 0i64 } else { base_io })
         mp.progress.push(clean_prog)
         mp.progress_max.push(clean_pmax)

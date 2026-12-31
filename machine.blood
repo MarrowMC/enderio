@@ -34,8 +34,8 @@ pub const SPAWNER_BASE_FE_T: f32 = 20.0f32
 pub const SOUL_BINDER_DEFAULT_XP_LEVELS: i32 = 8i32
 /// Default Crafter energy cost (FE) when a recipe specifies `energy_cost == 0` (upstream `8.2.12-beta`).
 pub const CRAFTER_DEFAULT_FE: i64 = 3_200i64
-/// Default internal energy buffer (FE) for a Photovoltaic Cell.
-pub const SOLAR_DEFAULT_ENERGY_CAP: i64 = 20_000i64
+/// Default internal energy buffer (FE) for a canonical Basic/Energetic Photovoltaic Cell (upstream `8.2.12-beta`; see `solar_tier_energy_cap`).
+pub const SOLAR_DEFAULT_ENERGY_CAP: i64 = 4_000i64
 
 /// Maximum level accepted by `xp_points_for_level` without overflowing `i64`.
 pub const XP_MAX_LEVEL: i32 = 1_000_000_000i32
@@ -1342,6 +1342,9 @@ pub fn MachinePool.add_photovoltaic(
     let idx: u64 = MachinePool.add(mut pool, .PhotovoltaicCell, CapacitorSlot.none(), x, y, z, dim)
     if pool.kind.len() > before && idx < pool.sub_mode.len() {
         pool.sub_mode[idx] = solar_tier_to_u8(tier)
+        let cap: i64 = solar_tier_energy_cap(tier)
+        pool.base_energy_cap[idx] = cap
+        pool.energy_cap[idx] = cap
     }
     idx
 }

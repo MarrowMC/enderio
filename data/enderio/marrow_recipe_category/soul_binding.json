@@ -1,0 +1,12 @@
+{
+  "id": "enderio:soul_binding",
+  "title_key": "block.enderio.soul_binder",
+  "title": "Soul Binding",
+  "icon": "enderio:soul_binder",
+  "workstations": [
+    "enderio:soul_binder"
+  ],
+  "layout": "processing",
+  "energy_unit": "FE",
+  "sort_order": 40
+}

@@ -1,0 +1,12 @@
+{
+  "id": "enderio:painting",
+  "title_key": "block.enderio.painting_machine",
+  "title": "Painting",
+  "icon": "enderio:painting_machine",
+  "workstations": [
+    "enderio:painting_machine"
+  ],
+  "layout": "processing",
+  "energy_unit": "FE",
+  "sort_order": 70
+}

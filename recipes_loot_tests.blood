@@ -926,3 +926,63 @@ test "enderio_eio_soul_four_kinds_and_power_per_mb_no_collision" {
     let .Some(sp_p) = EioRecipeTables.find_soul_by_entity(tables, content.id_hash_full("minecraft:phantom"), EIO_SOUL_KIND_SPAWNER) else { assert false; return }
     assert sp_p.power == 24000i64
 }
+
+test "erl_canonical_marrow_recipe_and_mrcc_categories_hydrate" {
+    let comp: datapack.RecipeCompiler = datapack.RecipeCompiler.new(wire.MC_26_4_1)
+    let warns: Vec<str> = Vec.new<str>()
+    let empty_u64: [u64; 0] = []
+    let empty_u8: [u8; 0] = []
+
+    let cat_alloy: str = r#"{"id":"enderio:alloy_smelting","title_key":"block.enderio.alloy_smelter","title":"Alloy Smelting","icon":"enderio:alloy_smelter","workstations":["enderio:alloy_smelter"],"layout":"processing","energy_unit":"FE","sort_order":10}"#
+    let cat_vat: str = r#"{"id":"enderio:fermenting","title_key":"block.enderio.vat","title":"Vat Fermenting","icon":"enderio:vat","workstations":["enderio:vat"],"layout":"fluid_processing","sort_order":60,"aliases":["enderio:vat_fermenting"]}"#
+    assert datapack.RecipeCompiler.add_category_json(mut comp, "enderio:alloy_smelting", cat_alloy, mut warns)
+    assert datapack.RecipeCompiler.add_category_json(mut comp, "enderio:fermenting", cat_vat, mut warns)
+
+    let j_alloy: str = r#"{"type":"enderio:alloy_smelting","duration_ticks":40,"energy":1600,"experience":0.3,"inputs":[{"tag":"c:dusts/coal","count":2},{"tag":"c:slime_balls","count":1}],"outputs":[{"item":"minecraft:black_dye","count":2}]}"#
+    let j_ench: str = r#"{"type":"enderio:enchanting","duration_ticks":1,"cost_multiplier":1,"enchantment":"minecraft:silk_touch","inputs":[{"tag":"c:slime_balls","count":1}],"outputs":[{"item":"minecraft:enchanted_book","count":1}]}"#
+    let j_sag: str = r#"{"type":"enderio:sag_milling","duration_ticks":60,"energy":2400,"bonus":"multiply_output","inputs":[{"item":"minecraft:raw_iron","count":1},{"item":"enderio:dark_steel_grinding_ball","count":1,"catalyst":true}],"outputs":[{"item":"enderio:powdered_iron","count":2},{"item":"minecraft:cobblestone","count":1,"chance":0.15}]}"#
+    assert datapack.RecipeCompiler.add_json(mut comp, "enderio:alloy_smelting/black_dye_double", j_alloy, empty_u64, empty_u8, mut warns)
+    assert datapack.RecipeCompiler.add_json(mut comp, "enderio:enchanting/silk_touch", j_ench, empty_u64, empty_u8, mut warns)
+    assert datapack.RecipeCompiler.add_json(mut comp, "enderio:sag_milling/test_iron", j_sag, empty_u64, empty_u8, mut warns)
+    assert warns.len() == 0u64
+
+    let raw: Vec<u8> = datapack.RecipeCompiler.finish(move comp)
+    assert datapack.verify_mrcp2(raw.view_of())
+    let .Ok(view) = craft.MrcpView.open_any(raw.view_of()) else { assert false; return }
+    assert craft.MrcpView.category_count(view) == 2u32
+    let .Some(ai) = craft.MrcpView.find_category(view, raw.view_of(), content.id_hash_full("enderio:alloy_smelting")) else { assert false; return }
+    assert std.bytes.eq(craft.MrcpView.category_energy_unit_bytes(view, raw.view_of(), ai), "FE")
+    assert craft.MrcpView.category_workstation_at(view, raw.view_of(), ai, 0u16) == .Some(content.id_hash_full("enderio:alloy_smelter"))
+    let .Some(vi) = craft.MrcpView.find_category_or_alias(view, raw.view_of(), content.id_hash_full("enderio:vat_fermenting")) else { assert false; return }
+    assert craft.MrcpView.category_workstation_at(view, raw.view_of(), vi, 0u16) == .Some(content.id_hash_full("enderio:vat"))
+
+    // Verify SAG Mill catalyst flag and bonus output chance_q16 in MRC2.
+    let saw_ball_cat: bool = false
+    let saw_bonus_q16: bool = false
+    let ri: u32 = 0u32
+    while ri < craft.MrcpView.recipe_count(view) {
+        let .Some(rec) = craft.MrcpView.recipe_at(view, raw.view_of(), ri) else { assert false; return }
+        if rec.cat_hash == content.id_hash_full("enderio:sag_milling") {
+            let .Some(ball) = craft.MrcpView.ingredient_alt_typed_at(view, raw.view_of(), rec.in_off + 1u32, 0u16) else { assert false; return }
+            saw_ball_cat = (ball.flags & datapack.ATOM_FLAG_CATALYST) != 0u8
+            let .Some(bo) = craft.MrcpView.output_typed_at(view, raw.view_of(), rec.out_off + 1u32) else { assert false; return }
+            saw_bonus_q16 = bo.chance_q16 > 0u16 && bo.chance_q16 < 65535u16
+        }
+        ri += 1u32
+    }
+    assert saw_ball_cat && saw_bonus_q16
+
+    // Verify load_enderio_mrcp_into hydrates canonical payloads cleanly.
+    let tables: EioRecipeTables = EioRecipeTables.new()
+    assert load_enderio_mrcp_into(raw.view_of(), mut tables) == .Some(3u32)
+    assert tables.enchanting.len() == 1u64
+    assert tables.enchanting[0u64].enchantment_hash == content.id_hash_full("minecraft:silk_touch")
+    assert tables.enchanting[0u64].input_key == content.id_hash_full("c:slime_balls")
+    assert tables.enchanting[0u64].input_is_tag
+    assert tables.enchanting[0u64].input_count == 1i64
+    assert tables.enchanting[0u64].cost_multiplier == 1i32
+    assert tables.alloy_meta.len() == 1u64
+    assert tables.alloy_meta[0u64].energy == 1600i64
+    assert tables.sag_meta.len() == 1u64
+    assert tables.sag_meta[0u64].energy == 2400i64
+}

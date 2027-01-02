@@ -1,0 +1,12 @@
+{
+  "id": "enderio:sag_milling",
+  "title_key": "block.enderio.sag_mill",
+  "title": "SAG Milling",
+  "icon": "enderio:sag_mill",
+  "workstations": [
+    "enderio:sag_mill"
+  ],
+  "layout": "processing",
+  "energy_unit": "FE",
+  "sort_order": 20
+}

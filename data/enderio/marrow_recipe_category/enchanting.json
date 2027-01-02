@@ -1,0 +1,11 @@
+{
+  "id": "enderio:enchanting",
+  "title_key": "block.enderio.enchanter",
+  "title": "Enchanting",
+  "icon": "enderio:enchanter",
+  "workstations": [
+    "enderio:enchanter"
+  ],
+  "layout": "processing",
+  "sort_order": 50
+}

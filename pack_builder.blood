@@ -33,10 +33,12 @@ namespace enderio
 //   `extraction_speed_upgrade`, and `flint_grinding_ball`). Every entry references
 //   real existing upstream CC0 textures or models and stays strictly below
 //   `--assets-from` precedence in `marrow fuse` so real upstream assets always win.
-// - Upstream note: `assets/enderio/textures/block/item_conduit_in.png` in
-//   `enderio-8.2.12-beta.jar` is 24x24 (non-power-of-two), which causes Minecraft
-//   1.21.1's block atlas to drop mipmap level from 4 to 3 (minimum power of two: 8).
-//   Do not alter or shadow upstream artwork supplied via `--assets-from`.
+// - Upstream note: the four `assets/enderio/textures/block/item_conduit_*.png`
+//   IO arrow sprites in `enderio-8.2.12-beta.jar` are 24x24 (non-power-of-two),
+//   which drops the block atlas mipmap level from 4 to 3. Checked-in 32x32
+//   top-left-padded overrides (with matching `[0, 0, 12, 12]` UVs in
+//   `assets/enderio/models/block/io/{input,output,in_out}.json` and exclusions
+//   in `import.bcfg`) keep mipmap level 4 with zero pixel distortion.
 // - Keep `mods/enderio/package.blood` at `caps: []` and prefix all private
 //   items `epb_` / `EPB_`.
 

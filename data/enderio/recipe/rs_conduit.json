@@ -1,5 +1,15 @@
 {
   "type": "minecraft:crafting_shaped",
+  "marrow:conditions": [
+    {
+      "type": "marrow:mod_loaded",
+      "mod": "refinedstorage"
+    },
+    {
+      "type": "marrow:tag_not_empty",
+      "tag": "refinedstorage:cables"
+    }
+  ],
   "category": "building",
   "key": {
     "B": "enderio:conduit_binder",

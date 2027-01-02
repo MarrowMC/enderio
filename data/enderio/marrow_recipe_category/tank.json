@@ -1,0 +1,12 @@
+{
+  "id": "enderio:tank",
+  "title_key": "block.enderio.fluid_tank",
+  "title": "Fluid Tank",
+  "icon": "enderio:fluid_tank",
+  "workstations": [
+    "enderio:fluid_tank",
+    "enderio:pressurized_fluid_tank"
+  ],
+  "layout": "fluid_processing",
+  "sort_order": 80
+}

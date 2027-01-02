@@ -1,0 +1,14 @@
+{
+  "id": "enderio:fermenting",
+  "title_key": "block.enderio.vat",
+  "title": "Vat Fermenting",
+  "icon": "enderio:vat",
+  "workstations": [
+    "enderio:vat"
+  ],
+  "layout": "fluid_processing",
+  "sort_order": 60,
+  "aliases": [
+    "enderio:vat_fermenting"
+  ]
+}

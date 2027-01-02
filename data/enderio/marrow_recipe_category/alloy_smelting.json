@@ -1,0 +1,12 @@
+{
+  "id": "enderio:alloy_smelting",
+  "title_key": "block.enderio.alloy_smelter",
+  "title": "Alloy Smelting",
+  "icon": "enderio:alloy_smelter",
+  "workstations": [
+    "enderio:alloy_smelter"
+  ],
+  "layout": "processing",
+  "energy_unit": "FE",
+  "sort_order": 10
+}

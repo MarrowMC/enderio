@@ -1,9 +1,18 @@
 {
   "type": "enderio:enchanting",
+  "duration_ticks": 1,
   "cost_multiplier": 1,
   "enchantment": "minecraft:silk_touch",
-  "input": {
-    "count": 1,
-    "tag": "c:slime_balls"
-  }
+  "inputs": [
+    {
+      "tag": "c:slime_balls",
+      "count": 1
+    }
+  ],
+  "outputs": [
+    {
+      "item": "minecraft:enchanted_book",
+      "count": 1
+    }
+  ]
 }

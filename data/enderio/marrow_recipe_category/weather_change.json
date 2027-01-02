@@ -1,0 +1,11 @@
+{
+  "id": "enderio:weather_change",
+  "title_key": "block.enderio.weather_obelisk",
+  "title": "Weather Change",
+  "icon": "enderio:weather_obelisk",
+  "workstations": [
+    "enderio:weather_obelisk"
+  ],
+  "layout": "fluid_processing",
+  "sort_order": 100
+}

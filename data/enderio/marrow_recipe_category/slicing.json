@@ -1,0 +1,13 @@
+{
+  "id": "enderio:slicing",
+  "title_key": "block.enderio.slice_and_splice",
+  "title": "Slice'N'Splice",
+  "icon": "enderio:slice_and_splice",
+  "workstations": [
+    "enderio:slice_and_splice",
+    "enderio:slice_n_splice"
+  ],
+  "layout": "processing",
+  "energy_unit": "FE",
+  "sort_order": 30
+}

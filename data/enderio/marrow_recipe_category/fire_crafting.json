@@ -1,0 +1,11 @@
+{
+  "id": "enderio:fire_crafting",
+  "title_key": "category.enderio.fire_crafting",
+  "title": "Fire Crafting",
+  "icon": "enderio:grains_of_infinity",
+  "workstations": [
+    "minecraft:flint_and_steel"
+  ],
+  "layout": "processing",
+  "sort_order": 90
+}

@@ -2934,6 +2934,26 @@ priv fn erl_make_ingredient(pair: (u64, bool, i64)) -> craft.Ingredient {
     }
 }
 
+priv fn erl_json_parse_first_item_or_tag(root: std.json.Cursor, key: str, skip_catalyst: bool) -> (u64, bool, i64) {
+    let f_opt: Option<std.json.Cursor> = try { root.opt_field(key)? } catch { std.json.Bad { .. } => return (0u64, false, 1i64) }
+    let .Some(fc) = f_opt else { return (0u64, false, 1i64) }
+    let fk: std.json.Kind = try { fc.kind()? } catch { std.json.Bad { .. } => return (0u64, false, 1i64) }
+    if !(fk is .Array) { return (0u64, false, 1i64) }
+    let it: std.json.Cursor = fc
+    loop {
+        let el_opt: Option<std.json.Cursor> = try { it.next_elem()? } catch { std.json.Bad { .. } => return (0u64, false, 1i64) }
+        match el_opt {
+            .None => return (0u64, false, 1i64),
+            .Some(el) => {
+                if skip_catalyst && erl_json_opt_bool(el, "catalyst", false) {
+                    continue
+                }
+                return erl_json_parse_item_or_tag(el, false)
+            },
+        }
+    }
+}
+
 priv fn erl_json_parse_ingredient_array(
     root: std.json.Cursor,
     key: str,
@@ -2987,7 +3007,7 @@ priv fn erl_json_parse_sag_outputs(
             .Some(el) => {
                 let bps: u16 = erl_parse_chance_bps(el)
                 let target: std.json.Cursor = match (try { el.opt_field("item")? } catch { std.json.Bad { .. } => Option<std.json.Cursor>.None }) {
-                    .Some(ic) => ic,
+                    .Some(ic) => if (try { ic.kind()? } catch { std.json.Bad { .. } => std.json.Kind.Null }) is .Object { ic } else { el },
                     .None => match (try { el.opt_field("result")? } catch { std.json.Bad { .. } => Option<std.json.Cursor>.None }) {
                         .Some(rc) => rc,
                         .None => el,
@@ -3222,6 +3242,9 @@ priv fn erl_record_typed_recipe(
             let in_opt: Option<std.json.Cursor> = try { root.opt_field("input")? } catch { std.json.Bad { .. } => .None }
             if in_opt is .Some(ic) {
                 in_pair = erl_json_parse_item_or_tag(ic, false)
+            } else {
+                let fp: (u64, bool, i64) = erl_json_parse_first_item_or_tag(root, "inputs", true)
+                if fp.0 != 0u64 { in_pair = fp }
             }
         }
         tables.enchanting.push(EioEnchantingRecipe {
@@ -3443,22 +3466,24 @@ priv fn erl_hydrate_eio_io_from_payload(
             while i < tmp_ins.len() { ins_buf.push(tmp_ins[i]); i += 1u64 }
         }
         let out_opt: Option<std.json.Cursor> = try { root.opt_field("output")? } catch { std.json.Bad { .. } => .None }
-        if out_opt is .Some(oc) {
-            let op: (u64, bool, i64) = erl_json_parse_item_or_tag(oc, false)
-            if op.0 != 0u64 && !op.1 {
-                outs_buf.clear()
-                outs_buf.push(craft.Output.guaranteed(op.0, op.2))
-            }
+        let op: (u64, bool, i64) = match out_opt {
+            .Some(oc) => erl_json_parse_item_or_tag(oc, false),
+            .None => erl_json_parse_first_item_or_tag(root, "outputs", false),
+        }
+        if op.0 != 0u64 && !op.1 {
+            outs_buf.clear()
+            outs_buf.push(craft.Output.guaranteed(op.0, op.2))
         }
     } else if mtype == RECIPE_SAG_MILL {
         energy_i64 = erl_json_opt_i64(root, "energy", energy_i64)
         let in_opt: Option<std.json.Cursor> = try { root.opt_field("input")? } catch { std.json.Bad { .. } => .None }
-        if in_opt is .Some(ic) {
-            let ip: (u64, bool, i64) = erl_json_parse_item_or_tag(ic, false)
-            if ip.0 != 0u64 {
-                ins_buf.clear()
-                ins_buf.push(erl_make_ingredient(ip))
-            }
+        let ip: (u64, bool, i64) = match in_opt {
+            .Some(ic) => erl_json_parse_item_or_tag(ic, false),
+            .None => erl_json_parse_first_item_or_tag(root, "inputs", true),
+        }
+        if ip.0 != 0u64 {
+            ins_buf.clear()
+            ins_buf.push(erl_make_ingredient(ip))
         }
         if erl_json_parse_sag_outputs(root, tags, mut tmp_outs) {
             outs_buf.clear()
@@ -3467,12 +3492,13 @@ priv fn erl_hydrate_eio_io_from_payload(
         }
     } else if mtype == RECIPE_ENCHANTER {
         let in_opt: Option<std.json.Cursor> = try { root.opt_field("input")? } catch { std.json.Bad { .. } => .None }
-        if in_opt is .Some(ic) {
-            let ip: (u64, bool, i64) = erl_json_parse_item_or_tag(ic, false)
-            if ip.0 != 0u64 {
-                ins_buf.clear()
-                ins_buf.push(erl_make_ingredient(ip))
-            }
+        let ip: (u64, bool, i64) = match in_opt {
+            .Some(ic) => erl_json_parse_item_or_tag(ic, false),
+            .None => erl_json_parse_first_item_or_tag(root, "inputs", true),
+        }
+        if ip.0 != 0u64 {
+            ins_buf.clear()
+            ins_buf.push(erl_make_ingredient(ip))
         }
     } else if mtype == RECIPE_PAINTING {
         let in_opt: Option<std.json.Cursor> = try { root.opt_field("input")? } catch { std.json.Bad { .. } => .None }

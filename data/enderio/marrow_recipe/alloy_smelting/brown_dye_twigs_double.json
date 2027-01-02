@@ -1,19 +1,22 @@
 {
   "type": "enderio:alloy_smelting",
+  "duration_ticks": 40,
   "energy": 1600,
   "experience": 0.3,
   "inputs": [
     {
-      "count": 12,
-      "item": "enderio:plant_matter_brown"
+      "item": "enderio:plant_matter_brown",
+      "count": 12
     },
     {
-      "count": 1,
-      "tag": "c:slime_balls"
+      "tag": "c:slime_balls",
+      "count": 1
     }
   ],
-  "output": {
-    "count": 2,
-    "id": "minecraft:brown_dye"
-  }
+  "outputs": [
+    {
+      "item": "minecraft:brown_dye",
+      "count": 2
+    }
+  ]
 }
